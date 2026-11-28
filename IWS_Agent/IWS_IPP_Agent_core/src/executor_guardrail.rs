@@ -259,8 +259,7 @@ fn tool_audit_event_id(
         call.tool_id.as_str(),
         status.as_str(),
     ] {
-        digest.update(identity.as_bytes());
-        digest.update([0]);
+        update_event_id_field(&mut digest, identity);
     }
     digest.update(timestamp_unix_ms.to_be_bytes());
     format!("{:x}", digest.finalize())
@@ -288,12 +287,57 @@ fn model_round_audit_event_id(
         request_id,
         outcome,
     ] {
-        digest.update(identity.as_bytes());
-        digest.update([0]);
+        update_event_id_field(&mut digest, identity);
     }
     digest.update(model_round.to_be_bytes());
     digest.update(timestamp_unix_ms.to_be_bytes());
     format!("{:x}", digest.finalize())
+}
+
+fn update_event_id_field(digest: &mut Sha256, identity: &str) {
+    digest.update((identity.len() as u64).to_be_bytes());
+    digest.update(identity.as_bytes());
+}
+
+#[test]
+fn agent_audit_event_ids_distinguish_identity_field_boundaries() {
+    let context = |invocation_id: &str, correlation_id: &str| InvocationContext {
+        node_id: "node".to_owned(),
+        channel_id: "assistant".to_owned(),
+        invocation_id: invocation_id.to_owned(),
+        correlation_id: Some(correlation_id.to_owned()),
+        source: iws_ipp_runtime::records::InputOrigin::Local,
+        source_node_id: None,
+        source_channel_id: None,
+        edge_id: None,
+    };
+    let first = context("turn\0segment", "tail");
+    let second = context("turn", "segment\0tail");
+    let call = ToolCall {
+        call_id: "call".to_owned(),
+        tool_id: "tool".to_owned(),
+        arguments: Value::Null,
+    };
+    let tool_id = |context: &InvocationContext| {
+        tool_audit_event_id(
+            context,
+            &call,
+            AgentToolAuditStatus::AuthorizationAllowed,
+            42,
+        )
+    };
+    let model_id = |context: &InvocationContext| {
+        model_round_audit_event_id(
+            context,
+            "request",
+            1,
+            AgentModelRoundOutcome::ResponseReceived,
+            42,
+        )
+    };
+
+    assert_ne!(tool_id(&first), tool_id(&second));
+    assert_ne!(model_id(&first), model_id(&second));
 }
 
 tokio::task_local! {

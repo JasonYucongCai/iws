@@ -2594,6 +2594,18 @@ need a separate contract decision.
   before backend invocation. The caller's input `Value` is already allocated;
   this removes only the Agent-side clone.
 
+### AV. Encode Agent audit event identities unambiguously
+
+- [x] **IWS-170 | P1 | Disambiguate Agent audit event identity fields.** Depends: IWS-017, IWS-018. Owner: [audit event IDs](../IWS_Agent/IWS_IPP_Agent_core/src/executor_guardrail.rs).
+  Tool and model-round audit IDs currently concatenate variable-length identity
+  strings with NUL separators, while accepted identifiers may contain embedded
+  NULs. Encode each identity field with an explicit length before hashing.
+  Done: distinct invocation/correlation tuples produce distinct encoded inputs
+  for both event-ID builders; audit payloads and event schemas remain unchanged.
+  **Completed (2026-11-28):** Both builders now hash each identity field as its
+  byte length followed by its bytes. A deterministic regression reproduces the
+  prior collision and verifies distinct IDs for tool and model-round events.
+
 ### Integration Checkpoints
 
 | Checkpoint | Evidence required before advancing |
@@ -6960,3 +6972,35 @@ need a separate contract decision.
   lockfile changed. No live model/provider, MCP server, production database, or
   SI corpus was used. Next dependency-ready task IWS-043 is System-owned;
   IWS-020/021 remain blocked by their listed dependencies and decision gates.
+
+- 2026-11-28 (IWS-170): Re-read the current To Do List and latest Log, IPP
+  v0.3.0, Arsenal v0.0.3 (whose body identifies itself as v0.0.2), Kernel
+  instructions, README, implementation report, and the Agentic, LLM and Flow
+  Control supplements. No unchecked Agent-owned roadmap item was ready without
+  bypassing a dependency or approval gate; IWS-043 remains System-owned.
+- A focused recheck of IWS-017/IWS-018 audit event IDs found that tool and
+  model-round builders concatenated variable-length identity fields with NUL
+  separators, although validators permit embedded NULs. Distinct invocation/
+  correlation tuples could therefore produce the same encoded hash input.
+- Pre-change reproduction:
+  `cargo test --locked --offline --manifest-path 'D:\20261016 Information Welfare System\Cargo.toml' -p iws-agent-core agent_audit_event_ids_distinguish_identity_field_boundaries -- --nocapture`
+  failed as expected: the tool-event ID builder returned the same SHA-256 ID
+  for distinct identity tuples.
+- Both event-ID builders now prefix every identity string with its 8-byte
+  big-endian length before hashing. The audit event schema and payload are
+  unchanged. The regression checks both tool and model-round IDs.
+- Changed files: `IWS_Agent/IWS_IPP_Agent_core/src/executor_guardrail.rs`,
+  `Auto_Work/Auto_work_log.md`, and `Auto_Work/System_structure.md`.
+- Verification:
+  `cargo test --locked --offline --manifest-path 'D:\20261016 Information Welfare System\Cargo.toml' -p iws-agent-core agent_audit_event_ids_distinguish_identity_field_boundaries -- --nocapture`
+  passed (1 test).
+  `cargo test --locked --offline --manifest-path 'D:\20261016 Information Welfare System\Cargo.toml' -p iws-agent-core --quiet`
+  passed (163 tests; no failures; zero-test target passed).
+  `cargo fmt --manifest-path 'D:\20261016 Information Welfare System\IWS_Agent\IWS_IPP_Agent_core\Cargo.toml' -- --check`
+  passed. `git diff --check` passed. The existing unused workspace dependency
+  warning for `iws-system` remains.
+- No kernel specification, supplement, manifest, dependency, or lockfile
+  changed. Tests used local deterministic values only; no provider, MCP server,
+  production database, or SI corpus was used. Next: IWS-043 remains
+  System-owned; IWS-020/021 remain blocked by their listed dependencies and
+  decisions. Do not bypass roadmap prerequisites.
