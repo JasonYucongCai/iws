@@ -767,6 +767,10 @@ fn turn_outcome_for_execution(error: ExecuteFault) -> TurnOutcome {
             "IPP_INTEGRITY_ENCODING".to_owned(),
         ),
         ExecuteFault::Timeout => (TurnOutcomeStatus::Failed, "IPP_TIMEOUT".to_owned()),
+        ExecuteFault::FailureFinalizationTimeout => (
+            TurnOutcomeStatus::Failed,
+            "IPP_AUDIT_FINALIZATION_TIMEOUT".to_owned(),
+        ),
         ExecuteFault::ClockBeforeEpoch => {
             (TurnOutcomeStatus::Failed, "IPP_CLOCK_INVALID".to_owned())
         }
@@ -1462,6 +1466,14 @@ mod tests {
         assert_eq!(
             unsafe_code.reason_code.as_deref(),
             Some("AGENT_EXECUTION_FAILED")
+        );
+
+        let audit_timeout =
+            super::turn_outcome_for_execution(ExecuteFault::FailureFinalizationTimeout);
+        assert_eq!(audit_timeout.status, TurnOutcomeStatus::Failed);
+        assert_eq!(
+            audit_timeout.reason_code.as_deref(),
+            Some("IPP_AUDIT_FINALIZATION_TIMEOUT")
         );
     }
 }

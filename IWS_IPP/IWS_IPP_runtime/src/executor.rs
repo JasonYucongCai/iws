@@ -16,6 +16,8 @@ use crate::records::{
     DispatchMessage, ExecutionResult, InvocationContext, InvocationInput, ObjectRequest,
 };
 
+const FAILURE_FINALIZATION_TIMEOUT: Duration = Duration::from_secs(1);
+
 #[derive(Clone, Debug)]
 pub struct ExecutorConfig {
     pub node_id: String,
@@ -49,6 +51,12 @@ impl Executor {
         if config.max_latency.is_zero() {
             return Err(ExecutorConfigurationError::ZeroLatencyBudget);
         }
+        if tokio::time::Instant::now()
+            .checked_add(config.max_latency)
+            .is_none()
+        {
+            return Err(ExecutorConfigurationError::LatencyBudgetOutOfRange);
+        }
         jsonschema::validator_for(&config.input_schema)
             .map_err(|error| ExecutorConfigurationError::InvalidInputSchema(error.to_string()))?;
         jsonschema::validator_for(&config.output_schema)
@@ -62,22 +70,30 @@ impl Executor {
         })
     }
 
+    /// Runs one invocation with a shared deadline for all awaited execution stages.
+    ///
+    /// Dropping this future or reaching its deadline does not roll back work already
+    /// accepted by the audit store or dispatcher.
     pub async fn execute(&self, input: InvocationInput) -> Result<ExecutionResult, ExecuteFault> {
+        let deadline = tokio::time::Instant::now()
+            .checked_add(self.config.max_latency)
+            .ok_or(ExecuteFault::Timeout)?;
         if input.context.node_id != self.config.node_id
             || input.context.channel_id != self.config.channel_id
         {
             return Err(ExecuteFault::ForeignChannel);
         }
         if let Err(error) = input.context.validate() {
-            self.record_failure(
-                &input.context,
-                AuditStage::Rejected,
-                "IPP_CONTROL_INVALID_ORIGIN",
-                None,
-                None,
-            )
-            .await?;
-            return Err(ExecuteFault::InvalidContext(error.to_string()));
+            return self
+                .finalize_failure(
+                    &input.context,
+                    AuditStage::Rejected,
+                    "IPP_CONTROL_INVALID_ORIGIN",
+                    None,
+                    None,
+                    ExecuteFault::InvalidContext(error.to_string()),
+                )
+                .await;
         }
 
         let input_bytes =
@@ -88,89 +104,107 @@ impl Executor {
             .as_ref()
             .is_some_and(|expected| !expected.eq_ignore_ascii_case(&input_digest))
         {
-            self.record_failure(
-                &input.context,
-                AuditStage::Rejected,
-                "IPP_INTEGRITY_DIGEST_MISMATCH",
-                Some(input_digest),
-                None,
-            )
-            .await?;
-            return Err(ExecuteFault::InputDigestMismatch);
+            return self
+                .finalize_failure(
+                    &input.context,
+                    AuditStage::Rejected,
+                    "IPP_INTEGRITY_DIGEST_MISMATCH",
+                    Some(input_digest),
+                    None,
+                    ExecuteFault::InputDigestMismatch,
+                )
+                .await;
         }
         if let Err(issue) = validate_payload(&self.config.input_schema, &input.payload) {
-            self.record_failure(
-                &input.context,
-                AuditStage::Rejected,
-                "IPP_INTEGRITY_INPUT_SCHEMA",
-                Some(input_digest),
-                None,
-            )
-            .await?;
-            return Err(ExecuteFault::InputSchema(issue.message));
+            return self
+                .finalize_failure(
+                    &input.context,
+                    AuditStage::Rejected,
+                    "IPP_INTEGRITY_INPUT_SCHEMA",
+                    Some(input_digest),
+                    None,
+                    ExecuteFault::InputSchema(issue.message),
+                )
+                .await;
         }
 
-        if let Err(fault) = self.policy.authorize(&input.context).await {
-            let code = match fault {
-                PolicyFault::Denied => "IPP_POLICY_DENIED",
-                PolicyFault::Unavailable => "IPP_POLICY_UNAVAILABLE",
-            };
-            self.record_failure(
-                &input.context,
-                AuditStage::PolicyDenied,
-                code,
-                Some(input_digest),
-                None,
-            )
-            .await?;
-            return Err(ExecuteFault::Policy(fault));
+        match tokio::time::timeout_at(deadline, self.policy.authorize(&input.context)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(fault)) => {
+                let code = match &fault {
+                    PolicyFault::Denied => "IPP_POLICY_DENIED",
+                    PolicyFault::Unavailable => "IPP_POLICY_UNAVAILABLE",
+                };
+                return self
+                    .finalize_failure(
+                        &input.context,
+                        AuditStage::PolicyDenied,
+                        code,
+                        Some(input_digest),
+                        None,
+                        ExecuteFault::Policy(fault),
+                    )
+                    .await;
+            }
+            Err(_) => {
+                return self
+                    .finalize_failure(
+                        &input.context,
+                        AuditStage::PolicyDenied,
+                        "IPP_POLICY_TIMEOUT",
+                        Some(input_digest),
+                        None,
+                        ExecuteFault::Timeout,
+                    )
+                    .await;
+            }
         }
 
         let object_request = ObjectRequest {
             context: input.context.clone(),
             payload: input.payload,
         };
-        let output = match tokio::time::timeout(
-            self.config.max_latency,
-            self.object.process(object_request),
-        )
-        .await
-        {
-            Ok(Ok(output)) => output,
-            Ok(Err(fault)) => {
-                self.record_failure(
-                    &input.context,
-                    AuditStage::ObjectFailed,
-                    &fault.code,
-                    Some(input_digest),
-                    None,
-                )
-                .await?;
-                return Err(ExecuteFault::Object(fault));
-            }
-            Err(_) => {
-                self.record_failure(
-                    &input.context,
-                    AuditStage::ObjectFailed,
-                    "IPP_EXECUTION_TIMEOUT",
-                    Some(input_digest),
-                    None,
-                )
-                .await?;
-                return Err(ExecuteFault::Timeout);
-            }
-        };
+        let output =
+            match tokio::time::timeout_at(deadline, self.object.process(object_request)).await {
+                Ok(Ok(output)) => output,
+                Ok(Err(fault)) => {
+                    let code = fault.code.clone();
+                    return self
+                        .finalize_failure(
+                            &input.context,
+                            AuditStage::ObjectFailed,
+                            &code,
+                            Some(input_digest),
+                            None,
+                            ExecuteFault::Object(fault),
+                        )
+                        .await;
+                }
+                Err(_) => {
+                    return self
+                        .finalize_failure(
+                            &input.context,
+                            AuditStage::ObjectFailed,
+                            "IPP_EXECUTION_TIMEOUT",
+                            Some(input_digest),
+                            None,
+                            ExecuteFault::Timeout,
+                        )
+                        .await;
+                }
+            };
 
         if let Err(issue) = validate_payload(&self.config.output_schema, &output) {
-            self.record_failure(
-                &input.context,
-                AuditStage::OutputRejected,
-                "IPP_INTEGRITY_OUTPUT_SCHEMA",
-                Some(input_digest),
-                None,
-            )
-            .await?;
-            return Err(ExecuteFault::OutputSchema(issue.message));
+            return self
+                .finalize_failure(
+                    &input.context,
+                    AuditStage::OutputRejected,
+                    "IPP_INTEGRITY_OUTPUT_SCHEMA",
+                    Some(input_digest),
+                    None,
+                    ExecuteFault::OutputSchema(issue.message),
+                )
+                .await;
         }
 
         let encoded_output =
@@ -183,36 +217,81 @@ impl Executor {
             Some(output_digest.clone()),
             None,
         )?;
-        self.audit
-            .append(prepared_event)
-            .await
-            .map_err(ExecuteFault::Audit)?;
+        if let Err(fault) = self.append_until(deadline, prepared_event).await {
+            let code = match &fault {
+                ExecuteFault::Timeout => "IPP_PRE_DISPATCH_AUDIT_TIMEOUT",
+                _ => "IPP_PRE_DISPATCH_AUDIT_FAILED",
+            };
+            return self
+                .finalize_failure(
+                    &input.context,
+                    AuditStage::Rejected,
+                    code,
+                    Some(input_digest),
+                    Some(output_digest),
+                    fault,
+                )
+                .await;
+        }
 
-        let dispatch = self
-            .dispatcher
-            .dispatch(DispatchMessage {
+        let dispatch = match tokio::time::timeout_at(
+            deadline,
+            self.dispatcher.dispatch(DispatchMessage {
                 context: input.context.clone(),
                 payload: output.clone(),
                 encoded_payload: encoded_output,
                 digest_algorithm: self.config.checksum_algorithm,
                 output_digest: output_digest.clone(),
-            })
-            .await;
+            }),
+        )
+        .await
+        {
+            Ok(dispatch) => dispatch,
+            Err(_) => {
+                return self
+                    .finalize_failure(
+                        &input.context,
+                        AuditStage::DispatchFailed,
+                        "IPP_DISPATCH_TIMEOUT",
+                        Some(input_digest),
+                        Some(output_digest),
+                        ExecuteFault::Timeout,
+                    )
+                    .await;
+            }
+        };
 
         match dispatch {
             Ok(receipts) => {
-                self.record_event(
-                    &input.context,
-                    AuditStage::DispatchCompleted,
-                    Some(input_digest),
-                    Some(output_digest.clone()),
-                    if receipts.is_empty() {
-                        Some("IPP_ROUTING_NO_DESTINATION".to_owned())
-                    } else {
-                        None
-                    },
-                )
-                .await?;
+                let detail_code = receipts
+                    .is_empty()
+                    .then(|| "IPP_ROUTING_NO_DESTINATION".to_owned());
+                if let Err(fault) = self
+                    .record_event_until(
+                        deadline,
+                        &input.context,
+                        AuditStage::DispatchCompleted,
+                        Some(input_digest.clone()),
+                        Some(output_digest.clone()),
+                        detail_code,
+                    )
+                    .await
+                {
+                    let code = match &fault {
+                        ExecuteFault::Timeout => "IPP_DISPATCH_COMPLETION_AUDIT_TIMEOUT",
+                        _ => "IPP_DISPATCH_COMPLETION_AUDIT_FAILED",
+                    };
+                    return self
+                        .finalize_failure(
+                            &input.context,
+                            AuditStage::DispatchFailed,
+                            code,
+                            Some(input_digest),
+                            Some(output_digest.clone()),
+                            fault,
+                        )
+                        .await;
+                }
                 Ok(ExecutionResult {
                     invocation_id: input.context.invocation_id,
                     output,
@@ -221,42 +300,49 @@ impl Executor {
                 })
             }
             Err(fault) => {
-                self.record_event(
+                let code = match &fault {
+                    DispatchFault::Rejected => "IPP_DISPATCH_REJECTED",
+                    DispatchFault::Unavailable => "IPP_DISPATCH_UNAVAILABLE",
+                };
+                self.finalize_failure(
                     &input.context,
                     AuditStage::DispatchFailed,
+                    code,
                     Some(input_digest),
                     Some(output_digest),
-                    Some(match fault {
-                        DispatchFault::Rejected => "IPP_DISPATCH_REJECTED".to_owned(),
-                        DispatchFault::Unavailable => "IPP_DISPATCH_UNAVAILABLE".to_owned(),
-                    }),
+                    ExecuteFault::Dispatch(fault),
                 )
-                .await?;
-                Err(ExecuteFault::Dispatch(fault))
+                .await
             }
         }
     }
 
-    async fn record_failure(
+    async fn finalize_failure(
         &self,
         context: &InvocationContext,
         stage: AuditStage,
         detail_code: &str,
         input_digest: Option<String>,
         output_digest: Option<String>,
-    ) -> Result<(), ExecuteFault> {
-        self.record_event(
+        fault: ExecuteFault,
+    ) -> Result<ExecutionResult, ExecuteFault> {
+        let event = self.event(
             context,
             stage,
             input_digest,
             output_digest,
             Some(detail_code.to_owned()),
-        )
-        .await
+        )?;
+        match tokio::time::timeout(FAILURE_FINALIZATION_TIMEOUT, self.audit.append(event)).await {
+            Ok(Ok(_)) => Err(fault),
+            Ok(Err(error)) => Err(ExecuteFault::Audit(error)),
+            Err(_) => Err(ExecuteFault::FailureFinalizationTimeout),
+        }
     }
 
-    async fn record_event(
+    async fn record_event_until(
         &self,
+        deadline: tokio::time::Instant,
         context: &InvocationContext,
         stage: AuditStage,
         input_digest: Option<String>,
@@ -264,11 +350,19 @@ impl Executor {
         detail_code: Option<String>,
     ) -> Result<(), ExecuteFault> {
         let event = self.event(context, stage, input_digest, output_digest, detail_code)?;
-        self.audit
-            .append(event)
-            .await
-            .map(|_| ())
-            .map_err(ExecuteFault::Audit)
+        self.append_until(deadline, event).await
+    }
+
+    async fn append_until(
+        &self,
+        deadline: tokio::time::Instant,
+        event: AuditEvent,
+    ) -> Result<(), ExecuteFault> {
+        match tokio::time::timeout_at(deadline, self.audit.append(event)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error)) => Err(ExecuteFault::Audit(error)),
+            Err(_) => Err(ExecuteFault::Timeout),
+        }
     }
 
     fn event(
@@ -319,6 +413,8 @@ pub enum ExecutorConfigurationError {
     MissingIdentity,
     #[error("max_latency must be greater than zero")]
     ZeroLatencyBudget,
+    #[error("max_latency cannot be represented as a monotonic deadline")]
+    LatencyBudgetOutOfRange,
     #[error("input schema is invalid: {0}")]
     InvalidInputSchema(String),
     #[error("output schema is invalid: {0}")]
@@ -347,8 +443,11 @@ pub enum ExecuteFault {
     Audit(AuditFault),
     #[error("canonical message encoding failed")]
     IntegrityEncoding,
+    /// An awaited stage exceeded the shared deadline; already accepted work may persist.
     #[error("execution exceeded its invocation deadline")]
     Timeout,
+    #[error("failure audit finalization exceeded its separate deadline")]
+    FailureFinalizationTimeout,
     #[error("system clock is before the Unix epoch")]
     ClockBeforeEpoch,
     #[error("system clock exceeds the supported timestamp range")]
@@ -393,15 +492,69 @@ mod tests {
         }
     }
 
+    struct DenyPolicy;
+
+    #[async_trait]
+    impl PolicyGuard for DenyPolicy {
+        async fn authorize(&self, _context: &InvocationContext) -> Result<(), PolicyFault> {
+            Err(PolicyFault::Denied)
+        }
+    }
+
+    struct StallingPolicy;
+
+    #[async_trait]
+    impl PolicyGuard for StallingPolicy {
+        async fn authorize(&self, _context: &InvocationContext) -> Result<(), PolicyFault> {
+            std::future::pending::<Result<(), PolicyFault>>().await
+        }
+    }
+
+    struct PausedPolicy {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl PolicyGuard for PausedPolicy {
+        async fn authorize(&self, _context: &InvocationContext) -> Result<(), PolicyFault> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(())
+        }
+    }
+
+    struct PausedObject {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl ProcessingObject for PausedObject {
+        async fn process(&self, request: ObjectRequest) -> Result<Value, ObjectFault> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(request.payload)
+        }
+    }
+
     #[derive(Default)]
     struct TestAudit {
         events: Mutex<Vec<AuditEvent>>,
         fail_pre_dispatch: AtomicBool,
+        stalled_stage: Mutex<Option<AuditStage>>,
     }
 
     #[async_trait]
     impl AuditStore for TestAudit {
         async fn append(&self, event: AuditEvent) -> Result<AuditReceipt, AuditFault> {
+            let stalled_stage = *self
+                .stalled_stage
+                .lock()
+                .expect("audit stall configuration is not poisoned");
+            if stalled_stage == Some(event.stage) {
+                std::future::pending::<()>().await;
+            }
             if self.fail_pre_dispatch.load(Ordering::SeqCst)
                 && event.stage == AuditStage::PreparedForDispatch
             {
@@ -423,6 +576,7 @@ mod tests {
     #[derive(Default)]
     struct TestDispatcher {
         calls: Mutex<Vec<DispatchMessage>>,
+        stall: bool,
     }
 
     #[async_trait]
@@ -435,6 +589,9 @@ mod tests {
                 .lock()
                 .expect("dispatch mutex is not poisoned")
                 .push(message);
+            if self.stall {
+                std::future::pending::<()>().await;
+            }
             Ok(Vec::new())
         }
     }
@@ -475,13 +632,44 @@ mod tests {
         .expect("executor configuration is valid")
     }
 
+    fn executor_with_policy(
+        audit: Arc<TestAudit>,
+        dispatcher: Arc<TestDispatcher>,
+        policy: Arc<dyn PolicyGuard>,
+        max_latency: Duration,
+    ) -> Executor {
+        Executor::new(
+            ExecutorConfig {
+                node_id: "node".to_owned(),
+                channel_id: "echo".to_owned(),
+                input_schema: json!({"type": "object"}),
+                output_schema: json!({"type": "object"}),
+                checksum_algorithm: ChecksumAlgorithm::Sha256,
+                max_latency,
+            },
+            Arc::new(EchoObject),
+            policy,
+            audit,
+            dispatcher,
+        )
+        .expect("executor configuration is valid")
+    }
+
+    fn invocation() -> InvocationInput {
+        InvocationInput {
+            context: context(),
+            payload: json!({"value": "request"}),
+            expected_digest: None,
+        }
+    }
+
     #[tokio::test]
     async fn successful_path_persists_pre_dispatch_audit_and_fresh_output_digest() {
         let audit = Arc::new(TestAudit::default());
         let dispatcher = Arc::new(TestDispatcher::default());
         let executor = executor(
-            Arc::clone(&audit),
-            Arc::clone(&dispatcher),
+            audit.clone(),
+            dispatcher.clone(),
             json!({"type": "object"}),
             json!({"type": "object"}),
         );
@@ -539,6 +727,214 @@ mod tests {
                 .expect("dispatch mutex is not poisoned")
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn policy_denial_is_audited_and_never_dispatched() {
+        let audit = Arc::new(TestAudit::default());
+        let dispatcher = Arc::new(TestDispatcher::default());
+        let executor = executor_with_policy(
+            Arc::clone(&audit),
+            Arc::clone(&dispatcher),
+            Arc::new(DenyPolicy),
+            Duration::from_secs(1),
+        );
+
+        assert!(matches!(
+            executor.execute(invocation()).await,
+            Err(ExecuteFault::Policy(PolicyFault::Denied))
+        ));
+        assert_eq!(
+            audit.events.lock().unwrap()[0].stage,
+            AuditStage::PolicyDenied
+        );
+        assert!(dispatcher.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stalled_policy_expires_the_invocation_deadline_without_dispatch() {
+        let audit = Arc::new(TestAudit::default());
+        let dispatcher = Arc::new(TestDispatcher::default());
+        let executor = executor_with_policy(
+            Arc::clone(&audit),
+            Arc::clone(&dispatcher),
+            Arc::new(StallingPolicy),
+            Duration::from_millis(50),
+        );
+
+        let result =
+            tokio::time::timeout(Duration::from_millis(500), executor.execute(invocation()))
+                .await
+                .expect("stalled policy is bounded");
+        assert!(matches!(result, Err(ExecuteFault::Timeout)));
+        assert_eq!(
+            audit.events.lock().unwrap()[0].detail_code.as_deref(),
+            Some("IPP_POLICY_TIMEOUT")
+        );
+        assert!(dispatcher.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn policy_and_object_share_one_invocation_deadline() {
+        let audit = Arc::new(TestAudit::default());
+        let dispatcher = Arc::new(TestDispatcher::default());
+        let policy_started = Arc::new(tokio::sync::Notify::new());
+        let policy_release = Arc::new(tokio::sync::Notify::new());
+        let object_started = Arc::new(tokio::sync::Notify::new());
+        let object_release = Arc::new(tokio::sync::Notify::new());
+        let executor = Executor::new(
+            ExecutorConfig {
+                node_id: "node".to_owned(),
+                channel_id: "echo".to_owned(),
+                input_schema: json!({"type": "object"}),
+                output_schema: json!({"type": "object"}),
+                checksum_algorithm: ChecksumAlgorithm::Sha256,
+                max_latency: Duration::from_millis(170),
+            },
+            Arc::new(PausedObject {
+                started: Arc::clone(&object_started),
+                release: Arc::clone(&object_release),
+            }),
+            Arc::new(PausedPolicy {
+                started: Arc::clone(&policy_started),
+                release: Arc::clone(&policy_release),
+            }),
+            audit.clone(),
+            dispatcher.clone(),
+        )
+        .expect("executor configuration is valid");
+        let release_policy = Arc::clone(&policy_release);
+        let wait_for_policy = Arc::clone(&policy_started);
+        let wait_for_object = Arc::clone(&object_started);
+        let release_object = Arc::clone(&object_release);
+        let releases = tokio::spawn(async move {
+            wait_for_policy.notified().await;
+            tokio::time::sleep(Duration::from_millis(70)).await;
+            release_policy.notify_one();
+            wait_for_object.notified().await;
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            release_object.notify_one();
+        });
+
+        let result =
+            tokio::time::timeout(Duration::from_millis(600), executor.execute(invocation()))
+                .await
+                .expect("shared invocation deadline is bounded");
+        assert!(matches!(result, Err(ExecuteFault::Timeout)));
+        let events = audit.events.lock().unwrap();
+        assert_eq!(events[0].stage, AuditStage::ObjectFailed);
+        assert_eq!(
+            events[0].detail_code.as_deref(),
+            Some("IPP_EXECUTION_TIMEOUT")
+        );
+        assert!(dispatcher.calls.lock().unwrap().is_empty());
+        drop(events);
+        releases.await.expect("controlled stages are released");
+    }
+
+    #[tokio::test]
+    async fn stalled_pre_dispatch_audit_is_bounded_and_withholds_output() {
+        let audit = Arc::new(TestAudit::default());
+        *audit.stalled_stage.lock().unwrap() = Some(AuditStage::PreparedForDispatch);
+        let dispatcher = Arc::new(TestDispatcher::default());
+        let executor = executor_with_policy(
+            Arc::clone(&audit),
+            Arc::clone(&dispatcher),
+            Arc::new(TestPolicy),
+            Duration::from_millis(50),
+        );
+
+        let result =
+            tokio::time::timeout(Duration::from_millis(500), executor.execute(invocation()))
+                .await
+                .expect("stalled pre-dispatch audit is bounded");
+        assert!(matches!(result, Err(ExecuteFault::Timeout)));
+        let events = audit.events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].stage, AuditStage::Rejected);
+        assert_eq!(
+            events[0].detail_code.as_deref(),
+            Some("IPP_PRE_DISPATCH_AUDIT_TIMEOUT")
+        );
+        assert!(dispatcher.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stalled_completion_audit_is_bounded_after_dispatch() {
+        let audit = Arc::new(TestAudit::default());
+        *audit.stalled_stage.lock().unwrap() = Some(AuditStage::DispatchCompleted);
+        let dispatcher = Arc::new(TestDispatcher::default());
+        let executor = executor_with_policy(
+            Arc::clone(&audit),
+            Arc::clone(&dispatcher),
+            Arc::new(TestPolicy),
+            Duration::from_millis(50),
+        );
+
+        let result =
+            tokio::time::timeout(Duration::from_millis(500), executor.execute(invocation()))
+                .await
+                .expect("stalled completion audit is bounded");
+        assert!(matches!(result, Err(ExecuteFault::Timeout)));
+        assert_eq!(dispatcher.calls.lock().unwrap().len(), 1);
+        let events = audit.events.lock().unwrap();
+        assert_eq!(events[0].stage, AuditStage::PreparedForDispatch);
+        assert_eq!(events[1].stage, AuditStage::DispatchFailed);
+        assert_eq!(
+            events[1].detail_code.as_deref(),
+            Some("IPP_DISPATCH_COMPLETION_AUDIT_TIMEOUT")
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_dispatch_is_bounded_and_finalized_as_failed() {
+        let audit = Arc::new(TestAudit::default());
+        let dispatcher = Arc::new(TestDispatcher {
+            stall: true,
+            ..TestDispatcher::default()
+        });
+        let executor = executor_with_policy(
+            Arc::clone(&audit),
+            Arc::clone(&dispatcher),
+            Arc::new(TestPolicy),
+            Duration::from_millis(50),
+        );
+
+        let result =
+            tokio::time::timeout(Duration::from_millis(500), executor.execute(invocation()))
+                .await
+                .expect("stalled dispatch is bounded");
+        assert!(matches!(result, Err(ExecuteFault::Timeout)));
+        assert_eq!(dispatcher.calls.lock().unwrap().len(), 1);
+        let events = audit.events.lock().unwrap();
+        assert_eq!(events[0].stage, AuditStage::PreparedForDispatch);
+        assert_eq!(events[1].stage, AuditStage::DispatchFailed);
+        assert_eq!(
+            events[1].detail_code.as_deref(),
+            Some("IPP_DISPATCH_TIMEOUT")
+        );
+    }
+
+    #[tokio::test]
+    async fn failure_finalization_has_its_own_bounded_deadline() {
+        let audit = Arc::new(TestAudit::default());
+        *audit.stalled_stage.lock().unwrap() = Some(AuditStage::PolicyDenied);
+        let dispatcher = Arc::new(TestDispatcher::default());
+        let executor = executor_with_policy(
+            Arc::clone(&audit),
+            Arc::clone(&dispatcher),
+            Arc::new(DenyPolicy),
+            Duration::from_millis(50),
+        );
+
+        let result = tokio::time::timeout(Duration::from_secs(2), executor.execute(invocation()))
+            .await
+            .expect("failure finalization has a separate bound");
+        assert!(matches!(
+            result,
+            Err(ExecuteFault::FailureFinalizationTimeout)
+        ));
+        assert!(dispatcher.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
