@@ -785,6 +785,7 @@ fn safe_agent_reason_code(code: &str) -> String {
         | "AGENT_CANCELLED"
         | "AGENT_MODEL_CONTEXT_LIMIT"
         | "AGENT_STEP_BUDGET"
+        | "AGENT_TOOL_AUDIT_FAILED"
         | "AGENT_TOOL_BATCH_LIMIT"
         | "AGENT_STOP_GATE_LIMIT"
         | "AGENT_TIMEOUT"

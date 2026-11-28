@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,7 +9,8 @@ use iws_agent_tools::ToolProvider;
 use iws_agentic::manifest::{AgentManifest, UntrustedInputKind};
 use iws_agentic::prompt::{PromptSegment, PromptSource, manifest_declares_untrusted_input};
 use iws_agentic::workflow::WorkflowState;
-use iws_ipp_runtime::ports::ObjectFault;
+use iws_ipp_runtime::ports::{AgentToolAuditEvent, AgentToolAuditStatus, AuditStore, ObjectFault};
+use iws_ipp_runtime::records::InvocationContext;
 use iws_llm::turns::{ModelTool, ModelTurn, ToolCall, TurnMessage};
 use iws_llm::{FinishReason, ModelBackend, ModelRequest, ModelResponse, TokenUsage};
 use tokio::sync::watch;
@@ -21,6 +22,7 @@ use crate::executor_guardrail::{
     MAX_MODEL_CONTEXT_BYTES,
     MAX_MODEL_TOOL_DEFINITION_BYTES,
     ToolRouting,
+    append_tool_audit_event,
     bounded_round_request_id,
     collect_model_tool_definitions,
     encode_bounded_json,
@@ -376,6 +378,7 @@ pub struct AgentRuntime {
     instructions: Option<String>,
     tools: Arc<dyn ToolProvider>,
     hooks: Arc<dyn LoopHooks>,
+    audit: Option<Arc<dyn AuditStore>>,
 }
 
 impl AgentRuntime {
@@ -402,6 +405,7 @@ impl AgentRuntime {
             instructions: None,
             tools,
             hooks: Arc::new(DefaultHooks),
+            audit: None,
         }
     }
     pub fn with_hooks(mut self, hooks: Arc<dyn LoopHooks>) -> Self {
@@ -411,6 +415,11 @@ impl AgentRuntime {
 
     pub fn with_instructions(mut self, instructions: String) -> Self {
         self.instructions = Some(instructions);
+        self
+    }
+
+    pub fn with_audit_store(mut self, audit: Arc<dyn AuditStore>) -> Self {
+        self.audit = Some(audit);
         self
     }
 
@@ -430,8 +439,30 @@ impl AgentRuntime {
         control: TurnControl,
     ) -> Result<ModelResponse, ObjectFault> {
         let admission = control.enter_invocation()?;
-        self.run_admitted(request, manifest, backend, scope, control, &admission)
+        self.run_admitted(request, manifest, backend, scope, control, None, &admission)
             .await
+    }
+
+    pub async fn run_with_context(
+        &self,
+        request: ModelRequest,
+        manifest: &AgentManifest,
+        backend: &dyn ModelBackend,
+        scope: &str,
+        control: TurnControl,
+        context: &InvocationContext,
+    ) -> Result<ModelResponse, ObjectFault> {
+        let admission = control.enter_invocation()?;
+        self.run_admitted(
+            request,
+            manifest,
+            backend,
+            scope,
+            control,
+            Some(context),
+            &admission,
+        )
+        .await
     }
 
     pub(crate) async fn run_admitted(
@@ -441,6 +472,7 @@ impl AgentRuntime {
         backend: &dyn ModelBackend,
         scope: &str,
         control: TurnControl,
+        audit_context: Option<&InvocationContext>,
         _admission: &TurnAdmissionGuard,
     ) -> Result<ModelResponse, ObjectFault> {
         if manifest.validate().is_err() {
@@ -451,12 +483,47 @@ impl AgentRuntime {
             };
             return Err(fault(code));
         }
-        control
+        let pending_audit = Arc::new(Mutex::new(None));
+        let outcome = control
             .run_bounded(
                 manifest.execution_budget.timeout_ms,
-                self.run_inner(request, manifest, backend, scope, &control),
+                self.run_inner(
+                    request,
+                    manifest,
+                    backend,
+                    scope,
+                    &control,
+                    audit_context,
+                    Arc::clone(&pending_audit),
+                ),
+            )
+            .await;
+        let pending_event = {
+            pending_audit
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+        };
+        if let Some(event) = pending_event {
+            let call = ToolCall {
+                call_id: event.tool_call_id,
+                tool_id: event.tool_id,
+                arguments: serde_json::Value::Null,
+            };
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                append_tool_audit_event(
+                    self.audit.as_deref(),
+                    audit_context,
+                    &call,
+                    AgentToolAuditStatus::OutcomeUnknown,
+                    Some("AGENT_TOOL_OUTCOME_UNKNOWN"),
+                ),
             )
             .await
+            .map_err(|_| fault("AGENT_TOOL_AUDIT_FAILED"))??;
+        }
+        outcome
     }
 
     async fn run_inner(
@@ -466,6 +533,8 @@ impl AgentRuntime {
         backend: &dyn ModelBackend,
         scope: &str,
         control: &TurnControl,
+        audit_context: Option<&InvocationContext>,
+        pending_audit: Arc<Mutex<Option<AgentToolAuditEvent>>>,
     ) -> Result<ModelResponse, ObjectFault> {
         validate_request_id(&request.request_id)?;
         validate_model_id(&request.model_id)?;
@@ -736,19 +805,71 @@ impl AgentRuntime {
                 }
             }
             if turn.tool_calls.len() > 16 {
+                for call in turn.tool_calls.iter().take(16) {
+                    append_tool_audit_event(
+                        self.audit.as_deref(),
+                        audit_context,
+                        call,
+                        AgentToolAuditStatus::Rejected,
+                        Some("AGENT_TOOL_BATCH_LIMIT"),
+                    )
+                    .await?;
+                }
                 return Err(fault("AGENT_TOOL_BATCH_LIMIT"));
             }
             let next_actions =
-                reserve_tool_action_batch(actions, turn.tool_calls.len(), action_limit)?;
-            validate_tool_call_batch(
+                match reserve_tool_action_batch(actions, turn.tool_calls.len(), action_limit) {
+                    Ok(next_actions) => next_actions,
+                    Err(error) => {
+                        for call in &turn.tool_calls {
+                            append_tool_audit_event(
+                                self.audit.as_deref(),
+                                audit_context,
+                                call,
+                                AgentToolAuditStatus::Rejected,
+                                Some(&error.code),
+                            )
+                            .await?;
+                        }
+                        return Err(error);
+                    }
+                };
+            if let Err(error) = validate_tool_call_batch(
                 &turn.tool_calls,
                 &allowed,
                 &mut call_ids,
                 &mut repeats,
                 self.policy.repetition_limit,
-            )?;
+            ) {
+                let status = if error.code == "AGENT_TOOL_NOT_AUTHORIZED" {
+                    AgentToolAuditStatus::AuthorizationDenied
+                } else {
+                    AgentToolAuditStatus::Rejected
+                };
+                for call in &turn.tool_calls {
+                    append_tool_audit_event(
+                        self.audit.as_deref(),
+                        audit_context,
+                        call,
+                        status,
+                        Some(&error.code),
+                    )
+                    .await?;
+                }
+                return Err(error);
+            }
             if step + 1 == round_limit {
                 //DeepSeek-V4-flash
+                for call in &turn.tool_calls {
+                    append_tool_audit_event(
+                        self.audit.as_deref(),
+                        audit_context,
+                        call,
+                        AgentToolAuditStatus::Rejected,
+                        Some("AGENT_STEP_BUDGET"),
+                    )
+                    .await?;
+                }
                 return Err(fault("AGENT_STEP_BUDGET")); //DeepSeek-V4-flash
             } //DeepSeek-V4-flash
             actions = next_actions;
@@ -766,6 +887,9 @@ impl AgentRuntime {
                 hooks: self.hooks.as_ref(),
                 control,
                 observer: observer.as_deref(),
+                audit: self.audit.as_deref(),
+                audit_context,
+                pending_audit: pending_audit.as_ref(),
                 allowed: &allowed,
             };
             for call in turn.tool_calls {

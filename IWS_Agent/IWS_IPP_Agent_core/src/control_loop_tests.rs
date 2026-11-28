@@ -3,6 +3,9 @@ use crate::AgentObject;
 use iws_agent_advanced_tools::{AgentAdvancedTools, CompositeToolProvider};
 use iws_agent_tools::{ReplayPolicy, ToolDescriptor};
 use iws_agentic::manifest::{ReplayPolicy as ManifestReplay, ToolContract};
+use iws_ipp_runtime::ports::{
+    AgentToolAuditEvent, AgentToolAuditStatus, AuditEvent, AuditFault, AuditReceipt, AuditStore,
+};
 use iws_ipp_runtime::records::{InputOrigin, InvocationContext, ObjectRequest};
 use iws_llm::turns::TurnResponse;
 use iws_llm::{BackendCapabilities, ModelFault};
@@ -1611,7 +1614,9 @@ async fn undeclared_steering_fails_before_the_next_backend_call() {
         .expect("an admitted active turn accepts bounded steering");
 
     let error = runtime
-        .run_admitted(request, &manifest, &backend, "session", control, &admission)
+        .run_admitted(
+            request, &manifest, &backend, "session", control, None, &admission,
+        )
         .await
         .expect_err("steering requires a declared untrusted user-content source");
 
@@ -1637,7 +1642,9 @@ async fn declared_steering_is_delivered_as_user_content() {
         .expect("an admitted active turn accepts bounded steering");
 
     runtime
-        .run_admitted(request, &manifest, &backend, "session", control, &admission)
+        .run_admitted(
+            request, &manifest, &backend, "session", control, None, &admission,
+        )
         .await
         .expect("declared user content is valid steering");
 
@@ -2149,6 +2156,241 @@ impl TurnObserver for ToolResultObserver {
                 .push(_result.clone());
         }
     }
+}
+
+#[derive(Default)]
+struct RecordingToolAuditStore {
+    events: StdMutex<Vec<AgentToolAuditEvent>>,
+    fail_status: Option<AgentToolAuditStatus>,
+}
+
+impl RecordingToolAuditStore {
+    fn events(&self) -> Vec<AgentToolAuditEvent> {
+        self.events.lock().expect("audit event lock").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl AuditStore for RecordingToolAuditStore {
+    async fn append(&self, _event: AuditEvent) -> Result<AuditReceipt, AuditFault> {
+        Err(AuditFault::Unavailable)
+    }
+
+    async fn append_agent_tool_event(
+        &self,
+        event: AgentToolAuditEvent,
+    ) -> Result<AuditReceipt, AuditFault> {
+        event.validate()?;
+        if self.fail_status == Some(event.status) {
+            return Err(AuditFault::Unavailable);
+        }
+        let mut events = self.events.lock().expect("audit event lock");
+        let sequence = events.len() as u64 + 1;
+        events.push(event);
+        Ok(AuditReceipt {
+            sequence,
+            event_digest: format!("digest-{sequence}"),
+            previous_digest: None,
+        })
+    }
+}
+
+struct DenyToolObserver;
+
+#[async_trait::async_trait]
+impl TurnObserver for DenyToolObserver {
+    async fn authorize(
+        &self,
+        _call: &ToolCall,
+        _authority: &str,
+        _read_only: bool,
+    ) -> Result<(), ObjectFault> {
+        Err(ObjectFault {
+            code: "AGENT_TOOL_NOT_AUTHORIZED".to_owned(),
+        })
+    }
+
+    fn started(&self, _call: &ToolCall) {}
+
+    fn finished(&self, _call_id: &str, _tool_id: &str, _result: &Value, _failed: bool) {}
+}
+
+fn tool_audit_context() -> InvocationContext {
+    InvocationContext {
+        node_id: "node".to_owned(),
+        channel_id: "assistant".to_owned(),
+        invocation_id: "invocation-1".to_owned(),
+        correlation_id: Some("session-1".to_owned()),
+        source: InputOrigin::Local,
+        source_node_id: None,
+        source_channel_id: None,
+        edge_id: None,
+    }
+}
+
+#[tokio::test]
+async fn scripted_tool_turn_audits_authorization_and_final_disposition_without_payloads() {
+    let (runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let observer = Arc::new(ToolResultObserver::default());
+    let scoped_observer: Arc<dyn TurnObserver> = observer.clone();
+    let mut request = request;
+    request.request_id = "invocation-1".to_owned();
+    *backend.turns.lock().await = VecDeque::from([vec![ToolCall {
+        call_id: "call-private".to_owned(),
+        tool_id: "ask_questions".to_owned(),
+        arguments: json!({"question": "private-argument-marker"}),
+    }]]);
+    let context = tool_audit_context();
+
+    let response = TURN_OBSERVER
+        .scope(
+            scoped_observer,
+            runtime.with_audit_store(audit.clone()).run_with_context(
+                request,
+                &manifest,
+                &backend,
+                "session-1",
+                TurnControl::default(),
+                &context,
+            ),
+        )
+        .await
+        .expect("scripted tool turn completes");
+    assert!(response.content.starts_with("Human input required: "));
+
+    let events = audit.events();
+    assert_eq!(
+        events.iter().map(|event| event.status).collect::<Vec<_>>(),
+        vec![
+            AgentToolAuditStatus::AuthorizationAllowed,
+            AgentToolAuditStatus::Started,
+            AgentToolAuditStatus::OutcomeKnown,
+        ]
+    );
+    assert!(events.iter().all(|event| {
+        event.node_id == "node"
+            && event.channel_id == "assistant"
+            && event.invocation_id == "invocation-1"
+            && event.session_id.as_deref() == Some("session-1")
+            && event.tool_call_id == "call-private"
+            && event.tool_id == "ask_questions"
+    }));
+    let encoded = serde_json::to_string(&events).expect("audit events serialize");
+    assert!(!encoded.contains("private-argument-marker"));
+    assert!(!encoded.contains("arguments"));
+    assert!(!encoded.contains("result"));
+    assert_eq!(observer.started.load(Ordering::Relaxed), 1);
+    assert_eq!(observer.finished.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn denied_tool_authorization_is_audited_without_invoking_the_tool() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
+    let invocations = Arc::new(Mutex::new(Vec::new()));
+    let inner = Arc::clone(&runtime.tools);
+    runtime.tools = Arc::new(RecordingDenyToolProvider {
+        inner,
+        invocations: Arc::clone(&invocations),
+    });
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let scoped_observer: Arc<dyn TurnObserver> = Arc::new(DenyToolObserver);
+    let context = tool_audit_context();
+    let error = TURN_OBSERVER
+        .scope(
+            scoped_observer,
+            runtime.with_audit_store(audit.clone()).run_with_context(
+                request,
+                &manifest,
+                &backend,
+                "session-1",
+                TurnControl::default(),
+                &context,
+            ),
+        )
+        .await
+        .expect_err("denied authorization fails the Agent turn");
+
+    assert_eq!(error.code, "AGENT_TOOL_NOT_AUTHORIZED");
+    assert_eq!(
+        audit
+            .events()
+            .iter()
+            .map(|event| event.status)
+            .collect::<Vec<_>>(),
+        vec![AgentToolAuditStatus::AuthorizationDenied]
+    );
+    assert!(invocations.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn audit_failure_before_tool_invocation_fails_closed() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
+    let invocations = Arc::new(Mutex::new(Vec::new()));
+    let inner = Arc::clone(&runtime.tools);
+    runtime.tools = Arc::new(RecordingDenyToolProvider {
+        inner,
+        invocations: Arc::clone(&invocations),
+    });
+    let audit = Arc::new(RecordingToolAuditStore {
+        events: StdMutex::new(Vec::new()),
+        fail_status: Some(AgentToolAuditStatus::AuthorizationAllowed),
+    });
+    let context = tool_audit_context();
+    let error = runtime
+        .with_audit_store(audit.clone())
+        .run_with_context(
+            request,
+            &manifest,
+            &backend,
+            "session-1",
+            TurnControl::default(),
+            &context,
+        )
+        .await
+        .expect_err("audit failure blocks the tool action");
+
+    assert_eq!(error.code, "AGENT_TOOL_AUDIT_FAILED");
+    assert!(invocations.lock().await.is_empty());
+    assert!(audit.events().is_empty());
+}
+
+#[tokio::test]
+async fn cancelled_tool_action_records_an_unknown_outcome() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
+    let control = TurnControl::default();
+    let invocations = Arc::new(AtomicUsize::new(0));
+    runtime.tools = Arc::new(CancelDuringToolProvider {
+        inner: Arc::clone(&runtime.tools),
+        control: control.clone(),
+        invocations: invocations.clone(),
+    });
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let context = tool_audit_context();
+    let error = runtime
+        .with_audit_store(audit.clone())
+        .run_with_context(request, &manifest, &backend, "session-1", control, &context)
+        .await
+        .expect_err("cancelled tool turn returns its terminal cancellation");
+
+    assert_eq!(error.code, "AGENT_CANCELLED");
+    assert_eq!(invocations.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        audit
+            .events()
+            .iter()
+            .map(|event| event.status)
+            .collect::<Vec<_>>(),
+        vec![
+            AgentToolAuditStatus::AuthorizationAllowed,
+            AgentToolAuditStatus::Started,
+            AgentToolAuditStatus::OutcomeUnknown,
+        ]
+    );
 }
 
 #[tokio::test]

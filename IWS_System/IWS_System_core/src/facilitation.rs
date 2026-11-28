@@ -465,7 +465,11 @@ pub(crate) async fn construct_node(
                 )),
                 None => tools,
             };
-            Some(AgentRuntime::new(kind, mode, tools).with_instructions(instructions))
+            Some(
+                AgentRuntime::new(kind, mode, tools)
+                    .with_audit_store(audit.clone())
+                    .with_instructions(instructions),
+            )
         } else {
             None
         };

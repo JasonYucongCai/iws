@@ -10,7 +10,10 @@ use iws_agent_history::{
     SessionSummary, SessionUpdate, TurnDiagnostics, TurnOutcome, TurnOutcomeStatus, sqlite,
 };
 use iws_ipp::canonical::canonical_json;
-use iws_ipp_runtime::ports::{AuditEvent, AuditFault, AuditReceipt, AuditStore};
+use iws_ipp_runtime::ports::{
+    AgentToolAuditEvent, AuditEvent, AuditFault, AuditReceipt, AuditStore,
+    MAX_AGENT_TOOL_AUDIT_EVENT_BYTES,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
@@ -155,12 +158,41 @@ impl AuditStore for SqliteAuditStore {
             .map_err(|_| AuditFault::Unavailable)?
             .map_err(|_| AuditFault::Unavailable)
     }
+
+    async fn append_agent_tool_event(
+        &self,
+        event: AgentToolAuditEvent,
+    ) -> Result<AuditReceipt, AuditFault> {
+        event.validate()?;
+        let event_json = canonical_json(&event).map_err(|_| AuditFault::Rejected)?;
+        if event_json.len() > MAX_AGENT_TOOL_AUDIT_EVENT_BYTES {
+            return Err(AuditFault::Rejected);
+        }
+        let (response_sender, response_receiver) = oneshot::channel();
+        self.sender
+            .send(WorkerMessage::AppendEncoded(
+                event.event_id,
+                event_json,
+                response_sender,
+            ))
+            .await
+            .map_err(|_| AuditFault::Unavailable)?;
+        response_receiver
+            .await
+            .map_err(|_| AuditFault::Unavailable)?
+            .map_err(|_| AuditFault::Unavailable)
+    }
 }
 
 enum WorkerMessage {
     History(HistoryJob),
     Append(
         Box<AuditEvent>,
+        oneshot::Sender<Result<AuditReceipt, AuditStoreError>>,
+    ),
+    AppendEncoded(
+        String,
+        Vec<u8>,
         oneshot::Sender<Result<AuditReceipt, AuditStoreError>>,
     ),
     Verify(oneshot::Sender<Result<AuditChainHead, AuditStoreError>>),
@@ -208,6 +240,9 @@ fn run_worker(
             WorkerMessage::History(job) => job(&connection),
             WorkerMessage::Append(event, response) => {
                 let _ = response.send(append_event(&mut connection, &event));
+            }
+            WorkerMessage::AppendEncoded(event_id, event_json, response) => {
+                let _ = response.send(append_event_json(&mut connection, &event_id, event_json));
             }
             WorkerMessage::Verify(response) => {
                 let _ = response.send(verify_chain(&connection));
@@ -328,6 +363,14 @@ fn append_event(
     event: &AuditEvent,
 ) -> Result<AuditReceipt, AuditStoreError> {
     let event_json = canonical_json(event).map_err(|_| AuditStoreError::Encoding)?;
+    append_event_json(connection, &event.event_id, event_json)
+}
+
+fn append_event_json(
+    connection: &mut Connection,
+    event_id: &str,
+    event_json: Vec<u8>,
+) -> Result<AuditReceipt, AuditStoreError> {
     let transaction = connection
         .transaction()
         .map_err(|error| AuditStoreError::Database(error.to_string()))?;
@@ -344,7 +387,7 @@ fn append_event(
         .execute(
             "INSERT INTO audit_events (event_id, event_json, previous_digest, event_digest)
              VALUES (?1, ?2, ?3, ?4)",
-            params![event.event_id, event_json, previous_digest, event_digest],
+            params![event_id, event_json, previous_digest, event_digest],
         )
         .map_err(|error| AuditStoreError::Database(error.to_string()))?;
     let sequence = u64::try_from(transaction.last_insert_rowid())
@@ -913,7 +956,9 @@ mod tests {
         MAX_MESSAGE_ID_BYTES, MAX_TURN_DIAGNOSTIC_BYTES, MAX_TURN_DIAGNOSTICS_LIMIT, MessageRole,
         SessionId, TurnDiagnostics, TurnOutcome, TurnOutcomeStatus,
     };
-    use iws_ipp_runtime::ports::{AuditEvent, AuditStage, AuditStore};
+    use iws_ipp_runtime::ports::{
+        AgentToolAuditEvent, AgentToolAuditStatus, AuditEvent, AuditFault, AuditStage, AuditStore,
+    };
 
     use super::{AuditStoreError, SqliteAuditStore};
 
@@ -934,6 +979,94 @@ mod tests {
             detail_code: None,
             timestamp_unix_ms: 1,
         }
+    }
+
+    fn tool_event(status: AgentToolAuditStatus) -> AgentToolAuditEvent {
+        AgentToolAuditEvent {
+            event_id: "agent-tool-event-1".to_owned(),
+            node_id: "node".to_owned(),
+            channel_id: "assistant".to_owned(),
+            invocation_id: "invocation-1".to_owned(),
+            session_id: Some("session-1".to_owned()),
+            tool_call_id: "call-1".to_owned(),
+            tool_id: "write_file".to_owned(),
+            status,
+            detail_code: None,
+            timestamp_unix_ms: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_tool_events_share_the_persistent_hash_chain_without_payloads() {
+        let directory = tempfile::tempdir().expect("temporary directory is available");
+        let database_path = directory.path().join("audit.sqlite3");
+        let store = SqliteAuditStore::open(&database_path)
+            .await
+            .expect("audit database opens");
+        let invocation = store
+            .append(event("invocation-1"))
+            .await
+            .expect("IPP event persists");
+        let tool = store
+            .append_agent_tool_event(tool_event(AgentToolAuditStatus::AuthorizationAllowed))
+            .await
+            .expect("Agent tool event persists");
+        assert_eq!(tool.sequence, invocation.sequence + 1);
+        assert_eq!(
+            tool.previous_digest.as_deref(),
+            Some(invocation.event_digest.as_str())
+        );
+        assert_eq!(
+            store
+                .verify_chain()
+                .await
+                .expect("combined audit chain verifies")
+                .sequence,
+            2
+        );
+
+        let connection =
+            rusqlite::Connection::open(&database_path).expect("audit database can be read");
+        let event_json: Vec<u8> = connection
+            .query_row(
+                "SELECT event_json FROM audit_events WHERE sequence = ?1",
+                [i64::try_from(tool.sequence).unwrap()],
+                |row| row.get(0),
+            )
+            .expect("tool event is stored");
+        let event: serde_json::Value =
+            serde_json::from_slice(&event_json).expect("tool event JSON decodes");
+        assert_eq!(event["status"], "authorization_allowed");
+        assert_eq!(event["invocation_id"], "invocation-1");
+        assert_eq!(event["session_id"], "session-1");
+        assert_eq!(event["tool_call_id"], "call-1");
+        assert_eq!(event["tool_id"], "write_file");
+        assert!(event.get("prompt").is_none());
+        assert!(event.get("arguments").is_none());
+        assert!(event.get("result").is_none());
+    }
+
+    #[tokio::test]
+    async fn oversized_agent_tool_audit_metadata_is_rejected_without_append() {
+        let directory = tempfile::tempdir().expect("temporary directory is available");
+        let store = SqliteAuditStore::open(directory.path().join("audit.sqlite3"))
+            .await
+            .expect("audit database opens");
+        let mut event = tool_event(AgentToolAuditStatus::OutcomeKnown);
+        event.detail_code = Some("X".repeat(65));
+
+        assert_eq!(
+            store.append_agent_tool_event(event).await,
+            Err(AuditFault::Rejected)
+        );
+        assert_eq!(
+            store
+                .verify_chain()
+                .await
+                .expect("empty chain verifies")
+                .sequence,
+            0
+        );
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use iws_agent_tools::{ReplayPolicy, ToolDescriptor, ToolProvider};
@@ -8,7 +9,8 @@ use iws_agentic::manifest::{AgentManifest, UntrustedInputKind};
 use iws_agentic::prompt::{PromptSegment, PromptSource};
 use iws_agentic::workflow::WorkflowState;
 use iws_ipp::validation::{parse_json_strict, validate_payload};
-use iws_ipp_runtime::ports::ObjectFault;
+use iws_ipp_runtime::ports::{AgentToolAuditEvent, AgentToolAuditStatus, AuditStore, ObjectFault};
+use iws_ipp_runtime::records::InvocationContext;
 use iws_llm::TokenUsage;
 use iws_llm::turns::ToolCall;
 use serde::{Deserialize, Serialize};
@@ -89,6 +91,95 @@ pub trait TurnObserver: Send + Sync {
     fn finished(&self, call_id: &str, tool_id: &str, result: &serde_json::Value, failed: bool);
 }
 
+pub(crate) async fn append_tool_audit_event(
+    audit: Option<&dyn AuditStore>,
+    context: Option<&InvocationContext>,
+    call: &ToolCall,
+    status: AgentToolAuditStatus,
+    detail_code: Option<&str>,
+) -> Result<Option<AgentToolAuditEvent>, ObjectFault> {
+    let Some(audit) = audit else {
+        return Ok(None);
+    };
+    if call.call_id.trim().is_empty()
+        || call.call_id.len() > MAX_TOOL_CALL_ID_BYTES
+        || call.tool_id.trim().is_empty()
+        || call.tool_id.len() > MAX_TOOL_ID_BYTES
+    {
+        return Ok(None);
+    }
+    let context = context.ok_or_else(|| fault("AGENT_TOOL_AUDIT_FAILED"))?;
+    if context.node_id.trim().is_empty()
+        || context.node_id.len() > MAX_AGENT_IDENTIFIER_BYTES
+        || context.channel_id.trim().is_empty()
+        || context.channel_id.len() > MAX_AGENT_IDENTIFIER_BYTES
+        || context.invocation_id.trim().is_empty()
+        || context.invocation_id.len() > MAX_AGENT_IDENTIFIER_BYTES
+        || context
+            .correlation_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty() || id.len() > MAX_AGENT_IDENTIFIER_BYTES)
+    {
+        return Err(fault("AGENT_TOOL_AUDIT_FAILED"));
+    }
+    let timestamp_unix_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .ok_or_else(|| fault("AGENT_TOOL_AUDIT_FAILED"))?;
+    let event = AgentToolAuditEvent {
+        event_id: tool_audit_event_id(context, call, status, timestamp_unix_ms),
+        node_id: context.node_id.clone(),
+        channel_id: context.channel_id.clone(),
+        invocation_id: context.invocation_id.clone(),
+        session_id: context.correlation_id.clone(),
+        tool_call_id: call.call_id.clone(),
+        tool_id: call.tool_id.clone(),
+        status,
+        detail_code: detail_code
+            .filter(|code| {
+                !code.is_empty()
+                    && code.len() <= 64
+                    && code.bytes().all(|byte| {
+                        byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'
+                    })
+            })
+            .map(str::to_owned),
+        timestamp_unix_ms,
+    };
+    event
+        .validate()
+        .map_err(|_| fault("AGENT_TOOL_AUDIT_FAILED"))?;
+    audit
+        .append_agent_tool_event(event.clone())
+        .await
+        .map_err(|_| fault("AGENT_TOOL_AUDIT_FAILED"))?;
+    Ok(Some(event))
+}
+
+fn tool_audit_event_id(
+    context: &InvocationContext,
+    call: &ToolCall,
+    status: AgentToolAuditStatus,
+    timestamp_unix_ms: u64,
+) -> String {
+    let mut digest = Sha256::new();
+    for identity in [
+        context.node_id.as_str(),
+        context.channel_id.as_str(),
+        context.invocation_id.as_str(),
+        context.correlation_id.as_deref().unwrap_or_default(),
+        call.call_id.as_str(),
+        call.tool_id.as_str(),
+        status.as_str(),
+    ] {
+        digest.update(identity.as_bytes());
+        digest.update([0]);
+    }
+    digest.update(timestamp_unix_ms.to_be_bytes());
+    format!("{:x}", digest.finalize())
+}
+
 tokio::task_local! {
     pub static TURN_OBSERVER: Arc<dyn TurnObserver>;
     pub static BROWSER_TURN_CONTROL: TurnControl;
@@ -137,40 +228,137 @@ pub(crate) struct ToolRouting<'a> {
     pub hooks: &'a dyn LoopHooks,
     pub control: &'a TurnControl,
     pub observer: Option<&'a dyn TurnObserver>,
+    pub audit: Option<&'a dyn AuditStore>,
+    pub audit_context: Option<&'a InvocationContext>,
+    pub pending_audit: &'a std::sync::Mutex<Option<AgentToolAuditEvent>>,
     pub allowed: &'a [&'a ToolDescriptor],
 }
 
 impl ToolRouting<'_> {
-    fn finished_with_error(&self, call_id: &str, tool_id: &str, code: &str) {
+    async fn record_audit(
+        &self,
+        call: &ToolCall,
+        status: AgentToolAuditStatus,
+        detail_code: Option<&str>,
+    ) -> Result<Option<AgentToolAuditEvent>, ObjectFault> {
+        append_tool_audit_event(self.audit, self.audit_context, call, status, detail_code).await
+    }
+
+    fn clear_pending_audit(&self, call_id: &str) {
+        let mut pending = self
+            .pending_audit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if pending
+            .as_ref()
+            .is_some_and(|event| event.tool_call_id == call_id)
+        {
+            pending.take();
+        }
+    }
+
+    async fn finish_audit(
+        &self,
+        call: &ToolCall,
+        status: AgentToolAuditStatus,
+        detail_code: Option<&str>,
+    ) -> Result<(), ObjectFault> {
+        self.record_audit(call, status, detail_code).await?;
+        self.clear_pending_audit(&call.call_id);
+        Ok(())
+    }
+
+    async fn finished_with_error(&self, call: &ToolCall, code: &str) -> Result<(), ObjectFault> {
         if let Some(observer) = self.observer {
             let result = json!({"error": code});
-            observer.finished(call_id, tool_id, &result, true);
+            observer.finished(&call.call_id, &call.tool_id, &result, true);
         }
+        self.finish_audit(call, AgentToolAuditStatus::Rejected, Some(code))
+            .await
     }
 
     pub async fn invoke(&self, call: ToolCall) -> Result<(Value, String, bool), ObjectFault> {
         self.control.set_state(WorkflowState::AwaitingAuthorization);
-        let descriptor = self
+        let Some(descriptor) = self
             .allowed
             .iter()
             .find(|tool| tool.tool_id == call.tool_id)
-            .filter(|_| self.tools.is_enabled(&call.tool_id))
-            .ok_or_else(|| fault("AGENT_TOOL_NOT_AUTHORIZED"))?;
-        self.hooks.before_tool(self.scope, &call).await?;
+        else {
+            self.record_audit(
+                &call,
+                AgentToolAuditStatus::AuthorizationDenied,
+                Some("AGENT_TOOL_NOT_AUTHORIZED"),
+            )
+            .await?;
+            return Err(fault("AGENT_TOOL_NOT_AUTHORIZED"));
+        };
+        if !self.tools.is_enabled(&call.tool_id) {
+            self.record_audit(
+                &call,
+                AgentToolAuditStatus::AuthorizationDenied,
+                Some("AGENT_TOOL_NOT_AUTHORIZED"),
+            )
+            .await?;
+            return Err(fault("AGENT_TOOL_NOT_AUTHORIZED"));
+        }
+        if let Err(error) = self.hooks.before_tool(self.scope, &call).await {
+            self.record_audit(
+                &call,
+                AgentToolAuditStatus::AuthorizationDenied,
+                Some(&error.code),
+            )
+            .await?;
+            return Err(error);
+        }
         if let Some(observer) = self.observer {
             let read_only = descriptor.replay_policy == ReplayPolicy::Idempotent
                 && has_read_only_authority(&descriptor.authority_scope);
-            observer
+            if let Err(error) = observer
                 .authorize(&call, &descriptor.authority_scope, read_only)
+                .await
+            {
+                self.record_audit(
+                    &call,
+                    AgentToolAuditStatus::AuthorizationDenied,
+                    Some(&error.code),
+                )
                 .await?;
+                return Err(error);
+            }
         }
         if !self.tools.is_enabled(&call.tool_id) {
+            self.record_audit(
+                &call,
+                AgentToolAuditStatus::AuthorizationDenied,
+                Some("AGENT_TOOL_NOT_AUTHORIZED"),
+            )
+            .await?;
             return Err(fault("AGENT_TOOL_NOT_AUTHORIZED"));
         }
-        self.control.admit_action()?;
+        self.record_audit(&call, AgentToolAuditStatus::AuthorizationAllowed, None)
+            .await?;
+        if let Err(error) = self.control.admit_action() {
+            self.record_audit(&call, AgentToolAuditStatus::Rejected, Some(&error.code))
+                .await?;
+            return Err(error);
+        }
+        if let Some(event) = self
+            .record_audit(&call, AgentToolAuditStatus::Started, None)
+            .await?
+        {
+            *self
+                .pending_audit
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(event);
+        }
         if let Some(observer) = self.observer {
             observer.started(&call);
         }
+        let audit_call = ToolCall {
+            call_id: call.call_id.clone(),
+            tool_id: call.tool_id.clone(),
+            arguments: Value::Null,
+        };
         let (result, is_error) = match self
             .tools
             .invoke_in(self.scope, &call.tool_id, call.arguments)
@@ -182,17 +370,26 @@ impl ToolRouting<'_> {
         let content = match encode_tool_result(&result) {
             Ok(content) => content,
             Err(error) => {
-                self.finished_with_error(&call.call_id, &call.tool_id, &error.code);
+                self.finished_with_error(&audit_call, &error.code).await?;
                 return Err(error);
             }
         };
         if !is_error && validate_payload(&descriptor.result_schema, &result).is_err() {
             let error = fault("AGENT_TOOL_RESULT_SCHEMA");
-            self.finished_with_error(&call.call_id, &call.tool_id, &error.code);
+            self.finished_with_error(&audit_call, &error.code).await?;
             return Err(error);
         }
+        let (status, detail_code) = if is_error {
+            (
+                AgentToolAuditStatus::OutcomeUnknown,
+                Some("AGENT_TOOL_EXECUTION_FAILED"),
+            )
+        } else {
+            (AgentToolAuditStatus::OutcomeKnown, None)
+        };
+        self.finish_audit(&audit_call, status, detail_code).await?;
         if let Some(observer) = self.observer {
-            observer.finished(&call.call_id, &call.tool_id, &result, is_error);
+            observer.finished(&audit_call.call_id, &audit_call.tool_id, &result, is_error);
         }
         Ok((result, content, is_error))
     }

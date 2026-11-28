@@ -296,7 +296,7 @@ impl AgentObject {
             });
         }
         let model_request = ModelRequest {
-            request_id: request.context.invocation_id,
+            request_id: request.context.invocation_id.clone(),
             model_id: self.model_id.to_string(),
             messages: prompt,
             max_output_tokens,
@@ -316,6 +316,7 @@ impl AgentObject {
                     self.backend.as_ref(),
                     scope,
                     control,
+                    Some(&request.context),
                     admission,
                 )
                 .await?
