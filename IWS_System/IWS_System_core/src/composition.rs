@@ -1,0 +1,1153 @@
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use iws_ipp::definition::SupplementId;
+use iws_ipp::obligation::{ConstructionDisposition, ConstructionObligation, disposition_for};
+use iws_ipp::validation::{ValidationIssue, validate_json};
+use iws_ipp_runtime::executor::ExecutorConfigurationError;
+use iws_ipp_runtime::routing::RuntimeNode;
+use iws_settings::{DeploymentSettings, SettingsParseError};
+use iws_system_utility::audit::{AuditStoreError, AuditStoreOpenError, SqliteAuditStore};
+use iws_system_utility::secrets::SecretStoreError;
+use iws_ui_connection::{UiConnectionConfig, issue_bootstrap_token, router_with_sign_in_token};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use tokio::net::TcpListener;
+
+use crate::application::{
+    ApplicationConfigurationError, MAX_MODEL_PROFILE_DIAGNOSTICS, ModelProfileDiagnostic,
+    ModelProfileDiagnosticCode, SystemApplication,
+};
+
+const MAX_DISCOVERED_MODEL_PROFILE_FILES: usize = 32;
+const MAX_RUNTIME_MODEL_PROFILES: usize = 16;
+const MODEL_PROFILE_LABEL_LIMIT: usize = 64;
+
+pub struct RunningSystem {
+    pub listener: TcpListener,
+    pub router: axum::Router,
+    pub launch_url: String,
+    pub node: RuntimeNode,
+}
+
+pub async fn prepare(config_path: impl AsRef<Path>) -> Result<RunningSystem, SystemError> {
+    prepare_with_fallback(config_path.as_ref(), false).await
+}
+
+pub async fn prepare_browser(config_path: impl AsRef<Path>) -> Result<RunningSystem, SystemError> {
+    prepare_with_fallback(config_path.as_ref(), true).await
+}
+
+async fn prepare_with_fallback(
+    config_path: &Path,
+    allow_offline: bool,
+) -> Result<RunningSystem, SystemError> {
+    let config_path = config_path
+        .canonicalize()
+        .map_err(SystemError::ConfigPath)?;
+    let config_directory = config_path.parent().ok_or(SystemError::InvalidConfigPath)?;
+    let workspace_root = find_workspace_root(config_directory);
+    if let Some(workspace) = &workspace_root {
+        ensure_module_runtime_directories(&workspace)?;
+    }
+    let source = std::fs::read_to_string(&config_path).map_err(SystemError::ConfigRead)?;
+    let mut settings = DeploymentSettings::parse_toml(&source)?;
+    let system_settings_directory = workspace_root
+        .as_ref()
+        .map(|workspace| workspace.join("IWS_System/IWS_System_settings"))
+        .unwrap_or_else(|| config_directory.join("../../IWS_System_settings"));
+    let system_environment = iws_system_settings::SystemEnvironment::load(
+        &system_settings_directory.join("system.env.json"),
+    )
+    .map_err(SystemError::ConfigRead)?;
+    system_environment
+        .apply(&mut settings)
+        .map_err(SettingsParseError::from)?;
+    let ipp_path = resolve_path(config_directory, &settings.ipp_definition_path);
+    let database_directory = resolve_path(config_directory, &settings.data_directory);
+
+    let ipp_bytes = std::fs::read(&ipp_path).map_err(SystemError::IppRead)?;
+    let validated = validate_json(&ipp_bytes).map_err(SystemError::InvalidIpp)?;
+    require_activatable(&validated.obligations)?;
+
+    let supplement_evidence = verify_supplements(&validated.definition, &ipp_path)?;
+    crate::facilitation::validate_agent_manifest_resources(&settings, config_directory)?;
+    let node_id = validated.definition.node_id.clone();
+    let audit =
+        Arc::new(SqliteAuditStore::open(database_directory.join("iws-profile.sqlite3")).await?);
+    audit
+        .verify_chain()
+        .await
+        .map_err(SystemError::AuditVerify)?;
+
+    let capabilities = Some(Arc::new(
+        crate::capabilities::Capabilities::open(audit.clone(), workspace_root.as_deref())
+            .await
+            .map_err(SystemError::LocalWorkspace)?,
+    ));
+    let mut startup = settings.clone();
+    let result = crate::facilitation::construct_with_capabilities(
+        &startup,
+        config_directory,
+        &validated.definition,
+        audit.clone(),
+        capabilities.clone(),
+    )
+    .await;
+    let (node, channel_id) = match result {
+        Err(SystemError::ProviderSecretUnavailable | SystemError::Environment(_))
+            if allow_offline
+                && !matches!(
+                    settings.model,
+                    iws_settings::ModelBindingSettings::Deterministic
+                ) =>
+        {
+            startup.profile_id = "offline-fallback".to_owned();
+            startup.model = iws_settings::ModelBindingSettings::Deterministic;
+            startup.env_file = None;
+            crate::facilitation::construct_with_capabilities(
+                &startup,
+                config_directory,
+                &validated.definition,
+                audit.clone(),
+                capabilities.clone(),
+            )
+            .await?
+        }
+        result => result?,
+    };
+    let executor = node
+        .executor(&channel_id)
+        .ok_or_else(|| SystemError::AgentChannelMissing(channel_id.clone()))?;
+    let (provider, model) = crate::facilitation::model_labels(&startup, config_directory)?;
+    let initial_model_profiles = BTreeMap::from([(
+        startup.profile_id.clone(),
+        (node.clone(), provider.clone(), model.clone()),
+    )]);
+    let profile_discovery = discover_model_profiles(config_directory);
+    let definition = &validated.definition;
+    let profile_directory = config_directory.to_path_buf();
+    let profile_audit = audit.clone();
+    let profile_capabilities = capabilities.clone();
+    let (model_profiles, model_profile_diagnostics) = load_model_profiles(
+        profile_discovery,
+        &config_path,
+        config_directory,
+        &settings,
+        &[settings.profile_id.as_str(), startup.profile_id.as_str()],
+        &channel_id,
+        initial_model_profiles,
+        |mut selected_settings| {
+            let definition = definition;
+            let profile_directory = profile_directory.clone();
+            let profile_audit = profile_audit.clone();
+            let profile_capabilities = profile_capabilities.clone();
+            let system_environment = &system_environment;
+            async move {
+                system_environment
+                    .apply(&mut selected_settings)
+                    .map_err(SettingsParseError::from)?;
+                let (profile_node, profile_channel) =
+                    crate::facilitation::construct_with_capabilities(
+                        &selected_settings,
+                        &profile_directory,
+                        definition,
+                        profile_audit,
+                        profile_capabilities,
+                    )
+                    .await?;
+                let (profile_provider, profile_model) =
+                    crate::facilitation::model_labels(&selected_settings, &profile_directory)?;
+                Ok((
+                    profile_node,
+                    profile_channel,
+                    profile_provider,
+                    profile_model,
+                ))
+            }
+        },
+    )
+    .await;
+    let runtime_model_profiles = model_profiles
+        .iter()
+        .map(|(id, (_, provider, model))| {
+            serde_json::json!({"id": id, "provider": provider, "model": model})
+        })
+        .collect::<Vec<_>>();
+    let backend_directory = workspace_root
+        .as_ref()
+        .map(|workspace| workspace.join("IWS_IPP/IWS_IPP_LLM_backend"))
+        .unwrap_or_else(|| config_directory.join("IWS_IPP/IWS_IPP_LLM_backend"));
+    let env_json_path = backend_directory.join(".env.json");
+    let legacy_catalog = system_settings_directory.join("env.json");
+    if !env_json_path.exists() && legacy_catalog.is_file() {
+        std::fs::create_dir_all(&backend_directory).map_err(SystemError::ConfigRead)?;
+        std::fs::rename(&legacy_catalog, &env_json_path).map_err(SystemError::ConfigRead)?;
+    }
+    let backend_store = iws_system_settings::BackendSettingsStore::new(env_json_path);
+    backend_store
+        .initialize_if_missing(&database_directory.join("managed-backends.json"))
+        .map_err(SystemError::ConfigRead)?;
+    let backend_settings = crate::backend_settings::BackendSettings::open(
+        backend_store,
+        settings.clone(),
+        config_directory.to_path_buf(),
+        validated.definition.clone(),
+        audit.clone(),
+        capabilities.clone(),
+    )
+    .await
+    .map_err(SystemError::LocalWorkspace)?;
+    let mut application = SystemApplication::new(audit, executor, node_id, channel_id.clone())
+        .map_err(SystemError::ApplicationConfiguration)?
+        .with_runtime_profiles(startup.profile_id.clone(), model_profiles)
+        .map_err(SystemError::ApplicationConfiguration)?
+        .with_model_profile_diagnostics(model_profile_diagnostics)
+        .with_automations(iws_agent_automations::AutomationStore::new(
+            database_directory.join("automations.json"),
+        ))
+        .with_backend_settings(backend_settings)
+        .with_system_settings(system_settings_directory.join("system.env.json"));
+    if let Some(capabilities) = capabilities {
+        application = application.with_capabilities(capabilities);
+    }
+    let application = Arc::new(application);
+
+    let listener = TcpListener::bind((settings.server.host.as_str(), settings.server.port))
+        .await
+        .map_err(SystemError::Listener)?;
+    let local_address = listener.local_addr().map_err(SystemError::Listener)?;
+    if !local_address.ip().is_loopback() {
+        return Err(SystemError::NonLoopbackBind);
+    }
+    let host = if local_address.ip().is_ipv6() {
+        format!("[{}]", local_address.ip())
+    } else {
+        local_address.ip().to_string()
+    };
+    let authority = format!("{host}:{}", local_address.port());
+    let mut ui_config = UiConnectionConfig::loopback(&host, local_address.port());
+    ui_config.max_request_bytes = settings.limits.max_request_bytes;
+    let browser_origin = std::env::var("IWS_UI_BROWSER_ORIGIN").ok();
+    if let Some(origin) = &browser_origin {
+        ui_config
+            .allow_loopback_origin(origin)
+            .map_err(SystemError::UiConfiguration)?;
+    }
+    if let Ok(origins) = std::env::var("IWS_UI_ALLOWED_ORIGINS") {
+        for origin in origins
+            .split(',')
+            .map(str::trim)
+            .filter(|origin| !origin.is_empty())
+        {
+            ui_config
+                .allow_loopback_origin(origin)
+                .map_err(SystemError::UiConfiguration)?;
+        }
+    }
+    let mut allowed_origins = ui_config
+        .allowed_origins
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    allowed_origins.sort();
+    let bootstrap_token = issue_bootstrap_token();
+    let api = router_with_sign_in_token(
+        application,
+        ui_config,
+        &bootstrap_token,
+        system_environment.sign_in_token(),
+    )
+    .map_err(SystemError::UiConfiguration)?;
+    let launch_origin = browser_origin.unwrap_or_else(|| format!("http://{authority}"));
+    let launch_url = format!("{launch_origin}/#token={bootstrap_token}");
+    if let Some(workspace) = workspace_root.as_deref() {
+        let channels = node.channel_ids();
+        crate::runtime_artifacts::write(crate::runtime_artifacts::RuntimeArtifactContext {
+            workspace,
+            config_path: &config_path,
+            config_directory,
+            settings: &settings,
+            definition: &validated.definition,
+            supplement_evidence: &supplement_evidence,
+            ipp_bytes: &ipp_bytes,
+            channels: &channels,
+            entry_channel: &channel_id,
+            provider: &provider,
+            model: &model,
+            model_profiles: &runtime_model_profiles,
+            authority: &authority,
+            browser_origin: &launch_origin,
+            allowed_origins: &allowed_origins,
+        })?;
+    }
+
+    Ok(RunningSystem {
+        listener,
+        router: api,
+        launch_url,
+        node,
+    })
+}
+
+pub(crate) fn resolve_path(base: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    }
+}
+
+pub(crate) fn find_workspace_root(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|ancestor| {
+            ancestor.join("Cargo.toml").is_file()
+                && ["IWS_Agent", "IWS_IPP", "IWS_System", "IWS_UI"]
+                    .iter()
+                    .all(|module| ancestor.join(module).is_dir())
+        })
+        .map(Path::to_path_buf)
+}
+
+pub(crate) fn ensure_module_runtime_directories(workspace: &Path) -> Result<(), SystemError> {
+    for relative in [
+        "IWS_Agent/runtime",
+        "IWS_Agent/IWS_IPP_Agent_core/runtime",
+        "IWS_Agent/IWS_IPP_Agent_basic_tools/runtime",
+        "IWS_Aresenal/IWS_Agent_Advanced_Tools/runtime",
+        "IWS_IPP/runtime",
+        "IWS_System/runtime",
+        "IWS_UI/runtime",
+    ] {
+        std::fs::create_dir_all(workspace.join(relative)).map_err(SystemError::RuntimeDirectory)?;
+    }
+    Ok(())
+}
+
+struct ModelProfileDiscovery {
+    paths: Vec<PathBuf>,
+    diagnostics: Vec<ModelProfileDiagnostic>,
+}
+
+fn discover_model_profiles(config_directory: &Path) -> ModelProfileDiscovery {
+    if find_workspace_root(config_directory).is_some() {
+        return ModelProfileDiscovery {
+            paths: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+    }
+    let directory = config_directory
+        .ancestors()
+        .map(|ancestor| ancestor.join("IWS_System/runtime/profiles"))
+        .find(|candidate| candidate.is_dir())
+        .unwrap_or_else(|| config_directory.to_path_buf());
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(_) => {
+            return ModelProfileDiscovery {
+                paths: Vec::new(),
+                diagnostics: vec![ModelProfileDiagnostic {
+                    profile_file: "profile-directory".to_owned(),
+                    reason_code: ModelProfileDiagnosticCode::DirectoryUnavailable,
+                }],
+            };
+        }
+    };
+    let mut profiles = Vec::new();
+    let mut incomplete = false;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
+        };
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("deployment.") && name.ends_with(".toml"))
+        {
+            profiles.push(path);
+        }
+    }
+    profiles.sort();
+    let discovery_limit_reached = profiles.len() > MAX_DISCOVERED_MODEL_PROFILE_FILES;
+    profiles.truncate(MAX_DISCOVERED_MODEL_PROFILE_FILES);
+    let mut diagnostics = Vec::new();
+    if incomplete {
+        push_model_profile_diagnostic(
+            &mut diagnostics,
+            "profile-directory",
+            ModelProfileDiagnosticCode::DirectoryScanIncomplete,
+        );
+    }
+    if discovery_limit_reached {
+        push_model_profile_diagnostic(
+            &mut diagnostics,
+            "additional-profiles",
+            ModelProfileDiagnosticCode::DiscoveryLimitReached,
+        );
+    }
+    ModelProfileDiscovery {
+        paths: profiles,
+        diagnostics,
+    }
+}
+
+async fn load_model_profiles<T, Build, BuildFuture>(
+    discovery: ModelProfileDiscovery,
+    config_path: &Path,
+    config_directory: &Path,
+    settings: &DeploymentSettings,
+    reserved_profile_ids: &[&str],
+    active_channel_id: &str,
+    mut model_profiles: BTreeMap<String, (T, String, String)>,
+    mut build: Build,
+) -> (
+    BTreeMap<String, (T, String, String)>,
+    Vec<ModelProfileDiagnostic>,
+)
+where
+    Build: FnMut(DeploymentSettings) -> BuildFuture,
+    BuildFuture: Future<Output = Result<(T, String, String, String), SystemError>>,
+{
+    let mut diagnostics = discovery.diagnostics;
+    let mut candidates = Vec::new();
+    let mut profile_ids = BTreeMap::<String, usize>::new();
+    for profile_path in discovery.paths {
+        if profile_path
+            .canonicalize()
+            .is_ok_and(|candidate| candidate == config_path)
+        {
+            continue;
+        }
+        let source = match std::fs::read_to_string(&profile_path) {
+            Ok(source) => source,
+            Err(_) => {
+                push_model_profile_diagnostic_for_path(
+                    &mut diagnostics,
+                    &profile_path,
+                    ModelProfileDiagnosticCode::ReadFailed,
+                );
+                continue;
+            }
+        };
+        let profile_settings = match DeploymentSettings::parse_toml(&source) {
+            Ok(settings) => settings,
+            Err(_) => {
+                push_model_profile_diagnostic_for_path(
+                    &mut diagnostics,
+                    &profile_path,
+                    ModelProfileDiagnosticCode::InvalidConfiguration,
+                );
+                continue;
+            }
+        };
+        *profile_ids
+            .entry(profile_settings.profile_id.clone())
+            .or_default() += 1;
+        candidates.push((profile_path, profile_settings));
+    }
+
+    for (profile_path, profile_settings) in candidates {
+        let profile_id = profile_settings.profile_id;
+        let is_duplicate = reserved_profile_ids.contains(&profile_id.as_str())
+            || model_profiles.contains_key(&profile_id)
+            || profile_ids.get(&profile_id).is_some_and(|count| *count > 1);
+        if is_duplicate {
+            push_model_profile_diagnostic_for_path(
+                &mut diagnostics,
+                &profile_path,
+                ModelProfileDiagnosticCode::DuplicateProfileId,
+            );
+            continue;
+        }
+        if model_profiles.len() >= MAX_RUNTIME_MODEL_PROFILES {
+            push_model_profile_diagnostic_for_path(
+                &mut diagnostics,
+                &profile_path,
+                ModelProfileDiagnosticCode::ProfileLimitReached,
+            );
+            continue;
+        }
+
+        let mut selected_settings = settings.clone();
+        selected_settings.profile_id = profile_id.clone();
+        selected_settings.model = profile_settings.model;
+        selected_settings.env_file = profile_settings
+            .env_file
+            .as_ref()
+            .map(|path| resolve_path(profile_path.parent().unwrap_or(config_directory), path));
+        let (profile_node, profile_channel, profile_provider, profile_model) =
+            match build(selected_settings).await {
+                Ok(profile) => profile,
+                Err(error) => {
+                    push_model_profile_diagnostic_for_path(
+                        &mut diagnostics,
+                        &profile_path,
+                        model_profile_error_code(&error),
+                    );
+                    continue;
+                }
+            };
+        if profile_channel != active_channel_id {
+            push_model_profile_diagnostic_for_path(
+                &mut diagnostics,
+                &profile_path,
+                ModelProfileDiagnosticCode::ChannelMismatch,
+            );
+            continue;
+        }
+        model_profiles.insert(profile_id, (profile_node, profile_provider, profile_model));
+    }
+    (model_profiles, diagnostics)
+}
+
+fn model_profile_error_code(error: &SystemError) -> ModelProfileDiagnosticCode {
+    match error {
+        SystemError::ProviderSecretUnavailable => ModelProfileDiagnosticCode::CredentialUnavailable,
+        SystemError::Environment(_)
+        | SystemError::Settings(_)
+        | SystemError::ProviderBinding(_)
+        | SystemError::AgentBinding(_)
+        | SystemError::AgentCompletionSchemaMismatch { .. }
+        | SystemError::AgentChannelMissing(_)
+        | SystemError::InvalidSecretReference(_) => {
+            ModelProfileDiagnosticCode::InvalidConfiguration
+        }
+        _ => ModelProfileDiagnosticCode::ConstructionFailed,
+    }
+}
+
+fn push_model_profile_diagnostic_for_path(
+    diagnostics: &mut Vec<ModelProfileDiagnostic>,
+    path: &Path,
+    reason_code: ModelProfileDiagnosticCode,
+) {
+    let profile_file = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("profile");
+    push_model_profile_diagnostic(diagnostics, profile_file, reason_code);
+}
+
+fn push_model_profile_diagnostic(
+    diagnostics: &mut Vec<ModelProfileDiagnostic>,
+    profile_file: &str,
+    reason_code: ModelProfileDiagnosticCode,
+) {
+    if diagnostics.len() >= MAX_MODEL_PROFILE_DIAGNOSTICS {
+        return;
+    }
+    let profile_file = profile_file
+        .chars()
+        .take(MODEL_PROFILE_LABEL_LIMIT)
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    diagnostics.push(ModelProfileDiagnostic {
+        profile_file: if profile_file.is_empty() {
+            "profile".to_owned()
+        } else {
+            profile_file
+        },
+        reason_code,
+    });
+}
+
+fn require_activatable(obligations: &[ConstructionObligation]) -> Result<(), SystemError> {
+    match disposition_for(obligations) {
+        ConstructionDisposition::Constructed => Ok(()),
+        ConstructionDisposition::Conditional => Err(SystemError::ConditionalConstruction),
+        ConstructionDisposition::Rejected => Err(SystemError::RejectedConstruction),
+    }
+}
+
+fn verify_supplements(
+    definition: &iws_ipp::definition::NodeDefinition,
+    ipp_path: &Path,
+) -> Result<Vec<SupplementEvidence>, SystemError> {
+    let Some(engineering) = &definition.system_engineering else {
+        return Ok(Vec::new());
+    };
+    let mut evidence = Vec::with_capacity(engineering.supplements.len());
+    for selection in &engineering.supplements {
+        if selection.supplement_id != SupplementId::Agentic {
+            return Err(SystemError::UnsupportedSupplement(
+                selection.supplement_id.as_protocol_name().to_owned(),
+            ));
+        }
+        if selection.version != "0.01" {
+            return Err(SystemError::UnsupportedSupplementVersion(
+                selection.supplement_id.as_protocol_name().to_owned(),
+                selection.version.clone(),
+            ));
+        }
+        let path = resolve_path(
+            ipp_path.parent().ok_or(SystemError::InvalidConfigPath)?,
+            Path::new(&selection.path),
+        );
+        let bytes = std::fs::read(&path).map_err(SystemError::SupplementRead)?;
+        let digest = Sha256::digest(bytes);
+        let digest_hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        if selection
+            .sha256
+            .as_ref()
+            .is_some_and(|expected| !expected.eq_ignore_ascii_case(&digest_hex))
+        {
+            return Err(SystemError::SupplementDigestMismatch(path));
+        }
+        evidence.push(SupplementEvidence {
+            supplement_id: selection.supplement_id.as_protocol_name().to_owned(),
+            version: selection.version.clone(),
+            path: selection.path.clone(),
+            actual_sha256: digest_hex,
+        });
+    }
+    Ok(evidence)
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct SupplementEvidence {
+    pub(crate) supplement_id: String,
+    pub(crate) version: String,
+    pub(crate) path: String,
+    pub(crate) actual_sha256: String,
+}
+
+#[derive(Debug, Error)]
+pub enum SystemError {
+    #[error("local workspace preferences are unavailable")]
+    LocalWorkspace(iws_ui_connection::UiApplicationError),
+    #[error(transparent)]
+    Routing(#[from] iws_ipp_runtime::routing::ConstructionError),
+    #[error(transparent)]
+    Environment(#[from] iws_system_utility::secrets::EnvironmentError),
+    #[error("cannot resolve settings path: {0}")]
+    ConfigPath(std::io::Error),
+    #[error("settings path must identify a file")]
+    InvalidConfigPath,
+    #[error("cannot read settings: {0}")]
+    ConfigRead(std::io::Error),
+    #[error("cannot create a module runtime directory: {0}")]
+    RuntimeDirectory(std::io::Error),
+    #[error("cannot encode a module runtime snapshot: {0}")]
+    RuntimeSnapshotEncoding(serde_json::Error),
+    #[error("cannot determine module runtime snapshot time: {0}")]
+    RuntimeSnapshotClock(std::time::SystemTimeError),
+    #[error("module runtime snapshot timestamp is out of range")]
+    RuntimeSnapshotClockRange,
+    #[error("cannot write module runtime snapshot {path}: {source}")]
+    RuntimeSnapshotWrite {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Settings(#[from] SettingsParseError),
+    #[error("cannot read IPP definition: {0}")]
+    IppRead(std::io::Error),
+    #[error("IPP definition is invalid: {0:?}")]
+    InvalidIpp(Vec<ValidationIssue>),
+    #[error("the configured IPP has mandatory conditional construction obligations")]
+    ConditionalConstruction,
+    #[error("the configured IPP has mandatory unsupported or conflicting construction obligations")]
+    RejectedConstruction,
+    #[error("IPP selects unsupported supplement {0}")]
+    UnsupportedSupplement(String),
+    #[error("unsupported version {1} of supplement {0}")]
+    UnsupportedSupplementVersion(String, String),
+    #[error("cannot read selected supplement: {0}")]
+    SupplementRead(std::io::Error),
+    #[error("selected supplement digest does not match: {0}")]
+    SupplementDigestMismatch(PathBuf),
+    #[error("Agent resource reference {0:?} uses an unsupported scheme, type, or identifier")]
+    UnsupportedAgentResourceReference(String),
+    #[error("cannot read Agent deployment resource {reference:?}: {source}")]
+    AgentResourceRead {
+        reference: String,
+        source: std::io::Error,
+    },
+    #[error("Agent deployment resource {reference:?} exceeds the {limit}-byte limit")]
+    AgentResourceTooLarge { reference: String, limit: u64 },
+    #[error("Agent deployment resource {reference:?} is invalid: {reason}")]
+    InvalidAgentResource { reference: String, reason: String },
+    #[error(
+        "Agent completion schema {schema_reference:?} does not match the IPP output schema for channel {channel_id:?}"
+    )]
+    AgentCompletionSchemaMismatch {
+        channel_id: String,
+        schema_reference: String,
+    },
+    #[error("a non-regression evaluation gate is selected, but no gate is implemented")]
+    UnsupportedAgentEvaluationGate,
+    #[error("cannot read Agent manifest: {0}")]
+    ManifestRead(std::io::Error),
+    #[error("Agent manifest is invalid JSON: {0}")]
+    ManifestDecode(serde_json::Error),
+    #[error("Agent manifest is invalid: {0}")]
+    InvalidManifest(String),
+    #[error(
+        "the configured model credential is unavailable in the backend environment or operating-system store"
+    )]
+    ProviderSecretUnavailable,
+    #[error("cannot bind the configured model backend: {0}")]
+    ProviderBinding(iws_llm::ModelBackendConfigurationError),
+    #[error("Agent channel {0:?} is absent from the IPP declaration")]
+    AgentChannelMissing(String),
+    #[error("cannot bind Agent Object: {0}")]
+    AgentBinding(String),
+    #[error(transparent)]
+    AuditOpen(#[from] AuditStoreOpenError),
+    #[error("audit chain verification failed: {0}")]
+    AuditVerify(#[from] AuditStoreError),
+    #[error("cannot configure Executor: {0}")]
+    ExecutorConfiguration(ExecutorConfigurationError),
+    #[error("cannot configure application: {0}")]
+    ApplicationConfiguration(ApplicationConfigurationError),
+    #[error("cannot bind local listener: {0}")]
+    Listener(std::io::Error),
+    #[error("system listener must bind to a loopback address")]
+    NonLoopbackBind,
+    #[error("UI connection configuration is invalid: {0}")]
+    UiConfiguration(iws_ui_connection::UiConfigurationError),
+    #[error("secret reference is invalid: {0}")]
+    InvalidSecretReference(iws_utility::secret::SecretReferenceError),
+    #[error("cannot read secret from terminal")]
+    SecretPrompt(std::io::Error),
+    #[error("credential value must not be empty")]
+    EmptySecret,
+    #[error("credential confirmation did not match")]
+    SecretMismatch,
+    #[error("credential store operation failed: {0}")]
+    SecretStore(SecretStoreError),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use iws_ipp::obligation::{ConstructionObligation, ObligationStatus};
+
+    fn obligation(status: ObligationStatus, mandatory: bool) -> ConstructionObligation {
+        ConstructionObligation {
+            obligation_id: "test-obligation".to_owned(),
+            source_ref: "test".to_owned(),
+            applies_to: vec!["test-channel".to_owned()],
+            owner: "test".to_owned(),
+            requirement: "test requirement".to_owned(),
+            verification_method: "test fixture".to_owned(),
+            acceptance_criterion: "test criterion".to_owned(),
+            status,
+            evidence_refs: Vec::new(),
+            mandatory,
+            undischarged_assumption: None,
+            activation_restriction: None,
+        }
+    }
+
+    fn definition_with_supplement(sha256: Option<String>) -> iws_ipp::definition::NodeDefinition {
+        let mut definition = iws_ipp::validation::validate_json(include_bytes!(
+            "../../../examples/ipp.offline.json"
+        ))
+        .unwrap()
+        .definition;
+        let channel_ids = definition
+            .channels
+            .iter()
+            .map(|channel| channel.channel_id.clone())
+            .collect();
+        definition.system_engineering = Some(iws_ipp::definition::SystemEngineering {
+            supplements: vec![iws_ipp::definition::SupplementReference {
+                supplement_id: iws_ipp::definition::SupplementId::Agentic,
+                version: "0.01".to_owned(),
+                path: "agentic.md".to_owned(),
+                sha256,
+                channel_ids,
+            }],
+        });
+        definition
+    }
+
+    #[test]
+    fn optional_unresolved_obligations_do_not_block_activation() {
+        for status in [
+            ObligationStatus::Conditional,
+            ObligationStatus::Unsupported,
+            ObligationStatus::Conflicting,
+        ] {
+            assert!(require_activatable(&[obligation(status, false)]).is_ok());
+        }
+    }
+
+    #[test]
+    fn mandatory_conditional_obligations_block_activation() {
+        assert!(matches!(
+            require_activatable(&[obligation(ObligationStatus::Conditional, true)]),
+            Err(SystemError::ConditionalConstruction)
+        ));
+    }
+
+    #[test]
+    fn mandatory_unsupported_or_conflicting_obligations_are_rejected() {
+        for status in [ObligationStatus::Unsupported, ObligationStatus::Conflicting] {
+            assert!(matches!(
+                require_activatable(&[obligation(status, true)]),
+                Err(SystemError::RejectedConstruction)
+            ));
+        }
+    }
+
+    #[test]
+    fn supplement_verification_records_actual_digest_without_a_pin() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("agentic.md"), b"abc").unwrap();
+        let ipp_path = root.path().join("ipp.json");
+        let expected_digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+        let evidence = verify_supplements(&definition_with_supplement(None), &ipp_path).unwrap();
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].supplement_id, "ipp.supplement.agentic");
+        assert_eq!(evidence[0].version, "0.01");
+        assert_eq!(evidence[0].path, "agentic.md");
+        assert_eq!(evidence[0].actual_sha256, expected_digest);
+
+        let pinned = definition_with_supplement(Some(expected_digest.to_ascii_uppercase()));
+        assert_eq!(
+            verify_supplements(&pinned, &ipp_path).unwrap()[0].actual_sha256,
+            expected_digest
+        );
+    }
+
+    #[test]
+    fn supplement_verification_rejects_a_mismatched_pin() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("agentic.md"), b"abc").unwrap();
+
+        let result = verify_supplements(
+            &definition_with_supplement(Some("00".repeat(32))),
+            &root.path().join("ipp.json"),
+        );
+        assert!(matches!(
+            result,
+            Err(SystemError::SupplementDigestMismatch(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn unresolved_agent_resources_fail_before_database_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings: iws_settings::DeploymentSettings =
+            toml::from_str(include_str!("../../../examples/deployment.offline.toml")).unwrap();
+        settings.ipp_definition_path = PathBuf::from("ipp.json");
+        settings.agent_manifest_path = PathBuf::from("agent.json");
+        settings.data_directory = PathBuf::from("data");
+        settings.agents.clear();
+        std::fs::write(
+            root.path().join("deployment.toml"),
+            toml::to_string(&settings).unwrap(),
+        )
+        .unwrap();
+
+        let mut definition: serde_json::Value =
+            serde_json::from_str(include_str!("../../../examples/ipp.offline.json")).unwrap();
+        definition
+            .as_object_mut()
+            .unwrap()
+            .remove("system_engineering");
+        std::fs::write(
+            root.path().join("ipp.json"),
+            serde_json::to_vec(&definition).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("agent.json"),
+            include_str!("../../../examples/agent.offline.json"),
+        )
+        .unwrap();
+
+        let result = super::prepare(root.path().join("deployment.toml")).await;
+        let error = match result {
+            Err(error) => error,
+            Ok(_) => panic!("missing Agent resources must block activation"),
+        };
+        assert!(matches!(error, SystemError::AgentResourceRead { .. }));
+        assert!(!root.path().join("data").exists());
+    }
+
+    #[test]
+    fn profile_discovery_caps_candidates_and_reports_truncation() {
+        let root = tempfile::tempdir().unwrap();
+        for index in 0..40 {
+            std::fs::write(root.path().join(format!("deployment.{index:02}.toml")), "").unwrap();
+        }
+
+        let discovery = discover_model_profiles(root.path());
+        assert_eq!(discovery.paths.len(), MAX_DISCOVERED_MODEL_PROFILE_FILES);
+        assert_eq!(discovery.diagnostics.len(), 1);
+        assert_eq!(
+            discovery.diagnostics[0].reason_code,
+            ModelProfileDiagnosticCode::DiscoveryLimitReached
+        );
+        assert_eq!(discovery.diagnostics[0].profile_file, "additional-profiles");
+    }
+
+    #[tokio::test]
+    async fn runtime_profile_limit_reports_unloaded_siblings() {
+        let root = tempfile::tempdir().unwrap();
+        let base = DeploymentSettings::parse_toml(include_str!(
+            "../../../examples/deployment.offline.toml"
+        ))
+        .unwrap();
+        let active_path = root.path().join("deployment.active.toml");
+        let mut active_settings = base.clone();
+        active_settings.profile_id = "active".to_owned();
+        std::fs::write(&active_path, toml::to_string(&active_settings).unwrap()).unwrap();
+        let active_path = active_path.canonicalize().unwrap();
+
+        for index in 0..MAX_RUNTIME_MODEL_PROFILES {
+            let mut profile = base.clone();
+            profile.profile_id = format!("candidate-{index:02}");
+            std::fs::write(
+                root.path()
+                    .join(format!("deployment.candidate-{index:02}.toml")),
+                toml::to_string(&profile).unwrap(),
+            )
+            .unwrap();
+        }
+
+        let initial_profiles = BTreeMap::from([(
+            "active".to_owned(),
+            (
+                "active-node".to_owned(),
+                "deterministic".to_owned(),
+                "offline".to_owned(),
+            ),
+        )]);
+        let (profiles, diagnostics) = load_model_profiles(
+            discover_model_profiles(root.path()),
+            &active_path,
+            root.path(),
+            &active_settings,
+            &["active"],
+            "copilot",
+            initial_profiles,
+            |settings| async move {
+                Ok((
+                    settings.profile_id.clone(),
+                    "copilot".to_owned(),
+                    "deterministic".to_owned(),
+                    "offline".to_owned(),
+                ))
+            },
+        )
+        .await;
+
+        assert_eq!(profiles.len(), MAX_RUNTIME_MODEL_PROFILES);
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|diagnostic| {
+                    diagnostic.reason_code == ModelProfileDiagnosticCode::ProfileLimitReached
+                })
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn optional_profile_failures_are_redacted_and_valid_siblings_load() {
+        let root = tempfile::tempdir().unwrap();
+        let base = DeploymentSettings::parse_toml(include_str!(
+            "../../../examples/deployment.offline.toml"
+        ))
+        .unwrap();
+        let active_path = root.path().join("deployment.active.toml");
+        let mut active_settings = base.clone();
+        active_settings.profile_id = "active".to_owned();
+        std::fs::write(&active_path, toml::to_string(&active_settings).unwrap()).unwrap();
+        let active_path = active_path.canonicalize().unwrap();
+
+        let write_profile = |file: &str, profile_id: &str| {
+            let mut profile = base.clone();
+            profile.profile_id = profile_id.to_owned();
+            profile.model = iws_settings::ModelBindingSettings::Deterministic;
+            std::fs::write(root.path().join(file), toml::to_string(&profile).unwrap()).unwrap();
+        };
+        write_profile("deployment.valid.toml", "valid-sibling");
+        write_profile("deployment.missing.toml", "missing-credential");
+        write_profile("deployment.binding.toml", "invalid-binding");
+        write_profile("deployment.duplicate-a.toml", "duplicate-id");
+        write_profile("deployment.duplicate-b.toml", "duplicate-id");
+        write_profile("deployment.active-copy.toml", "active");
+        std::fs::write(root.path().join("deployment.invalid.toml"), "[invalid").unwrap();
+        std::fs::create_dir(root.path().join("deployment.unreadable.toml")).unwrap();
+
+        let initial_profiles = BTreeMap::from([(
+            "active".to_owned(),
+            (
+                "active-node".to_owned(),
+                "deterministic".to_owned(),
+                "offline".to_owned(),
+            ),
+        )]);
+        let (profiles, diagnostics) = load_model_profiles(
+            discover_model_profiles(root.path()),
+            &active_path,
+            root.path(),
+            &active_settings,
+            &["active"],
+            "copilot",
+            initial_profiles,
+            |settings| async move {
+                match settings.profile_id.as_str() {
+                    "valid-sibling" => Ok((
+                        "valid-node".to_owned(),
+                        "copilot".to_owned(),
+                        "deterministic".to_owned(),
+                        "offline".to_owned(),
+                    )),
+                    "missing-credential" => Err(SystemError::ProviderSecretUnavailable),
+                    "invalid-binding" => Err(SystemError::AgentBinding(
+                        "fixture-secret-must-not-escape".to_owned(),
+                    )),
+                    _ => panic!("duplicate profiles must not be constructed"),
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles["valid-sibling"].0, "valid-node");
+        assert!(!profiles.contains_key("missing-credential"));
+        assert!(!profiles.contains_key("duplicate-id"));
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|diagnostic| {
+                    diagnostic.reason_code == ModelProfileDiagnosticCode::CredentialUnavailable
+                })
+                .count(),
+            1
+        );
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|diagnostic| {
+                    diagnostic.reason_code == ModelProfileDiagnosticCode::ReadFailed
+                })
+                .count(),
+            1
+        );
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|diagnostic| {
+                    diagnostic.reason_code == ModelProfileDiagnosticCode::InvalidConfiguration
+                })
+                .count(),
+            2
+        );
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|diagnostic| {
+                    diagnostic.reason_code == ModelProfileDiagnosticCode::DuplicateProfileId
+                })
+                .count(),
+            3
+        );
+        assert!(diagnostics.iter().all(|diagnostic| {
+            diagnostic.profile_file.len() <= MODEL_PROFILE_LABEL_LIMIT
+                && diagnostic.profile_file.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_')
+                })
+        }));
+        let encoded = serde_json::to_string(&diagnostics).unwrap();
+        assert!(!encoded.contains(root.path().to_str().unwrap()));
+        assert!(!encoded.contains("fixture-secret-must-not-escape"));
+    }
+
+    #[tokio::test]
+    async fn active_profile_missing_credentials_still_fails_prepare() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("Cargo.toml"), "[workspace]\n").unwrap();
+        let profile_directory = root.path().join("IWS_System/runtime/profiles");
+        crate::facilitation::initialize_profiles(&profile_directory, root.path()).unwrap();
+
+        let ipp_path = profile_directory.join("ipp.agents.json");
+        let mut definition: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&ipp_path).unwrap()).unwrap();
+        definition
+            .as_object_mut()
+            .unwrap()
+            .remove("system_engineering");
+        std::fs::write(&ipp_path, serde_json::to_vec(&definition).unwrap()).unwrap();
+
+        let offline_path = profile_directory.join("deployment.offline.toml");
+        let mut settings =
+            DeploymentSettings::parse_toml(&std::fs::read_to_string(offline_path).unwrap())
+                .unwrap();
+        settings.profile_id = "active-missing-credential".to_owned();
+        settings.env_file = None;
+        settings.data_directory = root.path().join("active-data");
+        settings.model =
+            iws_settings::ModelBindingSettings::Provider(iws_settings::ProviderSettings {
+                provider: iws_llm::providers::ProviderKind::Deepseek,
+                model_id: "deepseek-flash".to_owned(),
+                api_type: iws_llm::providers::ApiType::ChatCompletions,
+                endpoint: None,
+                credential_ref: None,
+                timeout_ms: 1000,
+                max_response_bytes: 4096,
+                max_input_bytes: 8192,
+                max_output_tokens: 256,
+                tool_calling: true,
+                vision: false,
+                thinking: false,
+                supports_reasoning_effort: Vec::new(),
+                reasoning_effort_format: None,
+                default_reasoning_effort: None,
+                input_cost_per_1k_tokens_usd: 0.0,
+                output_cost_per_1k_tokens_usd: 0.0,
+                pricing_known: true,
+                pricing_ref: "deployment://test".to_owned(),
+                structured_output: false,
+            });
+        std::fs::create_dir_all(&settings.data_directory).unwrap();
+        settings.server.port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        if let iws_settings::ModelBindingSettings::Provider(binding) = &mut settings.model {
+            binding.credential_ref = Some(
+                iws_utility::secret::SecretReference::parse(
+                    "secret://env/UNSUPPORTED_TEST_CREDENTIAL",
+                )
+                .unwrap(),
+            );
+        } else {
+            panic!("generated provider profile must use a provider binding");
+        }
+        let active_path = profile_directory.join("deployment.active.toml");
+        std::fs::write(&active_path, toml::to_string(&settings).unwrap()).unwrap();
+
+        let error = match prepare(&active_path).await {
+            Err(error) => error,
+            Ok(_) => panic!("the active profile must fail when its credential is unavailable"),
+        };
+        assert!(matches!(error, SystemError::ProviderSecretUnavailable));
+    }
+}

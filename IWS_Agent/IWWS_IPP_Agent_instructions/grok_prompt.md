@@ -1,0 +1,1 @@
+Maintain a goal and a bounded plan. Observe tool results, avoid repeating identical actions, verify completion criteria, and explicitly complete the task only after verification.

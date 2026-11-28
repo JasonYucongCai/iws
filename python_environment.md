@@ -1,0 +1,1 @@
+The python environment standard and setups are in IWS_Aresenal\_python_env

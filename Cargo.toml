@@ -1,0 +1,92 @@
+[workspace]
+members = [
+	"IWS_IPP/IWS_IPP_core",
+	"IWS_IPP/IWS_IPP_runtime",
+	"IWS_IPP/IWS_IPP_LLM_backend",
+	"IWS_IPP/IWS_IPP_system_settings",
+	"IWS_Agent/IWS_IPP_Agent_core",
+	"IWS_Agent/IWS_IPP_Agent_chat_history",
+	"IWS_Agent/IWS_IPP_Agent_Automations",
+	"IWS_Agent/IWS_IPP_Agent_basic_tools",
+	"IWS_Agent/IWS_IPP_Agent_mcp",
+	"IWS_Aresenal/IWS_Agent_Advanced_Tools",
+	"IWS_System/IWS_System_utility",
+	"IWS_System/IWS_System_settings",
+	"IWS_System/IWS_System_core",
+	"IWS_UI/IWS_UI_IPP_backend_connection",
+	"IWS_Kernel/Utility_package",
+	"IWS_Kernel/Agentic_package",
+]
+exclude = [
+	"IWS_SI/SI_Utility_module",
+	"IWS_SI/SI_Utility_module/local_map_tools",
+	"IWS_Aresenal/recursive_improvement/_tools",
+	"IWS_Aresenal/medical_image/_tools",
+	"IWS_Aresenal/multi_agent_constract/multi_agent_construct_tools",
+	"IWS_Aresenal/news_monitor/_tools",
+	"IWS_Aresenal/news_monitor/_representations",
+	"IWS_Aresenal/knowledge_graph/_tools",
+	"IWS_Aresenal/SI_construct/_tools",
+	"IWS_Spear/Spear",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+rmcp = { version = "=3.6.0", default-features = false, features = ["client", "transport-child-process"] }
+jsonschema = { version = "0.59", default-features = false }
+keyring = { version = "4.2", default-features = false, features = ["v1"] }
+	async-trait = "0.1"
+	futures-util = "0.3"
+	reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+rpassword = "7.5"
+axum = { version = "0.8", features = ["json", "macros"] }
+blake3 = "1"
+diffy = "0.4"
+dotenvy = "0.15"
+globset = "0.4"
+regex = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_jcs = "0.2"
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "0.9"
+tower-http = { version = "0.6", features = ["cors"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+tower = { version = "0.5", features = ["util"] }
+
+iws-agentic = { path = "IWS_Kernel/Agentic_package" }
+iws-agent-core = { path = "IWS_Agent/IWS_IPP_Agent_core" }
+iws-agent-history = { path = "IWS_Agent/IWS_IPP_Agent_chat_history" }
+iws-agent-automations = { path = "IWS_Agent/IWS_IPP_Agent_Automations" }
+iws-agent-tools = { path = "IWS_Agent/IWS_IPP_Agent_basic_tools" }
+iws-agent-advanced-tools = { path = "IWS_Aresenal/IWS_Agent_Advanced_Tools" }
+iws-recursive-improvement = { path = "IWS_Aresenal/recursive_improvement/_tools" }
+medical-image-graph = { path = "IWS_Aresenal/medical_image/_tools" }
+iws-multi-agent-construct = { path = "IWS_Aresenal/multi_agent_constract/multi_agent_construct_tools", features = ["iws-agent"] }
+iws-news-monitor = { path = "IWS_Aresenal/news_monitor/_tools" }
+iws-knowledge-graph = { path = "IWS_Aresenal/knowledge_graph/_tools" }
+iws-si-construct = { path = "IWS_Aresenal/SI_construct/_tools" }
+iws-spear = { path = "IWS_Spear/Spear" }
+si-local-map = { path = "IWS_SI/SI_Utility_module/local_map_tools" }
+iws-ipp = { path = "IWS_IPP/IWS_IPP_core" }
+iws-ipp-runtime = { path = "IWS_IPP/IWS_IPP_runtime" }
+iws-llm = { path = "IWS_IPP/IWS_IPP_LLM_backend" }
+iws-settings = { path = "IWS_IPP/IWS_IPP_system_settings" }
+iws-system-utility = { path = "IWS_System/IWS_System_utility" }
+iws-system-settings = { path = "IWS_System/IWS_System_settings" }
+iws-system = { path = "IWS_System/IWS_System_core" }
+iws-ui-connection = { path = "IWS_UI/IWS_UI_IPP_backend_connection" }
+iws-utility = { path = "IWS_Kernel/Utility_package" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

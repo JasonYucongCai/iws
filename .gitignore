@@ -1,0 +1,65 @@
+# Rust build output.
+/target/
+
+# Local environment files; keep the checked-in example configuration.
+.env
+.env.*
+!IWS_IPP/IWS_IPP_LLM_backend/.env.example.json
+
+# Private local LLM backend configuration.
+/IWS_IPP/IWS_IPP_LLM_backend/.env.json
+
+# Machine-specific system settings.
+IWS_System/IWS_System_settings/env.json
+/IWS_System/IWS_System_settings/system.env.json
+
+# Frontend dependencies, build output, and generated TypeScript metadata.
+IWS_UI/IWS_UI_system_front/node_modules/
+IWS_UI/IWS_UI_system_front/dist/
+IWS_UI/IWS_UI_system_front/*.tsbuildinfo
+
+# Generated browser state and runtime configuration.
+IWS_UI/runtime/browser/
+IWS_UI/runtime/vite/
+IWS_UI/runtime/connection.json
+
+# Agent and service runtime state/configuration.
+IWS_Agent/runtime/active_agents.json
+IWS_Agent/IWS_IPP_Agent_core/runtime/control_loop_profiles.json
+IWS_Agent/IWS_IPP_Agent_basic_tools/runtime/tool_catalogs.json
+IWS_Aresenal/IWS_Agent_Advanced_Tools/runtime/tool_catalogs.json
+IWS_IPP/runtime/active_node.json
+IWS_System/runtime/active_profile.json
+
+# Generated runtime data.
+IWS_System/runtime/data/
+IWS_System/IWS_System_utility/data/
+IWS_System/runtime/workspace-preview-data/
+
+# Windows Explorer metadata.
+desktop.ini
+
+# SQLite databases and their journal files.
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+
+# Local workspaces, credentials, examples, build artifacts, and OCR output.
+/Auto_Work/
+/.venv/
+/.tresorit/
+/.vscode/
+/examples/
+/release/
+/OCR_runs/
+
+# Ignore these project trees while retaining their directory placeholders.
+/IWS_Aresenal/**
+!/IWS_Aresenal/.gitkeep
+/IWS_SI/**
+!/IWS_SI/.gitkeep
+/IWS_Kernel/**
+!/IWS_Kernel/.gitkeep
+
+# Generated implementation report.
+/IMPLEMENTATION_REPORT 20261021.md

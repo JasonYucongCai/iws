@@ -1,0 +1,595 @@
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Write};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use iws_agent_tools::{ReplayPolicy, ToolDescriptor, ToolProvider};
+use iws_agentic::manifest::{AgentManifest, UntrustedInputKind};
+use iws_agentic::prompt::{PromptSegment, PromptSource};
+use iws_agentic::workflow::WorkflowState;
+use iws_ipp::validation::{parse_json_strict, validate_payload};
+use iws_ipp_runtime::ports::ObjectFault;
+use iws_llm::TokenUsage;
+use iws_llm::turns::ToolCall;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    AgentConfigurationError,
+    control_loop::{LoopHooks, TurnControl},
+};
+
+pub(crate) const MAX_TOOL_RESULT_BYTES: usize = 65_536;
+pub(crate) const MAX_TOOL_ARGUMENT_BYTES: usize = 65_536;
+pub(crate) const MAX_TOOL_CALL_ID_BYTES: usize = 1_024;
+pub(crate) const MAX_TOOL_ID_BYTES: usize = 1_024;
+pub(crate) const MAX_AGENT_IDENTIFIER_BYTES: usize = 1_024;
+pub(crate) const MAX_MODEL_CONTINUATION_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_MODEL_TOOL_DEFINITION_BYTES: usize = MAX_MODEL_CONTINUATION_BYTES;
+pub(crate) const MAX_TOOL_SCHEMA_BYTES: usize = MAX_MODEL_TOOL_DEFINITION_BYTES;
+pub(crate) const MAX_MODEL_CONTEXT_BYTES: usize = 8 * 1024 * 1024;
+// Reserve an allowance for provider message framing not represented by text bytes.
+const PROMPT_MESSAGE_OVERHEAD_TOKENS: u64 = 4;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMode {
+    Ask,
+    Edit,
+    #[default]
+    Agent,
+    Plan,
+}
+
+impl AgentMode {
+    pub(crate) fn permits(self, descriptor: &ToolDescriptor) -> bool {
+        match self {
+            Self::Agent => true,
+            Self::Edit => !matches!(
+                descriptor.tool_id.as_str(),
+                "Bash" | "shell_command" | "run_in_terminal"
+            ),
+            Self::Ask | Self::Plan => {
+                descriptor.replay_policy == ReplayPolicy::Idempotent
+                    && has_read_only_authority(&descriptor.authority_scope)
+            }
+        }
+    }
+}
+
+pub(crate) fn has_read_only_authority(scope: &str) -> bool {
+    scope == "read-only"
+        || scope == "workspace_read"
+        || scope
+            .strip_prefix("read-only:")
+            .is_some_and(|qualifier| !qualifier.trim().is_empty())
+}
+
+#[async_trait]
+pub trait TurnObserver: Send + Sync {
+    fn max_tool_calls(&self) -> Option<u32> {
+        None
+    }
+    /// Model-round ceiling for this turn. The control loop uses the smaller of //DeepSeek-V4-flash
+    /// this and the manifest's structural `max_steps`. //DeepSeek-V4-flash
+    fn max_model_rounds(&self) -> Option<u32> {
+        //DeepSeek-V4-flash
+        None //DeepSeek-V4-flash
+    } //DeepSeek-V4-flash
+    fn model_round(&self, _round: u32) {}
+    fn model_note(&self, _round: u32, _content: &str) {}
+    async fn authorize(
+        &self,
+        call: &ToolCall,
+        authority: &str,
+        read_only: bool,
+    ) -> Result<(), ObjectFault>;
+    fn started(&self, call: &ToolCall);
+    fn finished(&self, call_id: &str, tool_id: &str, result: &serde_json::Value, failed: bool);
+}
+
+tokio::task_local! {
+    pub static TURN_OBSERVER: Arc<dyn TurnObserver>;
+    pub static BROWSER_TURN_CONTROL: TurnControl;
+}
+
+pub(crate) fn validate_tool_call_batch(
+    calls: &[ToolCall],
+    allowed: &[&ToolDescriptor],
+    call_ids: &mut HashSet<String>,
+    repeats: &mut HashMap<String, usize>,
+    repetition_limit: usize,
+) -> Result<(), ObjectFault> {
+    for call in calls {
+        if call.call_id.trim().is_empty() {
+            return Err(fault("AGENT_TOOL_CALL_ID"));
+        }
+        if call.call_id.len() > MAX_TOOL_CALL_ID_BYTES {
+            return Err(fault("AGENT_TOOL_CALL_ID_LIMIT"));
+        }
+        if call.tool_id.len() > MAX_TOOL_ID_BYTES {
+            return Err(fault("AGENT_TOOL_ID_LIMIT"));
+        }
+        if !call_ids.insert(call.call_id.clone()) {
+            return Err(fault("AGENT_TOOL_CALL_ID"));
+        }
+        let descriptor = allowed
+            .iter()
+            .find(|descriptor| descriptor.tool_id == call.tool_id)
+            .ok_or_else(|| fault("AGENT_TOOL_NOT_AUTHORIZED"))?;
+        let arguments_json = encode_tool_arguments(&call.arguments)?;
+        validate_payload(&descriptor.request_schema, &call.arguments)
+            .map_err(|_| fault("AGENT_TOOL_ARGUMENTS"))?;
+        let signature = format!("{}:{arguments_json}", call.tool_id);
+        let repeat = repeats.entry(signature).or_default();
+        *repeat += 1;
+        if *repeat > repetition_limit {
+            return Err(fault("AGENT_REPEATED_ACTION"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct ToolRouting<'a> {
+    pub scope: &'a str,
+    pub tools: &'a dyn ToolProvider,
+    pub hooks: &'a dyn LoopHooks,
+    pub control: &'a TurnControl,
+    pub observer: Option<&'a dyn TurnObserver>,
+    pub allowed: &'a [&'a ToolDescriptor],
+}
+
+impl ToolRouting<'_> {
+    fn finished_with_error(&self, call_id: &str, tool_id: &str, code: &str) {
+        if let Some(observer) = self.observer {
+            let result = json!({"error": code});
+            observer.finished(call_id, tool_id, &result, true);
+        }
+    }
+
+    pub async fn invoke(&self, call: ToolCall) -> Result<(Value, String, bool), ObjectFault> {
+        self.control.set_state(WorkflowState::AwaitingAuthorization);
+        let descriptor = self
+            .allowed
+            .iter()
+            .find(|tool| tool.tool_id == call.tool_id)
+            .filter(|_| self.tools.is_enabled(&call.tool_id))
+            .ok_or_else(|| fault("AGENT_TOOL_NOT_AUTHORIZED"))?;
+        self.hooks.before_tool(self.scope, &call).await?;
+        if let Some(observer) = self.observer {
+            let read_only = descriptor.replay_policy == ReplayPolicy::Idempotent
+                && has_read_only_authority(&descriptor.authority_scope);
+            observer
+                .authorize(&call, &descriptor.authority_scope, read_only)
+                .await?;
+        }
+        if !self.tools.is_enabled(&call.tool_id) {
+            return Err(fault("AGENT_TOOL_NOT_AUTHORIZED"));
+        }
+        self.control.admit_action()?;
+        if let Some(observer) = self.observer {
+            observer.started(&call);
+        }
+        let (result, is_error) = match self
+            .tools
+            .invoke_in(self.scope, &call.tool_id, call.arguments)
+            .await
+        {
+            Ok(result) => (result, false),
+            Err(error) => (json!({"error": error.to_string()}), true),
+        };
+        let content = match encode_tool_result(&result) {
+            Ok(content) => content,
+            Err(error) => {
+                self.finished_with_error(&call.call_id, &call.tool_id, &error.code);
+                return Err(error);
+            }
+        };
+        if !is_error && validate_payload(&descriptor.result_schema, &result).is_err() {
+            let error = fault("AGENT_TOOL_RESULT_SCHEMA");
+            self.finished_with_error(&call.call_id, &call.tool_id, &error.code);
+            return Err(error);
+        }
+        if let Some(observer) = self.observer {
+            observer.finished(&call.call_id, &call.tool_id, &result, is_error);
+        }
+        Ok((result, content, is_error))
+    }
+}
+
+pub(crate) fn validate_tool_bindings(
+    tools: &dyn ToolProvider,
+    manifest: &AgentManifest,
+) -> Result<(), AgentConfigurationError> {
+    if !manifest.tool_contracts.is_empty()
+        && !manifest
+            .prompt_contract
+            .untrusted_inputs
+            .contains(&UntrustedInputKind::ToolResults)
+    {
+        return Err(AgentConfigurationError(
+            "tool results must be declared untrusted".to_owned(),
+        ));
+    }
+    let descriptors = tools.descriptors();
+    for contract in &manifest.tool_contracts {
+        if contract.tool_id.len() > MAX_TOOL_ID_BYTES {
+            return Err(AgentConfigurationError(format!(
+                "tool ID exceeds the {MAX_TOOL_ID_BYTES}-byte limit"
+            )));
+        }
+        let mut matching_descriptors = descriptors
+            .iter()
+            .filter(|descriptor| descriptor.tool_id == contract.tool_id);
+        let descriptor = matching_descriptors.next().ok_or_else(|| {
+            AgentConfigurationError(format!("tool {} has no Rust binding", contract.tool_id))
+        })?;
+        if matching_descriptors.next().is_some() {
+            return Err(AgentConfigurationError(format!(
+                "tool {} has multiple bindings",
+                contract.tool_id
+            )));
+        }
+        if !local_tool_schema_reference_matches(&contract.request_schema_ref, descriptor, "input")
+            || !local_tool_schema_reference_matches(
+                &contract.result_schema_ref,
+                descriptor,
+                "output",
+            )
+        {
+            return Err(AgentConfigurationError(format!(
+                "tool {} schema references do not resolve to its bound request/result schemas",
+                contract.tool_id
+            )));
+        }
+        if descriptor.version != contract.version
+            || descriptor.authority_scope != contract.authority_scope
+            || serde_json::to_value(descriptor.replay_policy).ok()
+                != serde_json::to_value(contract.replay_policy).ok()
+        {
+            return Err(AgentConfigurationError(format!(
+                "tool {} contract does not match its binding",
+                contract.tool_id
+            )));
+        }
+        validate_bound_tool_schema(&descriptor.request_schema, &contract.tool_id, "request")?;
+        validate_bound_tool_schema(&descriptor.result_schema, &contract.tool_id, "result")?;
+    }
+    Ok(())
+}
+
+fn local_tool_schema_reference_matches(
+    reference: &str,
+    descriptor: &ToolDescriptor,
+    direction: &str,
+) -> bool {
+    let path = format!("{}/{}", descriptor.tool_id, direction);
+    reference == format!("tool://{path}") || reference == format!("rust-tool://{path}")
+}
+
+fn validate_bound_tool_schema(
+    schema: &serde_json::Value,
+    tool_id: &str,
+    direction: &str,
+) -> Result<(), AgentConfigurationError> {
+    encode_bounded_json(schema, MAX_TOOL_SCHEMA_BYTES, "AGENT_TOOL_SCHEMA_LIMIT").map_err(
+        |error| {
+            let reason = if error.code == "AGENT_TOOL_SCHEMA_LIMIT" {
+                format!("exceeds the {MAX_TOOL_SCHEMA_BYTES}-byte limit")
+            } else {
+                "could not be encoded".to_owned()
+            };
+            AgentConfigurationError(format!("tool {tool_id} {direction} schema {reason}"))
+        },
+    )?;
+    if let Err(issue) = validate_payload(schema, &serde_json::Value::Null)
+        && issue.path == "$schema"
+    {
+        return Err(AgentConfigurationError(format!(
+            "tool {tool_id} {direction} schema is invalid"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_structured_response(
+    schema: Option<&serde_json::Value>,
+    content: &str,
+) -> Result<(), ObjectFault> {
+    let Some(schema) = schema else {
+        return Ok(());
+    };
+    let response =
+        parse_json_strict(content.as_bytes()).map_err(|_| fault("LLM_OUTPUT_SCHEMA_MISMATCH"))?;
+    validate_payload(schema, &response).map_err(|_| fault("LLM_OUTPUT_SCHEMA_MISMATCH"))
+}
+
+pub(crate) fn validate_final_response_content(content: &str) -> Result<(), ObjectFault> {
+    if content.trim().is_empty() {
+        Err(fault("AGENT_RESPONSE_EMPTY"))
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn validate_structured_response_schema(
+    schema: Option<&serde_json::Value>,
+) -> Result<(), ObjectFault> {
+    let Some(schema) = schema else {
+        return Ok(());
+    };
+    // Schema compilation failures use "$schema"; a valid schema may reject this probe.
+    if let Err(issue) = validate_payload(schema, &serde_json::Value::Null)
+        && issue.path == "$schema"
+    {
+        return Err(fault("AGENT_RESPONSE_SCHEMA_INVALID"));
+    }
+    Ok(())
+}
+
+pub(crate) fn reserve_tool_action_batch(
+    actions: u32,
+    proposed_actions: usize,
+    max_actions: u32,
+) -> Result<u32, ObjectFault> {
+    let proposed_actions =
+        u32::try_from(proposed_actions).map_err(|_| fault("AGENT_ACTION_BUDGET"))?;
+    actions
+        .checked_add(proposed_actions)
+        .filter(|next_actions| *next_actions <= max_actions)
+        .ok_or_else(|| fault("AGENT_ACTION_BUDGET"))
+}
+
+pub(crate) fn validate_request_id(request_id: &str) -> Result<(), ObjectFault> {
+    if request_id.trim().is_empty() {
+        Err(fault("AGENT_REQUEST_ID_REQUIRED"))
+    } else {
+        validate_agent_identifier(request_id, "AGENT_REQUEST_ID_LIMIT")
+    }
+}
+
+pub(crate) fn bounded_round_request_id(invocation_id: &str, step: u32) -> String {
+    let suffix = format!(":{step}");
+    if invocation_id.len().saturating_add(suffix.len()) <= MAX_AGENT_IDENTIFIER_BYTES {
+        format!("{invocation_id}{suffix}")
+    } else {
+        let digest = Sha256::digest(invocation_id.as_bytes());
+        let suffix = format!(":{step:010}:{digest:x}");
+        let mut prefix_len = MAX_AGENT_IDENTIFIER_BYTES - suffix.len();
+        while !invocation_id.is_char_boundary(prefix_len) {
+            prefix_len -= 1;
+        }
+        format!("{}{suffix}", &invocation_id[..prefix_len])
+    }
+}
+
+pub(crate) fn validate_model_id(model_id: &str) -> Result<(), ObjectFault> {
+    if model_id.trim().is_empty() {
+        Err(fault("AGENT_MODEL_ID_REQUIRED"))
+    } else {
+        validate_agent_identifier(model_id, "AGENT_MODEL_ID_LIMIT")
+    }
+}
+
+pub(crate) fn validate_scope(scope: &str) -> Result<(), ObjectFault> {
+    if scope.trim().is_empty() {
+        Err(fault("AGENT_SCOPE_ID_REQUIRED"))
+    } else {
+        validate_agent_identifier(scope, "AGENT_SCOPE_ID_LIMIT")
+    }
+}
+
+fn validate_agent_identifier(value: &str, fault_code: &'static str) -> Result<(), ObjectFault> {
+    if value.len() > MAX_AGENT_IDENTIFIER_BYTES {
+        Err(fault(fault_code))
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+struct ModelToolReference<'a> {
+    name: &'a str,
+    description: &'a str,
+    parameters: &'a serde_json::Value,
+}
+
+struct CappedJsonWriter {
+    bytes: Vec<u8>,
+    max_bytes: usize,
+    exceeded: bool,
+}
+
+impl CappedJsonWriter {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            max_bytes,
+            exceeded: false,
+        }
+    }
+}
+
+impl Write for CappedJsonWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if buffer.len() > self.max_bytes.saturating_sub(self.bytes.len()) {
+            self.exceeded = true;
+            return Err(io::Error::other("JSON value exceeds its byte limit"));
+        }
+        self.bytes.extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn capped_json_writer_does_not_buffer_past_its_limit() {
+    let mut writer = CappedJsonWriter::new(8);
+    let result = serde_json::to_writer(
+        &mut writer,
+        &serde_json::Value::String("x".repeat(MAX_TOOL_RESULT_BYTES)),
+    );
+
+    assert!(result.is_err());
+    assert!(writer.exceeded);
+    assert!(writer.bytes.len() <= writer.max_bytes);
+}
+
+pub(crate) fn encode_tool_arguments(arguments: &serde_json::Value) -> Result<String, ObjectFault> {
+    encode_bounded_json(
+        arguments,
+        MAX_TOOL_ARGUMENT_BYTES,
+        "AGENT_TOOL_ARGUMENTS_LIMIT",
+    )
+}
+
+pub(crate) fn encode_tool_result(result: &serde_json::Value) -> Result<String, ObjectFault> {
+    encode_bounded_json(result, MAX_TOOL_RESULT_BYTES, "AGENT_TOOL_RESULT_LIMIT")
+}
+
+pub(crate) fn validate_model_continuation(
+    continuation: &serde_json::Value,
+) -> Result<(), ObjectFault> {
+    encode_bounded_json(
+        continuation,
+        MAX_MODEL_CONTINUATION_BYTES,
+        "AGENT_CONTINUATION_LIMIT",
+    )
+    .map(|_| ())
+}
+
+pub(crate) fn encode_bounded_json(
+    value: &(impl Serialize + ?Sized),
+    max_bytes: usize,
+    limit_fault_code: &str,
+) -> Result<String, ObjectFault> {
+    let mut writer = CappedJsonWriter::new(max_bytes);
+    if serde_json::to_writer(&mut writer, value).is_err() {
+        return Err(bounded_json_fault(&writer, limit_fault_code));
+    }
+    String::from_utf8(writer.bytes).map_err(|_| fault("AGENT_ENCODING"))
+}
+
+pub(crate) fn collect_model_tool_definitions<'a>(
+    descriptors: &'a [ToolDescriptor],
+    mut is_allowed: impl FnMut(&ToolDescriptor) -> bool,
+) -> Result<(Vec<&'a ToolDescriptor>, u64), ObjectFault> {
+    const LIMIT_FAULT: &str = "AGENT_MODEL_CONTEXT_LIMIT";
+
+    let mut writer = CappedJsonWriter::new(MAX_MODEL_TOOL_DEFINITION_BYTES);
+    writer
+        .write_all(b"[")
+        .map_err(|_| bounded_json_fault(&writer, LIMIT_FAULT))?;
+    let mut allowed = Vec::new();
+    for descriptor in descriptors {
+        if !is_allowed(descriptor) {
+            continue;
+        }
+        if !allowed.is_empty() {
+            writer
+                .write_all(b",")
+                .map_err(|_| bounded_json_fault(&writer, LIMIT_FAULT))?;
+        }
+        let tool = ModelToolReference {
+            name: &descriptor.tool_id,
+            description: &descriptor.description,
+            parameters: &descriptor.request_schema,
+        };
+        serde_json::to_writer(&mut writer, &tool)
+            .map_err(|_| bounded_json_fault(&writer, LIMIT_FAULT))?;
+        allowed.push(descriptor);
+    }
+    writer
+        .write_all(b"]")
+        .map_err(|_| bounded_json_fault(&writer, LIMIT_FAULT))?;
+    Ok((allowed, writer.bytes.len() as u64))
+}
+
+fn bounded_json_fault(writer: &CappedJsonWriter, limit_fault_code: &str) -> ObjectFault {
+    fault(if writer.exceeded {
+        limit_fault_code
+    } else {
+        "AGENT_ENCODING"
+    })
+}
+
+pub(crate) fn fault(code: &str) -> ObjectFault {
+    ObjectFault {
+        code: code.to_owned(),
+    }
+}
+
+pub(crate) fn total_token_budget(manifest: &AgentManifest) -> u64 {
+    manifest.execution_budget.max_tokens.unwrap_or(65_536)
+}
+
+pub(crate) fn serialized_prompt_bytes(messages: &[PromptSegment]) -> Result<u64, ObjectFault> {
+    encode_bounded_json(
+        messages,
+        MAX_MODEL_CONTEXT_BYTES,
+        "AGENT_MODEL_CONTEXT_LIMIT",
+    )
+    .map(|encoded| encoded.len() as u64)
+}
+
+fn prompt_content_bytes(segment: &PromptSegment) -> Result<usize, ObjectFault> {
+    let metadata = match &segment.source {
+        PromptSource::ToolResult { tool_id } => {
+            Some(("Untrusted tool result from ", tool_id.as_str()))
+        }
+        PromptSource::RetrievedText { document_ref } => {
+            Some(("Untrusted retrieved text from ", document_ref.as_str()))
+        }
+        PromptSource::TrustedInstructions
+        | PromptSource::PriorAssistantMessage
+        | PromptSource::UserContent => None,
+    };
+    let Some((prefix, identifier)) = metadata else {
+        return Ok(segment.text.len());
+    };
+    segment
+        .text
+        .len()
+        .checked_add(prefix.len())
+        .and_then(|length| length.checked_add(identifier.len()))
+        .and_then(|length| length.checked_add(2))
+        .ok_or_else(|| fault("AGENT_MODEL_CONTEXT_LIMIT"))
+}
+
+pub(crate) fn prompt_input_budget_bound(messages: &[PromptSegment]) -> Result<u64, ObjectFault> {
+    messages.iter().try_fold(0_u64, |bound, segment| {
+        let content_bytes = u64::try_from(prompt_content_bytes(segment)?)
+            .map_err(|_| fault("AGENT_MODEL_CONTEXT_LIMIT"))?;
+        bound
+            .checked_add(content_bytes)
+            .and_then(|bound| bound.checked_add(PROMPT_MESSAGE_OVERHEAD_TOKENS))
+            .filter(|bound| *bound <= MAX_MODEL_CONTEXT_BYTES as u64)
+            .ok_or_else(|| fault("AGENT_MODEL_CONTEXT_LIMIT"))
+    })
+}
+
+pub(crate) fn fallback_token_usage(prompt_bound: u64, max_output_tokens: u32) -> TokenUsage {
+    TokenUsage {
+        input_tokens: prompt_bound,
+        output_tokens: u64::from(max_output_tokens),
+    }
+}
+
+pub(crate) fn validate_output_token_usage(
+    usage: &TokenUsage,
+    max_output_tokens: u32,
+) -> Result<(), ObjectFault> {
+    if usage.output_tokens > u64::from(max_output_tokens) {
+        Err(fault("AGENT_TOKEN_BUDGET"))
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn total_tokens(usage: &TokenUsage) -> Option<u64> {
+    usage.input_tokens.checked_add(usage.output_tokens)
+}

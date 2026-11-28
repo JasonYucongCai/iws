@@ -1,0 +1,806 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use iws_agent_tools::ToolProvider;
+use iws_agentic::manifest::{AgentManifest, UntrustedInputKind};
+use iws_agentic::prompt::{PromptSegment, PromptSource, manifest_declares_untrusted_input};
+use iws_agentic::workflow::WorkflowState;
+use iws_ipp_runtime::ports::ObjectFault;
+use iws_llm::turns::{ModelTool, ModelTurn, ToolCall, TurnMessage};
+use iws_llm::{FinishReason, ModelBackend, ModelRequest, ModelResponse, TokenUsage};
+use tokio::sync::watch;
+use tokio::time::{Instant, timeout_at};
+
+pub(crate) use crate::executor_guardrail::MAX_AGENT_IDENTIFIER_BYTES;
+pub use crate::executor_guardrail::{AgentMode, BROWSER_TURN_CONTROL, TURN_OBSERVER, TurnObserver};
+use crate::executor_guardrail::{
+    MAX_MODEL_CONTEXT_BYTES,
+    MAX_MODEL_TOOL_DEFINITION_BYTES,
+    ToolRouting,
+    bounded_round_request_id,
+    collect_model_tool_definitions,
+    encode_bounded_json,
+    fault,
+    reserve_tool_action_batch,
+    validate_model_continuation,
+    validate_model_id,
+    validate_structured_response,
+    validate_structured_response_schema,
+    validate_tool_bindings,
+    validate_tool_call_batch, //DeepSeek-V4-flash
+}; //DeepSeek-V4-flash
+#[cfg(test)]
+use crate::executor_guardrail::{
+    MAX_MODEL_CONTINUATION_BYTES,
+    MAX_TOOL_ARGUMENT_BYTES,
+    MAX_TOOL_CALL_ID_BYTES,
+    MAX_TOOL_ID_BYTES,
+    MAX_TOOL_RESULT_BYTES,
+    MAX_TOOL_SCHEMA_BYTES,
+    encode_tool_arguments,
+    encode_tool_result,
+    has_read_only_authority, //DeepSeek-V4-flash
+}; //DeepSeek-V4-flash
+pub(crate) use crate::executor_guardrail::{
+    fallback_token_usage, prompt_input_budget_bound, serialized_prompt_bytes, total_token_budget,
+    total_tokens, validate_output_token_usage, validate_request_id, validate_scope,
+};
+use crate::{AgentConfigurationError, instruction_pointer::AgentKind};
+
+#[derive(Clone, Copy)]
+pub(crate) struct FamilyLoopPolicy {
+    pub(crate) instructions: &'static str,
+    pub(crate) repetition_limit: usize,
+    pub(crate) require_completion_after_tool_use: bool,
+    pub(crate) max_stop_blocks: usize,
+}
+
+#[test]
+fn bounded_round_request_id_preserves_short_invocation_suffixes() {
+    assert_eq!(bounded_round_request_id("invocation", 3), "invocation:3");
+}
+
+#[test]
+fn bounded_round_request_id_keeps_long_ids_distinct_and_bounded() {
+    let invocation_id = "\u{1f4a1}".repeat(MAX_AGENT_IDENTIFIER_BYTES / 4);
+    let first_round = bounded_round_request_id(&invocation_id, 7);
+    let second_round = bounded_round_request_id(&invocation_id, 8);
+    let final_round = bounded_round_request_id(&invocation_id, u32::MAX);
+
+    assert_ne!(first_round, second_round);
+    assert_ne!(first_round, final_round);
+    assert!(first_round.len() <= MAX_AGENT_IDENTIFIER_BYTES);
+    assert!(second_round.len() <= MAX_AGENT_IDENTIFIER_BYTES);
+    assert!(final_round.len() <= MAX_AGENT_IDENTIFIER_BYTES);
+
+    let shared_prefix = "x".repeat(MAX_AGENT_IDENTIFIER_BYTES - 1);
+    let first_invocation = format!("{shared_prefix}a");
+    let second_invocation = format!("{shared_prefix}b");
+    assert_ne!(
+        bounded_round_request_id(&first_invocation, 7),
+        bounded_round_request_id(&second_invocation, 7)
+    );
+}
+
+#[derive(Clone)]
+pub struct TurnControl {
+    cancelled: watch::Sender<bool>,
+    steering: Arc<std::sync::Mutex<VecDeque<String>>>,
+    state: watch::Sender<WorkflowState>,
+    lifecycle: Arc<TurnLifecycle>,
+}
+
+struct TurnLifecycle {
+    transition: std::sync::Mutex<()>,
+    active: AtomicBool,
+}
+
+impl Default for TurnControl {
+    fn default() -> Self {
+        Self {
+            cancelled: watch::channel(false).0,
+            steering: Arc::new(std::sync::Mutex::new(VecDeque::new())),
+            state: watch::channel(WorkflowState::Admitted).0,
+            lifecycle: Arc::new(TurnLifecycle {
+                transition: std::sync::Mutex::new(()),
+                active: AtomicBool::new(false),
+            }),
+        }
+    }
+}
+
+pub(crate) struct TurnAdmissionGuard {
+    lifecycle: Arc<TurnLifecycle>,
+    cancelled: watch::Sender<bool>,
+    state: watch::Sender<WorkflowState>,
+    steering: Arc<std::sync::Mutex<VecDeque<String>>>,
+}
+
+impl Drop for TurnAdmissionGuard {
+    fn drop(&mut self) {
+        let mut steering = self
+            .steering
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _transition = self
+            .lifecycle
+            .transition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !self.state.borrow().is_terminal() {
+            let state = if *self.cancelled.borrow() {
+                WorkflowState::Cancelled
+            } else {
+                WorkflowState::Failed
+            };
+            self.state.send_replace(state);
+        }
+        steering.clear();
+        self.cancelled.send_replace(false);
+        self.lifecycle.active.store(false, Ordering::Release);
+    }
+}
+
+impl TurnControl {
+    pub fn cancel(&self) {
+        let _transition = self
+            .lifecycle
+            .transition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !self.state().is_terminal() {
+            self.cancelled.send_replace(true);
+        }
+    }
+    pub fn state(&self) -> WorkflowState {
+        *self.state.borrow()
+    }
+    pub(crate) fn set_state(&self, state: WorkflowState) {
+        self.state.send_replace(state);
+    }
+    pub(crate) fn admit_action(&self) -> Result<(), ObjectFault> {
+        let _transition = self
+            .lifecycle
+            .transition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *self.cancelled.borrow() {
+            return Err(fault("AGENT_CANCELLED"));
+        }
+        self.state.send_replace(WorkflowState::ExecutingAction);
+        Ok(())
+    }
+    pub(crate) fn admit_model_request(&self) -> Result<(), ObjectFault> {
+        let _transition = self
+            .lifecycle
+            .transition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *self.cancelled.borrow() {
+            return Err(fault("AGENT_CANCELLED"));
+        }
+        self.state.send_replace(WorkflowState::Interpreting);
+        Ok(())
+    }
+    pub(crate) fn enter_invocation(&self) -> Result<TurnAdmissionGuard, ObjectFault> {
+        let _transition = self
+            .lifecycle
+            .transition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.lifecycle
+            .active
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| fault("AGENT_TURN_ALREADY_ACTIVE"))?;
+        if self.state().is_terminal() {
+            self.cancelled.send_replace(false);
+        }
+        self.state.send_replace(WorkflowState::Admitted);
+        Ok(TurnAdmissionGuard {
+            lifecycle: Arc::clone(&self.lifecycle),
+            cancelled: self.cancelled.clone(),
+            state: self.state.clone(),
+            steering: Arc::clone(&self.steering),
+        })
+    }
+    pub(crate) fn fail_if_unsettled(&self) -> bool {
+        let state = {
+            let _transition = self
+                .lifecycle
+                .transition
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let current = self.state();
+            if current.is_terminal() {
+                current
+            } else {
+                let state = if *self.cancelled.borrow() {
+                    WorkflowState::Cancelled
+                } else {
+                    WorkflowState::Failed
+                };
+                self.state.send_replace(state);
+                state
+            }
+        };
+        self.clear_steering();
+        state == WorkflowState::Cancelled
+    }
+    pub(crate) async fn run_bounded<T, F>(
+        &self,
+        timeout_ms: u64,
+        future: F,
+    ) -> Result<T, ObjectFault>
+    where
+        F: Future<Output = Result<T, ObjectFault>>,
+    {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut cancelled = self.cancelled.subscribe();
+        let mut outcome = tokio::select! {
+            biased;
+            _ = cancelled.wait_for(|cancelled| *cancelled) => Err(fault("AGENT_CANCELLED")),
+            outcome = timeout_at(deadline, future) => outcome.unwrap_or_else(|_| Err(fault("AGENT_TIMEOUT"))),
+        };
+        {
+            let _transition = self
+                .lifecycle
+                .transition
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *cancelled.borrow() {
+                outcome = Err(fault("AGENT_CANCELLED"));
+            }
+            let state = match &outcome {
+                Ok(_) => {
+                    let state = self.state();
+                    if state.is_terminal() {
+                        state
+                    } else {
+                        WorkflowState::Completed
+                    }
+                }
+                Err(error) if error.code == "AGENT_CANCELLED" => WorkflowState::Cancelled,
+                Err(_) => WorkflowState::Failed,
+            };
+            self.state.send_replace(state);
+        }
+        self.clear_steering();
+        outcome
+    }
+    fn clear_steering(&self) {
+        self.steering
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+    fn complete_if_no_pending_steering(
+        &self,
+        validate_final_response: impl FnOnce() -> Result<(), ObjectFault>,
+    ) -> Result<bool, ObjectFault> {
+        {
+            let steering = self
+                .steering
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _transition = self
+                .lifecycle
+                .transition
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *self.cancelled.borrow() {
+                return Err(fault("AGENT_CANCELLED"));
+            }
+            if !steering.is_empty() {
+                return Ok(false);
+            }
+        }
+
+        let validation = validate_final_response();
+        let steering = self
+            .steering
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _transition = self
+            .lifecycle
+            .transition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *self.cancelled.borrow() {
+            return Err(fault("AGENT_CANCELLED"));
+        }
+        if !steering.is_empty() {
+            return Ok(false);
+        }
+        if let Err(error) = validation {
+            self.state.send_replace(WorkflowState::Failed);
+            return Err(error);
+        }
+        self.state.send_replace(WorkflowState::Completed);
+        Ok(true)
+    }
+    pub async fn steer(&self, text: String) -> Result<(), ObjectFault> {
+        let mut queue = self
+            .steering
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _transition = self
+            .lifecycle
+            .transition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !self.lifecycle.active.load(Ordering::Acquire) || self.state().is_terminal() {
+            return Err(fault("AGENT_STEERING_NOT_ACTIVE"));
+        }
+        if *self.cancelled.borrow() {
+            return Err(fault("AGENT_CANCELLED"));
+        }
+        if text.len() > 8192 || text.trim().is_empty() || queue.len() >= 16 {
+            return Err(fault("AGENT_STEERING_LIMIT"));
+        }
+        queue.push_back(text);
+        Ok(())
+    }
+}
+
+pub enum StopDecision {
+    Complete,
+    Continue(String),
+}
+
+#[async_trait]
+pub trait LoopHooks: Send + Sync {
+    async fn before_tool(&self, _scope: &str, _call: &ToolCall) -> Result<(), ObjectFault> {
+        Ok(())
+    }
+    async fn stop(
+        &self,
+        _scope: &str,
+        _response: &ModelResponse,
+    ) -> Result<StopDecision, ObjectFault> {
+        Ok(StopDecision::Complete)
+    }
+}
+
+struct DefaultHooks;
+#[async_trait]
+impl LoopHooks for DefaultHooks {}
+
+pub struct AgentRuntime {
+    pub kind: AgentKind,
+    pub mode: AgentMode,
+    policy: FamilyLoopPolicy,
+    instructions: Option<String>,
+    tools: Arc<dyn ToolProvider>,
+    hooks: Arc<dyn LoopHooks>,
+}
+
+impl AgentRuntime {
+    pub fn new(kind: AgentKind, mode: AgentMode, tools: Arc<dyn ToolProvider>) -> Self {
+        let policy = match kind {
+            AgentKind::Claude => crate::claude::control_loop::POLICY,
+            AgentKind::Codex => crate::codex::control_loop::POLICY,
+            AgentKind::Copilot => crate::copilot::control_loop::POLICY,
+            AgentKind::Grok => crate::grok::control_loop::POLICY,
+        };
+        Self::new_with_policy(kind, mode, tools, policy)
+    }
+
+    pub(crate) fn new_with_policy(
+        kind: AgentKind,
+        mode: AgentMode,
+        tools: Arc<dyn ToolProvider>,
+        policy: FamilyLoopPolicy,
+    ) -> Self {
+        Self {
+            kind,
+            mode,
+            policy,
+            instructions: None,
+            tools,
+            hooks: Arc::new(DefaultHooks),
+        }
+    }
+    pub fn with_hooks(mut self, hooks: Arc<dyn LoopHooks>) -> Self {
+        self.hooks = hooks;
+        self
+    }
+
+    pub fn with_instructions(mut self, instructions: String) -> Self {
+        self.instructions = Some(instructions);
+        self
+    }
+
+    pub fn validate(&self, manifest: &AgentManifest) -> Result<(), AgentConfigurationError> {
+        manifest
+            .validate()
+            .map_err(|error| AgentConfigurationError(error.to_string()))?;
+        validate_tool_bindings(self.tools.as_ref(), manifest)
+    }
+
+    pub async fn run(
+        &self,
+        request: ModelRequest,
+        manifest: &AgentManifest,
+        backend: &dyn ModelBackend,
+        scope: &str,
+        control: TurnControl,
+    ) -> Result<ModelResponse, ObjectFault> {
+        let admission = control.enter_invocation()?;
+        self.run_admitted(request, manifest, backend, scope, control, &admission)
+            .await
+    }
+
+    pub(crate) async fn run_admitted(
+        &self,
+        request: ModelRequest,
+        manifest: &AgentManifest,
+        backend: &dyn ModelBackend,
+        scope: &str,
+        control: TurnControl,
+        _admission: &TurnAdmissionGuard,
+    ) -> Result<ModelResponse, ObjectFault> {
+        if manifest.validate().is_err() {
+            let code = if control.fail_if_unsettled() {
+                "AGENT_CANCELLED"
+            } else {
+                "AGENT_MANIFEST_INVALID"
+            };
+            return Err(fault(code));
+        }
+        control
+            .run_bounded(
+                manifest.execution_budget.timeout_ms,
+                self.run_inner(request, manifest, backend, scope, &control),
+            )
+            .await
+    }
+
+    async fn run_inner(
+        &self,
+        mut request: ModelRequest,
+        manifest: &AgentManifest,
+        backend: &dyn ModelBackend,
+        scope: &str,
+        control: &TurnControl,
+    ) -> Result<ModelResponse, ObjectFault> {
+        validate_request_id(&request.request_id)?;
+        validate_model_id(&request.model_id)?;
+        validate_scope(scope)?;
+        request.max_output_tokens = request
+            .max_output_tokens
+            .min(backend.max_output_tokens().unwrap_or(u32::MAX));
+        if request.max_output_tokens == 0 {
+            return Err(fault("AGENT_OUTPUT_BUDGET_INVALID"));
+        }
+        let response_schema_bytes = request
+            .response_schema
+            .as_ref()
+            .map(|schema| {
+                encode_bounded_json(
+                    schema,
+                    MAX_MODEL_TOOL_DEFINITION_BYTES,
+                    "AGENT_MODEL_CONTEXT_LIMIT",
+                )
+                .map(|encoded| encoded.len() as u64)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        validate_structured_response_schema(request.response_schema.as_ref())?;
+        let backend_capabilities = backend.capabilities();
+        if request.response_schema.is_some() && !backend_capabilities.structured_output {
+            return Err(fault("LLM_INVALID_REQUEST"));
+        }
+        validate_tool_bindings(self.tools.as_ref(), manifest)
+            .map_err(|_| fault("AGENT_TOOL_BINDING_INVALID"))?;
+        if request.messages.len() > crate::MAX_INITIAL_PROMPT_SEGMENTS {
+            return Err(fault("AGENT_INPUT_MESSAGE_COUNT_LIMIT"));
+        }
+        if request
+            .messages
+            .iter()
+            .any(|segment| segment.text.len() > crate::MAX_PROMPT_MESSAGE_BYTES)
+        {
+            return Err(fault("AGENT_INPUT_MESSAGE_LIMIT"));
+        }
+        if request.messages.iter().any(|segment| {
+            !manifest_declares_untrusted_input(&manifest.prompt_contract.untrusted_inputs, segment)
+        }) {
+            return Err(fault("AGENT_PROMPT_TRUST_CONTRACT_MISMATCH"));
+        }
+        let supports_tool_calls = backend_capabilities.tool_calls;
+        let observer = TURN_OBSERVER.try_with(Arc::clone).ok();
+        let instruction_source = self
+            .instructions
+            .as_deref()
+            .unwrap_or(self.policy.instructions);
+        if instruction_source.len() > crate::MAX_PROMPT_MESSAGE_BYTES {
+            return Err(fault("AGENT_INPUT_MESSAGE_LIMIT"));
+        }
+        let mut instructions = instruction_source.to_owned();
+        if supports_tool_calls && observer.is_some() {
+            instructions.push_str("\n\nFor tool permissions, submit the available tool call. The browser shows any required Guardrail approval. Do not ask for chat approval or claim that a chat reply grants access to an unavailable tool.");
+        }
+        if instructions.len() > crate::MAX_PROMPT_MESSAGE_BYTES {
+            return Err(fault("AGENT_INPUT_MESSAGE_LIMIT"));
+        }
+        request.messages.insert(
+            0,
+            PromptSegment {
+                source: PromptSource::TrustedInstructions,
+                text: instructions,
+            },
+        );
+        let _prompt_context_bytes = serialized_prompt_bytes(&request.messages)?;
+        let prompt_input_bound = prompt_input_budget_bound(&request.messages)?;
+        let completion_tool_required = self.policy.require_completion_after_tool_use
+            && supports_tool_calls
+            && self.tools.descriptors().iter().any(|descriptor| {
+                descriptor.tool_id == "task_complete"
+                    && self.mode.permits(descriptor)
+                    && manifest
+                        .tool_contracts
+                        .iter()
+                        .any(|contract| contract.tool_id == descriptor.tool_id)
+            });
+        let mut conversation = Vec::new();
+        let mut repeats = HashMap::<String, usize>::new();
+        let mut call_ids = HashSet::new();
+        let mut actions = 0_u32;
+        let mut stop_blocks = 0;
+        let mut completed = false;
+        let mut used_tools = false;
+        let mut usage = TokenUsage {
+            input_tokens: 0,
+            output_tokens: 0,
+        };
+        let token_budget = total_token_budget(manifest);
+        let action_limit = observer
+            .as_ref()
+            .and_then(|observer| observer.max_tool_calls())
+            .unwrap_or(manifest.execution_budget.max_steps);
+        let round_limit = observer //DeepSeek-V4-flash
+            .as_ref() //DeepSeek-V4-flash
+            .and_then(|observer| observer.max_model_rounds()) //DeepSeek-V4-flash
+            .map_or(manifest.execution_budget.max_steps, |rounds| {
+                //DeepSeek-V4-flash
+                rounds.min(manifest.execution_budget.max_steps) //DeepSeek-V4-flash
+            }); //DeepSeek-V4-flash
+        for step in 0..round_limit {
+            //DeepSeek-V4-flash
+            if step > 0 {
+                let mut steering = control
+                    .steering
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if !steering.is_empty()
+                    && !manifest
+                        .prompt_contract
+                        .untrusted_inputs
+                        .contains(&UntrustedInputKind::UserContent)
+                {
+                    return Err(fault("AGENT_PROMPT_TRUST_CONTRACT_MISMATCH"));
+                }
+                if !steering.is_empty() {
+                    completed = false;
+                }
+                for content in steering.drain(..) {
+                    conversation.push(TurnMessage::User { content });
+                }
+            }
+            let (allowed, tool_definition_bytes) =
+                collect_model_tool_definitions(self.tools.descriptors(), |descriptor| {
+                    supports_tool_calls
+                        && self.mode.permits(descriptor)
+                        && self.tools.is_enabled(&descriptor.tool_id)
+                        && manifest
+                            .tool_contracts
+                            .iter()
+                            .any(|contract| contract.tool_id == descriptor.tool_id)
+                })?;
+            let tools: Vec<_> = allowed
+                .iter()
+                .map(|descriptor| ModelTool {
+                    name: descriptor.tool_id.clone(),
+                    description: descriptor.description.clone(),
+                    parameters: descriptor.request_schema.clone(),
+                })
+                .collect();
+            let remaining =
+                token_budget.saturating_sub(usage.input_tokens.saturating_add(usage.output_tokens));
+            let conversation_bytes = encode_bounded_json(
+                &conversation,
+                MAX_MODEL_CONTEXT_BYTES,
+                "AGENT_MODEL_CONTEXT_LIMIT",
+            )?
+            .len() as u64;
+            let prompt_bound = prompt_input_bound
+                .saturating_add(conversation_bytes)
+                .saturating_add(tool_definition_bytes)
+                .saturating_add(response_schema_bytes);
+            if remaining <= prompt_bound {
+                return Err(fault("AGENT_TOKEN_BUDGET"));
+            }
+            let mut sampling = request.clone();
+            sampling.request_id = bounded_round_request_id(&request.request_id, step);
+            sampling.max_output_tokens = sampling
+                .max_output_tokens
+                .min((remaining - prompt_bound).min(u32::MAX as u64) as u32);
+            control.admit_model_request()?;
+            if let Some(observer) = &observer {
+                observer.model_round(step + 1);
+            }
+            let turn = backend
+                .complete_turn(ModelTurn {
+                    request: sampling.clone(),
+                    tools: tools.clone(),
+                    conversation: conversation.clone(),
+                })
+                .await
+                .map_err(|error| fault(&format!("LLM_{}", crate::llm_fault_code(&error))))?;
+            if turn.response.request_id != sampling.request_id {
+                return Err(fault("AGENT_RESPONSE_IDENTITY"));
+            }
+            if turn.response.content.len() > crate::MAX_MODEL_RESPONSE_BYTES {
+                return Err(fault("AGENT_RESPONSE_LIMIT"));
+            }
+            if !supports_tool_calls && !turn.tool_calls.is_empty() {
+                return Err(fault("AGENT_UNSUPPORTED_BACKEND_TOOL_CALL"));
+            }
+            let charged =
+                turn.response.usage.clone().unwrap_or_else(|| {
+                    fallback_token_usage(prompt_bound, sampling.max_output_tokens)
+                });
+            validate_output_token_usage(&charged, sampling.max_output_tokens)?;
+            let Some(input_tokens) = usage.input_tokens.checked_add(charged.input_tokens) else {
+                return Err(fault("AGENT_TOKEN_BUDGET"));
+            };
+            let Some(output_tokens) = usage.output_tokens.checked_add(charged.output_tokens) else {
+                return Err(fault("AGENT_TOKEN_BUDGET"));
+            };
+            let next_usage = TokenUsage {
+                input_tokens,
+                output_tokens,
+            };
+            if total_tokens(&next_usage).is_none_or(|tokens| tokens > token_budget) {
+                return Err(fault("AGENT_TOKEN_BUDGET"));
+            }
+            usage = next_usage;
+            match turn.response.finish_reason {
+                FinishReason::Length => return Err(fault("LLM_OUTPUT_TRUNCATED")),
+                FinishReason::Refusal => return Err(fault("LLM_OUTPUT_REFUSED")),
+                FinishReason::Stop => {}
+            }
+            validate_model_continuation(&turn.continuation)?;
+            if turn.tool_calls.is_empty() {
+                let ready = self.tools.completion_ready(scope).await;
+                let completion_tool_available =
+                    tools.iter().any(|tool| tool.name == "task_complete");
+                let must_complete = completion_tool_required && used_tools && !completed;
+                if must_complete && !completion_tool_available {
+                    return Err(fault("AGENT_REQUIRED_TOOL_UNAVAILABLE"));
+                }
+                let decision = if !ready || must_complete {
+                    StopDecision::Continue("Finish or explicitly escalate outstanding work; task_complete requires verification evidence.".to_owned())
+                } else {
+                    self.hooks.stop(scope, &turn.response).await?
+                };
+                match decision {
+                    StopDecision::Complete => {
+                        if !control.complete_if_no_pending_steering(|| {
+                            validate_structured_response(
+                                request.response_schema.as_ref(),
+                                &turn.response.content,
+                            )?;
+                            crate::executor_guardrail::validate_final_response_content(
+                                &turn.response.content,
+                            )
+                        })? {
+                            if step + 1 == round_limit {
+                                return Err(fault("AGENT_STEP_BUDGET"));
+                            }
+                            conversation.push(TurnMessage::Assistant {
+                                content: turn.response.content,
+                                tool_calls: Vec::new(),
+                                continuation: turn.continuation,
+                            });
+                            continue;
+                        }
+                        let mut response = turn.response;
+                        response.usage = Some(usage);
+                        return Ok(response);
+                    }
+                    StopDecision::Continue(content) => {
+                        stop_blocks += 1;
+                        if stop_blocks > self.policy.max_stop_blocks || content.len() > 8192 {
+                            return Err(fault("AGENT_STOP_GATE_LIMIT"));
+                        }
+                        if !manifest
+                            .prompt_contract
+                            .untrusted_inputs
+                            .contains(&UntrustedInputKind::UserContent)
+                        {
+                            return Err(fault("AGENT_PROMPT_TRUST_CONTRACT_MISMATCH"));
+                        }
+                        conversation.push(TurnMessage::Assistant {
+                            content: turn.response.content,
+                            tool_calls: Vec::new(),
+                            continuation: turn.continuation,
+                        });
+                        conversation.push(TurnMessage::User { content });
+                        continue;
+                    }
+                }
+            }
+            if turn.tool_calls.len() > 16 {
+                return Err(fault("AGENT_TOOL_BATCH_LIMIT"));
+            }
+            let next_actions =
+                reserve_tool_action_batch(actions, turn.tool_calls.len(), action_limit)?;
+            validate_tool_call_batch(
+                &turn.tool_calls,
+                &allowed,
+                &mut call_ids,
+                &mut repeats,
+                self.policy.repetition_limit,
+            )?;
+            if step + 1 == round_limit {
+                //DeepSeek-V4-flash
+                return Err(fault("AGENT_STEP_BUDGET")); //DeepSeek-V4-flash
+            } //DeepSeek-V4-flash
+            actions = next_actions;
+            if let Some(observer) = &observer {
+                observer.model_note(step + 1, &turn.response.content);
+            }
+            conversation.push(TurnMessage::Assistant {
+                content: turn.response.content,
+                tool_calls: turn.tool_calls.clone(),
+                continuation: turn.continuation,
+            });
+            let routing = ToolRouting {
+                scope,
+                tools: self.tools.as_ref(),
+                hooks: self.hooks.as_ref(),
+                control,
+                observer: observer.as_deref(),
+                allowed: &allowed,
+            };
+            for call in turn.tool_calls {
+                let is_completion_tool = call.tool_id == "task_complete";
+                let call_id = call.call_id.clone();
+                let (result, content, is_error) = routing.invoke(call).await?;
+                completed = false;
+                used_tools = true;
+                if result["requires_input"] == true {
+                    control.state.send_replace(WorkflowState::Escalated);
+                    return Ok(ModelResponse {
+                        request_id: request.request_id,
+                        content: format!(
+                            "Human input required: {}",
+                            result["question"].as_str().unwrap_or("approval")
+                        ),
+                        finish_reason: FinishReason::Stop,
+                        usage: Some(usage),
+                    });
+                }
+                if is_completion_tool && result["completed"] == true && !is_error {
+                    completed = true;
+                }
+                control.state.send_replace(WorkflowState::Observing);
+                conversation.push(TurnMessage::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                });
+            }
+        }
+        Err(fault("AGENT_STEP_BUDGET"))
+    }
+}
+
+#[cfg(test)]
+#[path = "control_loop_tests.rs"]
+mod tests;

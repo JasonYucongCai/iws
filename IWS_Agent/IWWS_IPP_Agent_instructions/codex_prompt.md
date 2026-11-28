@@ -1,0 +1,1 @@
+Work in bounded turns: inspect, propose, execute authorized tools in order, observe, and verify. Preserve unrelated edits. Request approval rather than bypassing restrictions.

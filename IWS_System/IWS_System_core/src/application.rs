@@ -1,0 +1,1467 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use iws_agent_automations::AutomationStore;
+use iws_agent_history::{
+    ChatHistoryStore, ChatMessage, HistoryError, MessageRole, SessionId, SessionSummary,
+    TurnEnvelope, TurnOutcome, TurnOutcomeStatus,
+};
+use iws_ipp_runtime::executor::{ExecuteFault, Executor};
+use iws_ipp_runtime::records::{InputOrigin, InvocationContext, InvocationInput};
+use iws_ui_connection::{TurnOptions, UiApplication, UiApplicationError, WorkbenchTool};
+use serde_json::json;
+use thiserror::Error;
+
+pub(crate) const MAX_MODEL_PROFILE_DIAGNOSTICS: usize = 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ModelProfileDiagnosticCode {
+    ReadFailed,
+    InvalidConfiguration,
+    DuplicateProfileId,
+    CredentialUnavailable,
+    ConstructionFailed,
+    ChannelMismatch,
+    ProfileLimitReached,
+    DirectoryUnavailable,
+    DirectoryScanIncomplete,
+    DiscoveryLimitReached,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub(crate) struct ModelProfileDiagnostic {
+    pub(crate) profile_file: String,
+    pub(crate) reason_code: ModelProfileDiagnosticCode,
+}
+
+#[derive(Clone)]
+pub struct SystemApplication {
+    history: Arc<dyn ChatHistoryStore>,
+    executor: Arc<Executor>,
+    node_id: Arc<str>,
+    channel_id: Arc<str>,
+    max_history_messages: u32,
+    runtime_node: Option<iws_ipp_runtime::routing::RuntimeNode>,
+    model_profiles: Arc<BTreeMap<String, ModelProfileRuntime>>,
+    model_profile_diagnostics: Arc<Vec<ModelProfileDiagnostic>>,
+    default_model_profile_id: Option<Arc<str>>,
+    provider: Arc<str>,
+    model: Arc<str>,
+    capabilities: Option<Arc<crate::capabilities::Capabilities>>,
+    automations: Option<Arc<AutomationStore>>,
+    automation_run: Arc<tokio::sync::Mutex<()>>,
+    backend_settings: Option<Arc<crate::backend_settings::BackendSettings>>,
+    turn_activities: Arc<crate::turn_activity::TurnActivities>,
+    system_settings_path: Option<Arc<std::path::PathBuf>>,
+    guardrail_updates: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[derive(Clone)]
+struct ModelProfileRuntime {
+    node: iws_ipp_runtime::routing::RuntimeNode,
+    provider: String,
+    model: String,
+}
+
+impl SystemApplication {
+    pub fn new(
+        history: Arc<dyn ChatHistoryStore>,
+        executor: Arc<Executor>,
+        node_id: impl Into<String>,
+        channel_id: impl Into<String>,
+    ) -> Result<Self, ApplicationConfigurationError> {
+        let node_id = node_id.into();
+        let channel_id = channel_id.into();
+        if node_id.trim().is_empty() || channel_id.trim().is_empty() {
+            return Err(ApplicationConfigurationError::MissingIdentity);
+        }
+        Ok(Self {
+            history,
+            executor,
+            node_id: Arc::from(node_id),
+            channel_id: Arc::from(channel_id),
+            max_history_messages: 20,
+            runtime_node: None,
+            model_profiles: Arc::new(BTreeMap::new()),
+            model_profile_diagnostics: Arc::new(Vec::new()),
+            default_model_profile_id: None,
+            provider: Arc::from("deterministic"),
+            model: Arc::from("offline"),
+            capabilities: None,
+            automations: None,
+            automation_run: Arc::new(tokio::sync::Mutex::new(())),
+            backend_settings: None,
+            turn_activities: Arc::default(),
+            system_settings_path: None,
+            guardrail_updates: Arc::default(),
+        })
+    }
+
+    pub(crate) fn with_capabilities(
+        mut self,
+        capabilities: Arc<crate::capabilities::Capabilities>,
+    ) -> Self {
+        self.capabilities = Some(capabilities);
+        self
+    }
+
+    pub(crate) fn with_automations(mut self, store: AutomationStore) -> Self {
+        self.automations = Some(Arc::new(store));
+        self
+    }
+
+    pub(crate) fn with_backend_settings(
+        mut self,
+        settings: crate::backend_settings::BackendSettings,
+    ) -> Self {
+        self.backend_settings = Some(Arc::new(settings));
+        self
+    }
+
+    pub(crate) fn with_system_settings(mut self, path: std::path::PathBuf) -> Self {
+        self.system_settings_path = Some(Arc::new(path));
+        self
+    }
+
+    pub fn with_runtime(
+        self,
+        node: iws_ipp_runtime::routing::RuntimeNode,
+        provider: String,
+        model: String,
+    ) -> Self {
+        let profile_id = format!("{provider}:{model}");
+        self.with_runtime_profiles(
+            profile_id.clone(),
+            BTreeMap::from([(profile_id, (node, provider, model))]),
+        )
+        .expect("the default runtime profile is present")
+    }
+
+    pub(crate) fn with_runtime_profiles(
+        mut self,
+        default_profile_id: String,
+        profiles: BTreeMap<String, (iws_ipp_runtime::routing::RuntimeNode, String, String)>,
+    ) -> Result<Self, ApplicationConfigurationError> {
+        let default = profiles
+            .get(&default_profile_id)
+            .ok_or(ApplicationConfigurationError::MissingModelProfile)?;
+        self.runtime_node = Some(default.0.clone());
+        self.provider = Arc::from(default.1.clone());
+        self.model = Arc::from(default.2.clone());
+        self.default_model_profile_id = Some(Arc::from(default_profile_id));
+        self.model_profiles = Arc::new(
+            profiles
+                .into_iter()
+                .map(|(profile_id, (node, provider, model))| {
+                    (
+                        profile_id,
+                        ModelProfileRuntime {
+                            node,
+                            provider,
+                            model,
+                        },
+                    )
+                })
+                .collect(),
+        );
+        Ok(self)
+    }
+
+    pub(crate) fn with_model_profile_diagnostics(
+        mut self,
+        diagnostics: Vec<ModelProfileDiagnostic>,
+    ) -> Self {
+        self.model_profile_diagnostics = Arc::new(diagnostics);
+        self
+    }
+
+    async fn now_unix_ms() -> Result<u64, UiApplicationError> {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| UiApplicationError::Unavailable)?
+            .as_millis()
+            .try_into()
+            .map_err(|_| UiApplicationError::Unavailable)
+    }
+}
+
+#[async_trait]
+impl UiApplication for SystemApplication {
+    async fn readiness(&self) -> bool {
+        true
+    }
+
+    fn history_store(&self) -> Option<&dyn ChatHistoryStore> {
+        Some(self.history.as_ref())
+    }
+
+    fn capabilities(&self) -> serde_json::Value {
+        self.capabilities
+            .as_ref()
+            .map_or_else(|| json!([]), |capabilities| capabilities.status())
+    }
+
+    async fn set_capability(
+        &self,
+        id: String,
+        enabled: bool,
+    ) -> Result<serde_json::Value, UiApplicationError> {
+        self.capabilities
+            .as_ref()
+            .ok_or(UiApplicationError::Unavailable)?
+            .set(id, enabled)
+            .await
+    }
+
+    fn automations(&self) -> Option<&AutomationStore> {
+        self.automations.as_deref()
+    }
+
+    fn backend_settings(&self) -> Result<Vec<serde_json::Value>, UiApplicationError> {
+        self.backend_settings
+            .as_ref()
+            .ok_or(UiApplicationError::Unavailable)?
+            .list()
+    }
+
+    async fn save_backend(
+        &self,
+        id: Option<String>,
+        edit: iws_system_settings::BackendEdit,
+    ) -> Result<serde_json::Value, UiApplicationError> {
+        self.backend_settings
+            .as_ref()
+            .ok_or(UiApplicationError::Unavailable)?
+            .save(id, edit)
+            .await
+    }
+
+    async fn delete_backend(&self, id: String) -> Result<(), UiApplicationError> {
+        self.backend_settings
+            .as_ref()
+            .ok_or(UiApplicationError::Unavailable)?
+            .delete(id)
+            .await
+    }
+
+    async fn run_automation(&self, id: String) -> Result<SessionSummary, UiApplicationError> {
+        let _run = self
+            .automation_run
+            .try_lock()
+            .map_err(|_| UiApplicationError::Conflict)?;
+        let task = self
+            .automations()
+            .ok_or(UiApplicationError::Unavailable)?
+            .list()
+            .await?
+            .into_iter()
+            .find(|record| record.id == id)
+            .ok_or(UiApplicationError::NotFound)?
+            .input;
+        self.selected_executor(task.channel_id.as_deref(), task.model_profile_id.as_deref())?;
+        let mut session = self.create_session().await?;
+        self.history
+            .update_session(
+                &session.session_id,
+                iws_agent_history::SessionUpdate::Rename {
+                    name: task.name.clone(),
+                },
+            )
+            .await?;
+        self.send_message_with_selection(
+            &session.session_id,
+            task.prompt,
+            task.channel_id,
+            task.model_profile_id,
+        )
+        .await?;
+        session.title = task.name;
+        Ok(session)
+    }
+
+    async fn runtime_info(&self) -> serde_json::Value {
+        let mut profiles = self
+            .model_profiles
+            .iter()
+            .map(|(id, profile)| {
+                json!({"id": id, "provider": profile.provider, "model": profile.model})
+            })
+            .collect::<Vec<_>>();
+        if let Ok(managed) = self.backend_settings() {
+            for profile in managed {
+                if profile["provider"] != "offline" && profile["key_configured"] != true {
+                    continue;
+                }
+                let entry = json!({
+                    "id": profile["id"],
+                    "name": profile["name"],
+                    "provider": profile["provider"],
+                    "model": profile["model"],
+                    "model_name": profile["backend"]["model_name"],
+                    "api_type": profile["backend"]["api_type"],
+                    "supports_reasoning_effort": profile["backend"]["supports_reasoning_effort"],
+                    "default_reasoning_effort": profile["backend"]["default_reasoning_effort"]
+                });
+                if !profiles
+                    .iter()
+                    .any(|existing| existing["id"] == entry["id"])
+                {
+                    profiles.push(entry);
+                }
+            }
+        }
+        json!({
+            "channels": self.runtime_node.as_ref().map(|node| node.channel_ids()).unwrap_or_else(|| vec![self.channel_id.to_string()]),
+            "default_channel": self.channel_id.as_ref(),
+            "provider": self.provider.as_ref(),
+            "model": self.model.as_ref(),
+            "model_profiles": profiles,
+            "default_model_profile_id": self.default_model_profile_id.as_deref().unwrap_or(""),
+            "unavailable_model_profiles": self.model_profile_diagnostics.as_ref()
+        })
+    }
+
+    async fn create_session(&self) -> Result<SessionSummary, UiApplicationError> {
+        self.history
+            .create_session(Self::now_unix_ms().await?)
+            .await
+            .map_err(history_error)
+    }
+
+    async fn list_sessions(&self, limit: u32) -> Result<Vec<SessionSummary>, UiApplicationError> {
+        self.history
+            .list_sessions(limit)
+            .await
+            .map_err(history_error)
+    }
+
+    async fn get_messages(
+        &self,
+        session_id: &SessionId,
+        limit: u32,
+    ) -> Result<Vec<ChatMessage>, UiApplicationError> {
+        self.history
+            .get_messages(session_id, limit)
+            .await
+            .map_err(history_error)
+    }
+
+    async fn send_message(
+        &self,
+        session_id: &SessionId,
+        content: String,
+    ) -> Result<ChatMessage, UiApplicationError> {
+        self.send_message_to(session_id, content, None).await
+    }
+
+    async fn send_message_to(
+        &self,
+        session_id: &SessionId,
+        content: String,
+        channel: Option<String>,
+    ) -> Result<ChatMessage, UiApplicationError> {
+        self.send_message_with_selection(session_id, content, channel, None)
+            .await
+    }
+
+    async fn send_message_with_selection(
+        &self,
+        session_id: &SessionId,
+        content: String,
+        channel: Option<String>,
+        model_profile_id: Option<String>,
+    ) -> Result<ChatMessage, UiApplicationError> {
+        let channel_id = channel.as_deref().unwrap_or(&self.channel_id);
+        let executor = self.selected_executor(channel.as_deref(), model_profile_id.as_deref())?;
+        let response = self
+            .execute_turn(
+                session_id,
+                content,
+                channel_id,
+                executor,
+                None,
+                uuid::Uuid::new_v4(),
+            )
+            .await?;
+        if !response.outcome.status.is_success() {
+            return Err(UiApplicationError::Unavailable);
+        }
+        Ok(response.message)
+    }
+
+    async fn send_turn_with_selection(
+        &self,
+        session_id: &SessionId,
+        content: String,
+        channel: Option<String>,
+        model_profile_id: Option<String>,
+    ) -> Result<TurnEnvelope, UiApplicationError> {
+        self.send_turn_with_effort(session_id, content, channel, model_profile_id, None)
+            .await
+    }
+
+    async fn send_turn_with_effort(
+        &self,
+        session_id: &SessionId,
+        content: String,
+        channel: Option<String>,
+        model_profile_id: Option<String>,
+        reasoning_effort: Option<String>,
+    ) -> Result<TurnEnvelope, UiApplicationError> {
+        let channel_id = channel.as_deref().unwrap_or(&self.channel_id);
+        let executor = self.selected_executor(channel.as_deref(), model_profile_id.as_deref())?;
+        self.execute_turn(
+            session_id,
+            content,
+            channel_id,
+            executor,
+            reasoning_effort,
+            uuid::Uuid::new_v4(),
+        )
+        .await
+    }
+
+    async fn send_guarded_turn(
+        &self,
+        session_id: &SessionId,
+        content: String,
+        options: TurnOptions,
+    ) -> Result<TurnEnvelope, UiApplicationError> {
+        let turn_id = options.turn_id.unwrap_or_else(uuid::Uuid::new_v4);
+        let channel_id = options.channel.as_deref().unwrap_or(&self.channel_id);
+        let executor = self.selected_executor(
+            options.channel.as_deref(),
+            options.model_profile_id.as_deref(),
+        )?;
+        let guardrails = self.guardrails()?; //DeepSeek-V4-flash
+        let turn = self.turn_activities.begin(
+            //DeepSeek-V4-flash
+            session_id.as_str(),       //DeepSeek-V4-flash
+            options.permission,        //DeepSeek-V4-flash
+            turn_id,                   //DeepSeek-V4-flash
+            guardrails.max_tool_calls, //DeepSeek-V4-flash
+            guardrails.max_rounds,     //DeepSeek-V4-flash
+        )?; //DeepSeek-V4-flash
+        let workbench = options.attachment.map(|attachment| {
+            let (name, tool_id, input_label) = match attachment.tool {
+                WorkbenchTool::ArsenalOcr => ("Arsenal: OCR", "arsenal_ocr", "OCR inbox filename"),
+                WorkbenchTool::SpearCatalog => (
+                    "Spear: Data source catalog",
+                    "spear_catalog",
+                    "Source catalog",
+                ),
+            };
+            iws_agent_core::WorkbenchContext {
+                name,
+                tool_id,
+                input_label,
+                input: attachment.input,
+                exposed: self
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|state| state.enabled(tool_id)),
+            }
+        });
+        iws_agent_core::control_loop::TURN_OBSERVER
+            .scope(
+                turn.0.clone(),
+                iws_agent_core::control_loop::BROWSER_TURN_CONTROL.scope(
+                    turn.0.control.clone(),
+                    iws_agent_core::TURN_WORKBENCH.scope(
+                        workbench,
+                        self.execute_turn(
+                            session_id,
+                            content,
+                            channel_id,
+                            executor,
+                            options.reasoning_effort,
+                            turn_id,
+                        ),
+                    ),
+                ),
+            )
+            .await
+    }
+
+    fn turn_activity(&self, session_id: &SessionId) -> serde_json::Value {
+        self.turn_activities.snapshot(session_id.as_str())
+    }
+
+    async fn turn_diagnostics(
+        //DeepSeek-V4-flash
+        &self,                  //DeepSeek-V4-flash
+        session_id: &SessionId, //DeepSeek-V4-flash
+        limit: u32,             //DeepSeek-V4-flash
+    ) -> Result<Vec<iws_agent_history::TurnDiagnostics>, UiApplicationError> {
+        //DeepSeek-V4-flash
+        self.history //DeepSeek-V4-flash
+            .turn_diagnostics(session_id, limit) //DeepSeek-V4-flash
+            .await //DeepSeek-V4-flash
+            .map_err(history_error) //DeepSeek-V4-flash
+    } //DeepSeek-V4-flash
+
+    fn cancel_turn(
+        &self,
+        session_id: &SessionId,
+        id: uuid::Uuid,
+    ) -> Result<(), UiApplicationError> {
+        self.turn_activities.cancel(session_id.as_str(), id)
+    }
+
+    fn guardrails(&self) -> Result<iws_system_settings::GuardrailSettings, UiApplicationError> {
+        self.system_settings_path
+            .as_ref()
+            .map(|path| {
+                iws_system_settings::SystemEnvironment::load(path)
+                    .map(|settings| settings.guardrails)
+                    .map_err(|_| UiApplicationError::Unavailable)
+            })
+            .unwrap_or_else(|| Ok(Default::default()))
+    }
+
+    async fn save_guardrails(
+        &self,
+        settings: iws_system_settings::GuardrailSettings,
+    ) -> Result<iws_system_settings::GuardrailSettings, UiApplicationError> {
+        if !settings.is_valid() {
+            return Err(UiApplicationError::InvalidRequest);
+        }
+        let path = self
+            .system_settings_path
+            .clone()
+            .ok_or(UiApplicationError::Unavailable)?;
+        let _update = self.guardrail_updates.lock().await;
+        tokio::task::spawn_blocking(move || {
+            iws_system_settings::SystemEnvironment::save_guardrails(&path, settings)
+        })
+        .await
+        .map_err(|_| UiApplicationError::Unavailable)?
+        .map_err(|_| UiApplicationError::Unavailable)?;
+        Ok(settings)
+    }
+
+    fn decide_tool(
+        &self,
+        session_id: &SessionId,
+        id: uuid::Uuid,
+        allow: bool,
+    ) -> Result<(), UiApplicationError> {
+        self.turn_activities.decide(session_id.as_str(), id, allow)
+    }
+
+    async fn run_capability(
+        &self,
+        id: String,
+        input: String,
+    ) -> Result<serde_json::Value, UiApplicationError> {
+        self.capabilities
+            .as_ref()
+            .ok_or(UiApplicationError::Unavailable)?
+            .run(&id, &input)
+            .await
+    }
+}
+
+impl SystemApplication {
+    fn selected_executor(
+        &self,
+        channel: Option<&str>,
+        model_profile_id: Option<&str>,
+    ) -> Result<Arc<Executor>, UiApplicationError> {
+        let channel_id = channel.unwrap_or(&self.channel_id);
+        if let Some(node) = model_profile_id.and_then(|id| self.backend_settings.as_ref()?.node(id))
+        {
+            return node
+                .executor(channel_id)
+                .ok_or(UiApplicationError::InvalidRequest);
+        }
+        let selected_profile = model_profile_id
+            .map(|profile_id| {
+                self.model_profiles
+                    .get(profile_id)
+                    .ok_or(UiApplicationError::InvalidRequest)
+            })
+            .transpose()?;
+        let node = selected_profile
+            .map(|profile| &profile.node)
+            .or_else(|| {
+                self.default_model_profile_id
+                    .as_deref()
+                    .and_then(|profile_id| self.model_profiles.get(profile_id))
+                    .map(|profile| &profile.node)
+            })
+            .or(self.runtime_node.as_ref());
+        if let Some(node) = node {
+            node.executor(channel_id)
+                .ok_or(UiApplicationError::InvalidRequest)
+        } else if channel_id == self.channel_id.as_ref() {
+            Ok(Arc::clone(&self.executor))
+        } else {
+            Err(UiApplicationError::InvalidRequest)
+        }
+    }
+
+    async fn execute_turn(
+        &self,
+        session_id: &SessionId,
+        content: String,
+        channel_id: &str,
+        executor: Arc<Executor>,
+        reasoning_effort: Option<String>,
+        turn_id: uuid::Uuid,
+    ) -> Result<TurnEnvelope, UiApplicationError> {
+        let previous_messages = self
+            .history
+            .get_messages(session_id, self.max_history_messages)
+            .await
+            .map_err(history_error)?;
+        let user_message = ChatMessage {
+            message_id: turn_id.to_string(),
+            session_id: session_id.clone(),
+            role: MessageRole::User,
+            content: content.clone(),
+            created_at_unix_ms: Self::now_unix_ms().await?,
+            outcome: None,
+        };
+        self.history
+            .append_message(user_message)
+            .await
+            .map_err(history_error)?;
+
+        let history = previous_messages
+            .iter()
+            .map(|message| json!({"role": message.role, "content": message.content}))
+            .collect::<Vec<_>>();
+        let mut payload = json!({"message": content, "history": history});
+        if let Some(reasoning_effort) = reasoning_effort {
+            payload["reasoning_effort"] = json!(reasoning_effort);
+        }
+        let execution = executor
+            .execute(InvocationInput {
+                context: InvocationContext {
+                    node_id: self.node_id.to_string(),
+                    channel_id: channel_id.to_owned(),
+                    invocation_id: uuid::Uuid::new_v4().to_string(),
+                    correlation_id: Some(session_id.as_str().to_owned()),
+                    source: InputOrigin::Local,
+                    source_node_id: None,
+                    source_channel_id: None,
+                    edge_id: None,
+                },
+                payload,
+                expected_digest: None,
+            })
+            .await;
+        let (response_text, outcome) = match execution {
+            Ok(execution) => match agent_response(&execution.output) {
+                Some((message, outcome)) => (message, outcome),
+                None => (
+                    turn_outcome_message(TurnOutcomeStatus::Failed),
+                    TurnOutcome::new(
+                        TurnOutcomeStatus::Failed,
+                        Some("AGENT_OUTCOME_INVALID".to_owned()),
+                    ),
+                ),
+            },
+            Err(error) => {
+                let outcome = turn_outcome_for_execution(error);
+                let message = match outcome.reason_code.as_deref() {
+                    Some("AGENT_ACTION_BUDGET") => "The turn reached its tool-call budget. Change it in Local profile settings > Guardrails. Earlier authorized actions may already have taken effect.".to_owned(),
+                    Some("AGENT_TOOL_BATCH_LIMIT") => "The model requested more than 16 tools in one round. Ask for fewer actions at once. Earlier authorized actions may already have taken effect.".to_owned(),
+                    Some("LLM_REQUEST_TOO_LARGE") => "This turn's conversation outgrew the model's input limit because earlier tool output is re-sent each round. Start a new conversation or ask for smaller outputs (for example a narrower search scope). Earlier authorized actions may already have taken effect.".to_owned(), //DeepSeek-V4-flash
+                    Some("LLM_AUTHENTICATION_FAILED") => "The model provider did not accept the API key. Replace the key for this backend in Local profile settings.".to_owned(),
+                    Some("LLM_ACCESS_DENIED") => "The model provider denied access. Check that the API key has access to this endpoint and model.".to_owned(),
+                    _ => turn_outcome_message(outcome.status),
+                };
+                (message, outcome)
+            }
+        };
+        let history_message = ChatMessage {
+            message_id: uuid::Uuid::new_v4().to_string(),
+            session_id: session_id.clone(),
+            role: MessageRole::Assistant,
+            content: response_text,
+            created_at_unix_ms: Self::now_unix_ms().await?,
+            outcome: Some(outcome.clone()),
+        };
+        let response = TurnEnvelope::new(outcome, history_message.clone())
+            .map_err(|_| UiApplicationError::Unavailable)?;
+        self.history
+            .append_message(history_message.clone())
+            .await
+            .map_err(history_error)?;
+        // Persist the turn's thinking/tool trace against the assistant message so //DeepSeek-V4-flash
+        // the UI can still expand it after the run finishes. //DeepSeek-V4-flash
+        let diagnostics = self.turn_activities.diagnostics(session_id.as_str()); //DeepSeek-V4-flash
+        if let Err(error) =
+            self //DeepSeek-V4-flash
+                .history //DeepSeek-V4-flash
+                .record_turn_diagnostics(iws_agent_history::TurnDiagnostics {
+                    //DeepSeek-V4-flash
+                    message_id: history_message.message_id, //DeepSeek-V4-flash
+                    diagnostics,                            //DeepSeek-V4-flash
+                }) //DeepSeek-V4-flash
+                .await
+        //DeepSeek-V4-flash
+        {
+            //DeepSeek-V4-flash
+            eprintln!("iws: turn diagnostics could not be persisted: {error}"); //DeepSeek-V4-flash
+        } //DeepSeek-V4-flash
+        Ok(response)
+    }
+}
+
+fn history_error(error: HistoryError) -> UiApplicationError {
+    match error {
+        HistoryError::SessionNotFound => UiApplicationError::NotFound,
+        HistoryError::InvalidSessionId | HistoryError::Rejected => {
+            UiApplicationError::InvalidRequest
+        }
+        HistoryError::Unavailable => UiApplicationError::Unavailable,
+    }
+}
+
+fn agent_response(output: &serde_json::Value) -> Option<(String, TurnOutcome)> {
+    let message = output.get("message")?.as_str()?.to_owned();
+    let outcome = serde_json::from_value::<TurnOutcome>(output.get("outcome")?.clone()).ok()?;
+    (outcome.is_valid() && outcome.status.is_success()).then_some((message, outcome))
+}
+
+fn turn_outcome_for_execution(error: ExecuteFault) -> TurnOutcome {
+    let (status, reason_code) = match error {
+        ExecuteFault::Object(fault) => {
+            let reason_code = safe_agent_reason_code(&fault.code);
+            let status = match reason_code.as_str() {
+                "AGENT_CANCELLED" => TurnOutcomeStatus::Cancelled,
+                "AGENT_ACTION_BUDGET"
+                | "AGENT_MODEL_CONTEXT_LIMIT"
+                | "AGENT_STEP_BUDGET"
+                | "AGENT_TOOL_BATCH_LIMIT"
+                | "AGENT_STOP_GATE_LIMIT"
+                | "AGENT_TIMEOUT"
+                | "AGENT_TOKEN_BUDGET"
+                | "LLM_REQUEST_TOO_LARGE" => TurnOutcomeStatus::BudgetExhausted, //DeepSeek-V4-flash
+                _ => TurnOutcomeStatus::Failed,
+            };
+            (status, reason_code)
+        }
+        ExecuteFault::ForeignChannel | ExecuteFault::InvalidContext(_) => (
+            TurnOutcomeStatus::Failed,
+            "IPP_INVOCATION_INVALID".to_owned(),
+        ),
+        ExecuteFault::InputDigestMismatch => {
+            (TurnOutcomeStatus::Failed, "IPP_INPUT_INTEGRITY".to_owned())
+        }
+        ExecuteFault::InputSchema(_) => (TurnOutcomeStatus::Failed, "IPP_INPUT_SCHEMA".to_owned()),
+        ExecuteFault::OutputSchema(_) => {
+            (TurnOutcomeStatus::Failed, "IPP_OUTPUT_SCHEMA".to_owned())
+        }
+        ExecuteFault::Policy(_) => (TurnOutcomeStatus::Failed, "IPP_POLICY_DENIED".to_owned()),
+        ExecuteFault::Dispatch(_) => (TurnOutcomeStatus::Failed, "IPP_DISPATCH_FAILED".to_owned()),
+        ExecuteFault::Audit(_) => (TurnOutcomeStatus::Failed, "IPP_AUDIT_FAILED".to_owned()),
+        ExecuteFault::IntegrityEncoding => (
+            TurnOutcomeStatus::Failed,
+            "IPP_INTEGRITY_ENCODING".to_owned(),
+        ),
+        ExecuteFault::Timeout => (TurnOutcomeStatus::Failed, "IPP_TIMEOUT".to_owned()),
+        ExecuteFault::ClockBeforeEpoch => {
+            (TurnOutcomeStatus::Failed, "IPP_CLOCK_INVALID".to_owned())
+        }
+        ExecuteFault::ClockRange => (TurnOutcomeStatus::Failed, "IPP_CLOCK_RANGE".to_owned()),
+    };
+    TurnOutcome::new(status, Some(reason_code))
+}
+
+fn safe_agent_reason_code(code: &str) -> String {
+    match code {
+        "AGENT_ACTION_BUDGET"
+        | "AGENT_CANCELLED"
+        | "AGENT_MODEL_CONTEXT_LIMIT"
+        | "AGENT_STEP_BUDGET"
+        | "AGENT_TOOL_BATCH_LIMIT"
+        | "AGENT_STOP_GATE_LIMIT"
+        | "AGENT_TIMEOUT"
+        | "AGENT_TOKEN_BUDGET"
+        | "LLM_ACCESS_DENIED"
+        | "LLM_AUTHENTICATION_FAILED"
+        | "LLM_INVALID_REQUEST"
+        | "LLM_INVALID_RESPONSE"
+        | "LLM_OUTPUT_REFUSED"
+        | "LLM_OUTPUT_SCHEMA_MISMATCH"
+        | "LLM_OUTPUT_TRUNCATED"
+        | "LLM_RATE_LIMITED"
+        | "LLM_REJECTED" //DeepSeek-V4-flash
+        | "LLM_REQUEST_TOO_LARGE" //DeepSeek-V4-flash
+        | "LLM_RESPONSE_TOO_LARGE" //DeepSeek-V4-flash
+        | "LLM_TIMEOUT"
+        | "LLM_UNAVAILABLE" => code.to_owned(),
+        _ => "AGENT_EXECUTION_FAILED".to_owned(),
+    }
+}
+
+fn turn_outcome_message(status: TurnOutcomeStatus) -> String {
+    match status {
+        TurnOutcomeStatus::Cancelled => {
+            "The agent turn was cancelled; earlier authorized tool actions may already have taken effect."
+                .to_owned()
+        }
+        TurnOutcomeStatus::BudgetExhausted => {
+            "The agent turn reached its configured execution budget; earlier authorized tool actions may already have taken effect."
+                .to_owned()
+        }
+        TurnOutcomeStatus::Failed => {
+            "The agent turn failed; earlier authorized tool actions may already have taken effect."
+                .to_owned()
+        }
+        TurnOutcomeStatus::Completed | TurnOutcomeStatus::Escalated => {
+            "The agent turn ended without a response.".to_owned()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+pub enum ApplicationConfigurationError {
+    #[error("system node and channel identities must not be empty")]
+    MissingIdentity,
+    #[error("default model profile is missing from the runtime profile set")]
+    MissingModelProfile,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use iws_agent_core::AgentObject;
+    use iws_agent_history::{ChatHistoryStore, MessageRole, TurnOutcomeStatus};
+    use iws_agentic::manifest::{
+        AgentManifest, CompletionContract, CrossAgentAccess, EvaluationPolicy, ExecutionBudget,
+        MemoryOwner, MemoryPersistence, MemoryPolicy, MemoryScope, PromptContract,
+        UntrustedInputKind,
+    };
+    use iws_ipp::definition::{ChecksumAlgorithm, NodeDefinition};
+    use iws_ipp_runtime::executor::{ExecuteFault, Executor, ExecutorConfig};
+    use iws_ipp_runtime::ports::{
+        AuditStore, DispatchFault, OutputDispatcher, PolicyFault, PolicyGuard,
+    };
+    use iws_ipp_runtime::records::{DispatchMessage, DispatchReceipt, InvocationContext};
+    use iws_ipp_runtime::routing::{ChannelBinding, RoutingLimits, RuntimeNode};
+    use iws_llm::{
+        BackendCapabilities, DeterministicBackend, FinishReason, ModelBackend, ModelFault,
+        ModelRequest, ModelResponse, TokenUsage,
+    };
+    use iws_system_utility::audit::SqliteAuditStore;
+    use iws_ui_connection::{UiApplication, UiApplicationError};
+    use serde_json::json;
+
+    use crate::application::{
+        ModelProfileDiagnostic, ModelProfileDiagnosticCode, SystemApplication,
+    };
+
+    struct LocalPolicy;
+
+    #[async_trait]
+    impl PolicyGuard for LocalPolicy {
+        async fn authorize(&self, _context: &InvocationContext) -> Result<(), PolicyFault> {
+            Ok(())
+        }
+    }
+
+    struct NoRoute;
+
+    #[async_trait]
+    impl OutputDispatcher for NoRoute {
+        async fn dispatch(
+            &self,
+            _message: DispatchMessage,
+        ) -> Result<Vec<DispatchReceipt>, DispatchFault> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct FixedResponseBackend {
+        finish_reason: FinishReason,
+        usage: Option<TokenUsage>,
+        requests: Mutex<Vec<ModelRequest>>,
+        pause: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    #[async_trait]
+    impl ModelBackend for FixedResponseBackend {
+        fn backend_id(&self) -> &str {
+            "fixed-response"
+        }
+
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities {
+                buffered_output: true,
+                structured_output: false,
+                tool_calls: false,
+                cancellation: false,
+            }
+        }
+
+        async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, ModelFault> {
+            let response = ModelResponse {
+                request_id: request.request_id.clone(),
+                content: "fixed response".to_owned(),
+                finish_reason: self.finish_reason,
+                usage: self.usage.clone(),
+            };
+            self.requests.lock().unwrap().push(request);
+            if let Some(started) = &self.pause {
+                started.notify_one();
+                std::future::pending::<()>().await;
+            }
+            Ok(response)
+        }
+    }
+
+    fn agent_manifest() -> AgentManifest {
+        AgentManifest {
+            supplement_id: iws_ipp::definition::SupplementId::Agentic,
+            version: "0.01".to_owned(),
+            ipp_version: "0.3.0".to_owned(),
+            owner_channel_id: "assistant".to_owned(),
+            agent_id: "offline-assistant".to_owned(),
+            agent_revision: "1".to_owned(),
+            role: "Reply deterministically.".to_owned(),
+            workflow_id: "chat".to_owned(),
+            workflow_revision: "1".to_owned(),
+            prompt_contract: PromptContract {
+                prompt_id: "role".to_owned(),
+                revision: "1".to_owned(),
+                template_ref: "deployment://prompt/role".to_owned(),
+                untrusted_inputs: vec![
+                    UntrustedInputKind::UserContent,
+                    UntrustedInputKind::AssistantMessages,
+                ],
+            },
+            tool_contracts: Vec::new(),
+            memory_policy: MemoryPolicy {
+                owner: MemoryOwner::Object,
+                scope: MemoryScope::PrivateSession,
+                persistence: MemoryPersistence::DeploymentPolicy,
+                cross_agent_access: CrossAgentAccess::Disabled,
+            },
+            execution_budget: ExecutionBudget {
+                max_steps: 1,
+                max_child_tasks: 0,
+                timeout_ms: 5_000,
+                max_tokens: Some(128),
+                max_cost_per_call_usd: Some(0.0),
+            },
+            completion_contract: CompletionContract {
+                result_schema_ref: "deployment://schema/result".to_owned(),
+                stop_conditions: vec!["answer_ready".to_owned()],
+            },
+            evaluation_policy: EvaluationPolicy {
+                policy_ref: "deployment://evaluation/offline".to_owned(),
+                non_regression_gate: false,
+            },
+        }
+    }
+
+    fn executor(audit: Arc<dyn AuditStore>) -> Arc<Executor> {
+        executor_with_backend(
+            audit,
+            Arc::new(DeterministicBackend::echo_user("Offline response: ")),
+        )
+    }
+
+    fn executor_with_backend(
+        audit: Arc<dyn AuditStore>,
+        backend: Arc<dyn ModelBackend>,
+    ) -> Arc<Executor> {
+        executor_with_manifest(audit, backend, agent_manifest())
+    }
+
+    fn executor_with_manifest(
+        audit: Arc<dyn AuditStore>,
+        backend: Arc<dyn ModelBackend>,
+        manifest: AgentManifest,
+    ) -> Arc<Executor> {
+        let object = Arc::new(AgentObject::new(manifest, "offline", backend).expect("Agent binds"));
+        Arc::new(
+            Executor::new(
+                ExecutorConfig {
+                    node_id: "node".to_owned(),
+                    channel_id: "assistant".to_owned(),
+                    input_schema: json!({
+                        "type": "object",
+                        "required": ["message", "history"],
+                        "properties": {
+                            "message": {"type": "string"},
+                            "history": {"type": "array", "maxItems": 20}
+                        },
+                        "additionalProperties": false
+                    }),
+                    output_schema: json!({
+                        "type": "object",
+                        "required": ["message", "finish_reason", "usage", "outcome"],
+                        "properties": {
+                            "message": {"type": "string"},
+                            "finish_reason": {"enum": ["stop", "length", "refusal"]},
+                            "outcome": {
+                                "type": "object",
+                                "required": ["version", "status"],
+                                "properties": {
+                                    "version": {"const": 1},
+                                    "status": {"enum": ["completed", "escalated"]},
+                                    "reason_code": {"type": "string", "pattern": "^[A-Z0-9_]{1,64}$"}
+                                },
+                                "additionalProperties": false
+                            },
+                            "usage": {"type": ["object", "null"]}
+                        },
+                        "additionalProperties": false
+                    }),
+                    checksum_algorithm: ChecksumAlgorithm::Sha256,
+                    max_latency: Duration::from_secs(5),
+                },
+                object,
+                Arc::new(LocalPolicy),
+                audit,
+                Arc::new(NoRoute),
+            )
+            .expect("Executor binds"),
+        )
+    }
+
+    fn profile_node(
+        definition: &NodeDefinition,
+        audit: Arc<dyn AuditStore>,
+        prefix: &str,
+    ) -> RuntimeNode {
+        let object = Arc::new(
+            AgentObject::new(
+                agent_manifest(),
+                "test-model",
+                Arc::new(DeterministicBackend::echo_user(prefix)),
+            )
+            .expect("test agent binds"),
+        );
+        let bindings = BTreeMap::from([(
+            "assistant".to_owned(),
+            ChannelBinding {
+                object,
+                policy: Arc::new(LocalPolicy),
+            },
+        )]);
+        RuntimeNode::build(
+            definition,
+            bindings,
+            audit,
+            RoutingLimits {
+                max_pending: 8,
+                timeout: Duration::from_secs(5),
+            },
+        )
+        .expect("test model profile composes")
+    }
+
+    #[tokio::test]
+    async fn selected_model_profile_routes_to_its_backend_and_rejects_unknown_profiles() {
+        let root = tempfile::tempdir().expect("temporary profile directory is available");
+        let store = Arc::new(
+            SqliteAuditStore::open(root.path().join("profile.sqlite3"))
+                .await
+                .expect("profile store opens"),
+        );
+        let history: Arc<dyn ChatHistoryStore> = store.clone();
+        let audit: Arc<dyn AuditStore> = store;
+        let definition: NodeDefinition =
+            serde_json::from_str(include_str!("../../../examples/ipp.offline.json"))
+                .expect("offline node definition decodes");
+        let offline_node = profile_node(&definition, audit.clone(), "offline: ");
+        let deepseek_node = profile_node(&definition, audit, "deepseek: ");
+        let executor = offline_node
+            .executor("assistant")
+            .expect("default channel is bound");
+        let profiles = BTreeMap::from([
+            (
+                "offline".to_owned(),
+                (
+                    offline_node,
+                    "deterministic".to_owned(),
+                    "offline".to_owned(),
+                ),
+            ),
+            (
+                "deepseek".to_owned(),
+                (
+                    deepseek_node,
+                    "deepseek".to_owned(),
+                    "test-model".to_owned(),
+                ),
+            ),
+        ]);
+        let application =
+            SystemApplication::new(history, executor, definition.node_id, "assistant")
+                .expect("application composes")
+                .with_runtime_profiles("offline".to_owned(), profiles)
+                .expect("default profile exists")
+                .with_model_profile_diagnostics(vec![ModelProfileDiagnostic {
+                    profile_file: "deployment.missing.toml".to_owned(),
+                    reason_code: ModelProfileDiagnosticCode::CredentialUnavailable,
+                }]);
+        let session = application
+            .create_session()
+            .await
+            .expect("session is created");
+
+        let response = application
+            .send_message_with_selection(
+                &session.session_id,
+                "hello".to_owned(),
+                Some("assistant".to_owned()),
+                Some("deepseek".to_owned()),
+            )
+            .await
+            .expect("selected profile runs");
+        assert_eq!(response.content, "deepseek: hello");
+        let runtime = application.runtime_info().await;
+        assert_eq!(runtime["default_model_profile_id"], "offline");
+        assert_eq!(runtime["model_profiles"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            runtime["unavailable_model_profiles"],
+            json!([{
+                "profile_file": "deployment.missing.toml",
+                "reason_code": "credential_unavailable"
+            }])
+        );
+
+        let unknown = application
+            .send_message_with_selection(
+                &session.session_id,
+                "not sent".to_owned(),
+                Some("assistant".to_owned()),
+                Some("missing".to_owned()),
+            )
+            .await;
+        assert!(matches!(unknown, Err(UiApplicationError::InvalidRequest)));
+    }
+
+    #[tokio::test]
+    async fn attached_workbench_reaches_the_model_but_not_the_transcript() {
+        use iws_agentic::prompt::PromptSource;
+        use iws_ui_connection::{PermissionMode, TurnOptions, WorkbenchAttachment, WorkbenchTool};
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            SqliteAuditStore::open(directory.path().join("profile.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let backend = Arc::new(FixedResponseBackend {
+            finish_reason: FinishReason::Stop,
+            usage: Some(TokenUsage {
+                input_tokens: 16,
+                output_tokens: 4,
+            }),
+            requests: Mutex::default(),
+            pause: None,
+        });
+        let mut manifest = agent_manifest();
+        manifest.execution_budget.max_tokens = Some(1024);
+        let application = SystemApplication::new(
+            store.clone(),
+            executor_with_manifest(store, backend.clone(), manifest),
+            "node",
+            "assistant",
+        )
+        .unwrap();
+        let session = application.create_session().await.unwrap();
+        let options = |attachment| TurnOptions {
+            turn_id: None,
+            channel: None,
+            model_profile_id: None,
+            reasoning_effort: None,
+            permission: PermissionMode::Manual,
+            attachment,
+        };
+        let turn = application
+            .send_guarded_turn(
+                &session.session_id,
+                "Did you see my attachment?".into(),
+                options(Some(WorkbenchAttachment {
+                    tool: WorkbenchTool::ArsenalOcr,
+                    input: Some("scan.png".into()),
+                })),
+            )
+            .await
+            .unwrap();
+        assert_eq!(turn.outcome.status, TurnOutcomeStatus::Completed);
+        application
+            .send_guarded_turn(&session.session_id, "Thanks".into(), options(None))
+            .await
+            .unwrap();
+        let messages = application
+            .get_messages(&session.session_id, 10)
+            .await
+            .unwrap();
+        assert_eq!(messages[0].content, "Did you see my attachment?");
+        assert!(
+            messages
+                .iter()
+                .all(|message| !message.content.contains("scan.png"))
+        );
+        let requests = backend.requests.lock().unwrap();
+        let attached = &requests[0].messages;
+        assert_eq!(attached[0].source, PromptSource::TrustedInstructions);
+        assert!(
+            attached[0].text.contains("Arsenal: OCR") && attached[0].text.contains("not exposed")
+        );
+        assert!(!attached[0].text.contains("scan.png"));
+        assert!(
+            attached
+                .iter()
+                .any(|segment| segment.source == PromptSource::UserContent
+                    && segment.text.contains("scan.png"))
+        );
+        assert!(
+            requests[1]
+                .messages
+                .iter()
+                .all(|segment| !segment.text.contains("scan.png")
+                    && !segment.text.contains("Arsenal: OCR"))
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_browser_turn_interrupts_the_model_and_persists_outcome() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            SqliteAuditStore::open(directory.path().join("profile.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let started = Arc::new(tokio::sync::Notify::new());
+        let backend = Arc::new(FixedResponseBackend {
+            finish_reason: FinishReason::Stop,
+            usage: None,
+            requests: Mutex::default(),
+            pause: Some(started.clone()),
+        });
+        let application = SystemApplication::new(
+            store.clone(),
+            executor_with_backend(store, backend),
+            "node",
+            "assistant",
+        )
+        .unwrap();
+        let session = application.create_session().await.unwrap().session_id;
+        let turn_id = uuid::Uuid::new_v4();
+        let processing = application.send_guarded_turn(
+            &session,
+            "Stop test".into(),
+            super::TurnOptions {
+                turn_id: Some(turn_id),
+                channel: None,
+                model_profile_id: None,
+                reasoning_effort: None,
+                permission: iws_ui_connection::PermissionMode::Assisted,
+                attachment: None,
+            },
+        );
+        let stop = async {
+            started.notified().await;
+            assert!(
+                application
+                    .cancel_turn(&session, uuid::Uuid::new_v4())
+                    .is_err()
+            );
+            application.cancel_turn(&session, turn_id).unwrap();
+        };
+        let (outcome, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(processing, stop)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome.unwrap().outcome.status,
+            TurnOutcomeStatus::Cancelled
+        );
+        let messages = application.get_messages(&session, 10).await.unwrap();
+        assert_eq!(messages[0].message_id, turn_id.to_string());
+        assert_eq!(
+            messages[1].outcome.as_ref().unwrap().status,
+            TurnOutcomeStatus::Cancelled
+        );
+    }
+
+    #[tokio::test]
+    async fn two_chat_turns_are_guarded_audited_and_persisted_across_restart() {
+        let directory = tempfile::tempdir().expect("temporary profile directory is available");
+        let database_path = directory.path().join("profile.sqlite3");
+        let store = Arc::new(
+            SqliteAuditStore::open(&database_path)
+                .await
+                .expect("profile store opens"),
+        );
+        let history: Arc<dyn ChatHistoryStore> = store.clone();
+        let audit: Arc<dyn AuditStore> = store.clone();
+        let executor = executor(audit);
+        let application = SystemApplication::new(history, executor, "node", "assistant")
+            .expect("application composes");
+        let session = application
+            .create_session()
+            .await
+            .expect("session is created");
+        let first = application
+            .send_message(&session.session_id, "hello".to_owned())
+            .await
+            .expect("first guarded turn completes");
+        let second = application
+            .send_message(&session.session_id, "next".to_owned())
+            .await
+            .expect("second guarded turn completes");
+        assert_eq!(first.content, "Offline response: hello");
+        assert_eq!(second.content, "Offline response: next");
+        assert_eq!(
+            application
+                .list_sessions(10)
+                .await
+                .expect("session list is available")[0]
+                .title,
+            "hello"
+        );
+        drop(application);
+        drop(store);
+
+        let reopened = SqliteAuditStore::open(&database_path)
+            .await
+            .expect("profile store reopens");
+        let messages = reopened
+            .get_messages(&session.session_id, 10)
+            .await
+            .expect("conversation persists");
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0].role, MessageRole::User);
+        assert_eq!(messages[1].role, MessageRole::Assistant);
+        assert_eq!(messages[3].content, "Offline response: next");
+        assert_eq!(
+            messages[1].outcome.as_ref().map(|outcome| outcome.status),
+            Some(TurnOutcomeStatus::Completed)
+        );
+        assert_eq!(
+            messages[3].outcome.as_ref().map(|outcome| outcome.status),
+            Some(TurnOutcomeStatus::Completed)
+        );
+        let audit_head = reopened
+            .verify_chain()
+            .await
+            .expect("audit chain verifies after restart");
+        assert_eq!(audit_head.sequence, 4);
+    }
+
+    #[tokio::test]
+    async fn truncated_agent_output_is_a_failed_turn_and_persists_its_reason() {
+        let directory = tempfile::tempdir().expect("temporary profile directory is available");
+        let database_path = directory.path().join("profile.sqlite3");
+        let store = Arc::new(
+            SqliteAuditStore::open(&database_path)
+                .await
+                .expect("profile store opens"),
+        );
+        let history: Arc<dyn ChatHistoryStore> = store.clone();
+        let audit: Arc<dyn AuditStore> = store.clone();
+        let backend: Arc<dyn ModelBackend> = Arc::new(FixedResponseBackend {
+            requests: Mutex::default(),
+            pause: None,
+            finish_reason: FinishReason::Length,
+            usage: Some(TokenUsage {
+                input_tokens: 1,
+                output_tokens: 1,
+            }),
+        });
+        let executor = executor_with_backend(audit, backend);
+        let application = SystemApplication::new(history, executor, "node", "assistant")
+            .expect("application composes");
+        let session = application
+            .create_session()
+            .await
+            .expect("session is created");
+
+        let response = application
+            .send_turn_with_selection(&session.session_id, "hello".to_owned(), None, None)
+            .await
+            .expect("terminal Agent outcomes are returned as a versioned result");
+
+        assert_eq!(response.version, 1);
+        assert_eq!(response.outcome.status, TurnOutcomeStatus::Failed);
+        assert_eq!(
+            response.outcome.reason_code.as_deref(),
+            Some("LLM_OUTPUT_TRUNCATED")
+        );
+        assert_eq!(
+            response.error.as_ref().map(|error| error.code.as_str()),
+            Some("LLM_OUTPUT_TRUNCATED")
+        );
+        assert!(response.is_valid());
+        assert!(!response.message.content.contains("fixed response"));
+        let messages = application
+            .get_messages(&session.session_id, 10)
+            .await
+            .expect("history remains available");
+        assert_eq!(
+            messages[1].outcome.as_ref().map(|outcome| outcome.status),
+            Some(TurnOutcomeStatus::Failed)
+        );
+        assert_eq!(
+            messages[1]
+                .outcome
+                .as_ref()
+                .and_then(|outcome| outcome.reason_code.as_deref()),
+            Some("LLM_OUTPUT_TRUNCATED")
+        );
+    }
+
+    #[test]
+    fn execution_faults_preserve_only_safe_terminal_reason_codes() {
+        let cancelled = super::turn_outcome_for_execution(ExecuteFault::Object(
+            iws_ipp_runtime::ports::ObjectFault {
+                code: "AGENT_CANCELLED".to_owned(),
+            },
+        ));
+        assert_eq!(cancelled.status, TurnOutcomeStatus::Cancelled);
+        assert_eq!(cancelled.reason_code.as_deref(), Some("AGENT_CANCELLED"));
+
+        let budget_exhausted = super::turn_outcome_for_execution(ExecuteFault::Object(
+            iws_ipp_runtime::ports::ObjectFault {
+                code: "AGENT_TOKEN_BUDGET".to_owned(),
+            },
+        ));
+        assert_eq!(budget_exhausted.status, TurnOutcomeStatus::BudgetExhausted);
+        assert_eq!(
+            budget_exhausted.reason_code.as_deref(),
+            Some("AGENT_TOKEN_BUDGET")
+        );
+
+        for reason_code in ["LLM_OUTPUT_REFUSED", "LLM_OUTPUT_TRUNCATED"] {
+            let outcome = super::turn_outcome_for_execution(ExecuteFault::Object(
+                iws_ipp_runtime::ports::ObjectFault {
+                    code: reason_code.to_owned(),
+                },
+            ));
+            assert_eq!(outcome.status, TurnOutcomeStatus::Failed);
+            assert_eq!(outcome.reason_code.as_deref(), Some(reason_code));
+        }
+
+        let unsafe_code = super::turn_outcome_for_execution(ExecuteFault::Object(
+            iws_ipp_runtime::ports::ObjectFault {
+                code: "PRIVATE PATH: C:\\secret".to_owned(),
+            },
+        ));
+        assert_eq!(unsafe_code.status, TurnOutcomeStatus::Failed);
+        assert_eq!(
+            unsafe_code.reason_code.as_deref(),
+            Some("AGENT_EXECUTION_FAILED")
+        );
+    }
+}

@@ -1,0 +1,176 @@
+{
+  "supplement_id": "ipp.supplement.agentic",
+  "version": "0.01",
+  "ipp_version": "0.3.0",
+  "owner_channel_id": "grok",
+  "agent_id": "iws-grok",
+  "agent_revision": "1",
+  "role": "Maintain a goal and a bounded plan. Observe tool results, avoid repeating identical actions, verify completion criteria, and explicitly complete the task only after verification.",
+  "workflow_id": "grok-guarded-tool-loop",
+  "workflow_revision": "1",
+  "prompt_contract": {
+    "prompt_id": "offline-assistant-role",
+    "revision": "1",
+    "template_ref": "deployment://prompts/offline-assistant",
+    "untrusted_inputs": [
+      "user_content",
+      "assistant_messages",
+      "tool_results"
+    ]
+  },
+  "tool_contracts": [
+    {
+      "tool_id": "read_file",
+      "version": "2",
+      "request_schema_ref": "rust-tool://read_file/input",
+      "result_schema_ref": "rust-tool://read_file/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "write_file",
+      "version": "2",
+      "request_schema_ref": "rust-tool://write_file/input",
+      "result_schema_ref": "rust-tool://write_file/output",
+      "authority_scope": "session-or-workspace:explicit-grants",
+      "replay_policy": "non_idempotent"
+    },
+    {
+      "tool_id": "edit_file",
+      "version": "2",
+      "request_schema_ref": "rust-tool://edit_file/input",
+      "result_schema_ref": "rust-tool://edit_file/output",
+      "authority_scope": "session-or-workspace:explicit-grants",
+      "replay_policy": "non_idempotent"
+    },
+    {
+      "tool_id": "list_directory",
+      "version": "3",
+      "request_schema_ref": "rust-tool://list_directory/input",
+      "result_schema_ref": "rust-tool://list_directory/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "search_files",
+      "version": "6",
+      "request_schema_ref": "rust-tool://search_files/input",
+      "result_schema_ref": "rust-tool://search_files/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "grep_search",
+      "version": "10",
+      "request_schema_ref": "rust-tool://grep_search/input",
+      "result_schema_ref": "rust-tool://grep_search/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "shell_command",
+      "version": "5",
+      "request_schema_ref": "rust-tool://shell_command/input",
+      "result_schema_ref": "rust-tool://shell_command/output",
+      "authority_scope": "session-or-workspace:explicit-grants",
+      "replay_policy": "non_idempotent"
+    },
+    {
+      "tool_id": "enter_plan_mode",
+      "version": "2",
+      "request_schema_ref": "rust-tool://enter_plan_mode/input",
+      "result_schema_ref": "rust-tool://enter_plan_mode/output",
+      "authority_scope": "session-or-workspace:explicit-grants",
+      "replay_policy": "non_idempotent"
+    },
+    {
+      "tool_id": "exit_plan_mode",
+      "version": "2",
+      "request_schema_ref": "rust-tool://exit_plan_mode/input",
+      "result_schema_ref": "rust-tool://exit_plan_mode/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "get_plan_status",
+      "version": "2",
+      "request_schema_ref": "rust-tool://get_plan_status/input",
+      "result_schema_ref": "rust-tool://get_plan_status/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "update_goal",
+      "version": "2",
+      "request_schema_ref": "rust-tool://update_goal/input",
+      "result_schema_ref": "rust-tool://update_goal/output",
+      "authority_scope": "session-or-workspace:explicit-grants",
+      "replay_policy": "non_idempotent"
+    },
+    {
+      "tool_id": "get_goal_status",
+      "version": "2",
+      "request_schema_ref": "rust-tool://get_goal_status/input",
+      "result_schema_ref": "rust-tool://get_goal_status/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "ask_user_question",
+      "version": "2",
+      "request_schema_ref": "rust-tool://ask_user_question/input",
+      "result_schema_ref": "rust-tool://ask_user_question/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "memory_read",
+      "version": "2",
+      "request_schema_ref": "rust-tool://memory_read/input",
+      "result_schema_ref": "rust-tool://memory_read/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "memory_write",
+      "version": "2",
+      "request_schema_ref": "rust-tool://memory_write/input",
+      "result_schema_ref": "rust-tool://memory_write/output",
+      "authority_scope": "session-or-workspace:explicit-grants",
+      "replay_policy": "non_idempotent"
+    },
+    {
+      "tool_id": "task_complete",
+      "version": "2",
+      "request_schema_ref": "rust-tool://task_complete/input",
+      "result_schema_ref": "rust-tool://task_complete/output",
+      "authority_scope": "session-or-workspace:explicit-grants",
+      "replay_policy": "non_idempotent"
+    }
+  ],
+  "memory_policy": {
+    "owner": "object",
+    "scope": "private-session",
+    "persistence": "deployment_policy",
+    "cross_agent_access": "disabled"
+  },
+  "execution_budget": {
+    "max_steps": 129,
+    "max_child_tasks": 0,
+    "timeout_ms": 1800000,
+    "max_tokens": 8000000,
+    "max_cost_per_call_usd": 0.1
+  },
+  "completion_contract": {
+    "result_schema_ref": "deployment://schemas/chat-response-v2",
+    "stop_conditions": [
+      "answer_ready",
+      "cancelled",
+      "unrecoverable_fault"
+    ]
+  },
+  "evaluation_policy": {
+    "policy_ref": "deployment://evaluation/offline-fixture",
+    "non_regression_gate": false
+  }
+}

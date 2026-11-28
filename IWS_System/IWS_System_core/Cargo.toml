@@ -1,0 +1,47 @@
+[package]
+name = "iws-system"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+clap.workspace = true
+iws-agent-core.workspace = true
+iws-agent-tools.workspace = true
+iws-agent-advanced-tools.workspace = true
+iws-recursive-improvement.workspace = true
+medical-image-graph.workspace = true
+iws-multi-agent-construct.workspace = true
+iws-news-monitor.workspace = true
+iws-knowledge-graph.workspace = true
+iws-si-construct.workspace = true
+iws-spear.workspace = true
+iws-agent-history.workspace = true
+iws-agent-automations.workspace = true
+iws-agentic.workspace = true
+iws-ipp.workspace = true
+iws-ipp-runtime.workspace = true
+iws-llm = { path = "../../IWS_IPP/IWS_IPP_LLM_backend" }
+iws-settings.workspace = true
+iws-system-utility.workspace = true
+iws-system-settings.workspace = true
+iws-ui-connection.workspace = true
+iws-utility.workspace = true
+jsonschema.workspace = true
+rpassword.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

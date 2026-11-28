@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IWS Agent response v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["message", "finish_reason", "usage"],
+  "properties": {
+    "message": {
+      "type": "string"
+    },
+    "finish_reason": {
+      "enum": ["stop", "length", "refusal"]
+    },
+    "usage": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["input_tokens", "output_tokens"],
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

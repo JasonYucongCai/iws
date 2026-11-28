@@ -1,0 +1,144 @@
+{
+  "supplement_id": "ipp.supplement.agentic",
+  "version": "0.01",
+  "ipp_version": "0.3.0",
+  "owner_channel_id": "codex",
+  "agent_id": "iws-codex",
+  "agent_revision": "1",
+  "role": "Work in bounded turns: inspect, propose, execute authorized tools in order, observe, and verify. Preserve unrelated edits. Request approval rather than bypassing restrictions.",
+  "workflow_id": "codex-guarded-tool-loop",
+  "workflow_revision": "1",
+  "prompt_contract": {
+    "prompt_id": "offline-assistant-role",
+    "revision": "1",
+    "template_ref": "deployment://prompts/offline-assistant",
+    "untrusted_inputs": [
+      "user_content",
+      "assistant_messages",
+      "tool_results"
+    ]
+  },
+  "tool_contracts": [
+    {
+      "tool_id": "read_file",
+      "version": "2",
+      "request_schema_ref": "rust-tool://read_file/input",
+      "result_schema_ref": "rust-tool://read_file/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "write_file",
+      "version": "2",
+      "request_schema_ref": "rust-tool://write_file/input",
+      "result_schema_ref": "rust-tool://write_file/output",
+      "authority_scope": "session-or-workspace:explicit-grants",
+      "replay_policy": "non_idempotent"
+    },
+    {
+      "tool_id": "list_directory",
+      "version": "3",
+      "request_schema_ref": "rust-tool://list_directory/input",
+      "result_schema_ref": "rust-tool://list_directory/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "search_files",
+      "version": "6",
+      "request_schema_ref": "rust-tool://search_files/input",
+      "result_schema_ref": "rust-tool://search_files/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "grep_search",
+      "version": "10",
+      "request_schema_ref": "rust-tool://grep_search/input",
+      "result_schema_ref": "rust-tool://grep_search/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "apply_patch",
+      "version": "2",
+      "request_schema_ref": "rust-tool://apply_patch/input",
+      "result_schema_ref": "rust-tool://apply_patch/output",
+      "authority_scope": "session-or-workspace:explicit-grants",
+      "replay_policy": "non_idempotent"
+    },
+    {
+      "tool_id": "shell_command",
+      "version": "5",
+      "request_schema_ref": "rust-tool://shell_command/input",
+      "result_schema_ref": "rust-tool://shell_command/output",
+      "authority_scope": "session-or-workspace:explicit-grants",
+      "replay_policy": "non_idempotent"
+    },
+    {
+      "tool_id": "current_time",
+      "version": "2",
+      "request_schema_ref": "rust-tool://current_time/input",
+      "result_schema_ref": "rust-tool://current_time/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "plan",
+      "version": "2",
+      "request_schema_ref": "rust-tool://plan/input",
+      "result_schema_ref": "rust-tool://plan/output",
+      "authority_scope": "session-or-workspace:explicit-grants",
+      "replay_policy": "non_idempotent"
+    },
+    {
+      "tool_id": "request_user_input",
+      "version": "2",
+      "request_schema_ref": "rust-tool://request_user_input/input",
+      "result_schema_ref": "rust-tool://request_user_input/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "memory_read",
+      "version": "2",
+      "request_schema_ref": "rust-tool://memory_read/input",
+      "result_schema_ref": "rust-tool://memory_read/output",
+      "authority_scope": "read-only:configured-workspace",
+      "replay_policy": "idempotent"
+    },
+    {
+      "tool_id": "memory_write",
+      "version": "2",
+      "request_schema_ref": "rust-tool://memory_write/input",
+      "result_schema_ref": "rust-tool://memory_write/output",
+      "authority_scope": "session-or-workspace:explicit-grants",
+      "replay_policy": "non_idempotent"
+    }
+  ],
+  "memory_policy": {
+    "owner": "object",
+    "scope": "private-session",
+    "persistence": "deployment_policy",
+    "cross_agent_access": "disabled"
+  },
+  "execution_budget": {
+    "max_steps": 129,
+    "max_child_tasks": 0,
+    "timeout_ms": 1800000,
+    "max_tokens": 8000000,
+    "max_cost_per_call_usd": 0.1
+  },
+  "completion_contract": {
+    "result_schema_ref": "deployment://schemas/chat-response-v2",
+    "stop_conditions": [
+      "answer_ready",
+      "cancelled",
+      "unrecoverable_fault"
+    ]
+  },
+  "evaluation_policy": {
+    "policy_ref": "deployment://evaluation/offline-fixture",
+    "non_regression_gate": false
+  }
+}

@@ -1,2 +1,260 @@
-# iws
-Information Welfare System
+# Information Welfare System
+
+This workspace contains the Rust implementation of the Information Welfare
+System. The protocol authority is
+[`IWS_Kernel/IPP_specification/IPP_v0.3.0_Specification.md`](IWS_Kernel/IPP_specification/IPP_v0.3.0_Specification.md);
+the previous Python IPP project is a historical example, not the runtime source.
+
+See [IMPLEMENTATION_REPORT 20261021.md](IMPLEMENTATION_REPORT%2020261021.md) for the file-by-file
+architecture, dependency/build record, verification limits, cleanup inventory,
+and debugging history.
+
+## Workspace boundaries
+
+- `IWS_IPP/IWS_IPP_core`: versioned IPP declarations, schema validation, and
+  protocol contracts.
+- `IWS_IPP/IWS_IPP_runtime`: guarded Object/Executor invocation and injected
+  audit, policy, and dispatch ports.
+- `IWS_IPP/IWS_IPP_LLM_backend`: deterministic and OpenAI-compatible buffered
+  model backends.
+- `IWS_IPP/IWS_IPP_system_settings`: strict, versioned TOML deployment settings.
+- `IWS_Agent`: versioned agent contract, session history, SI read tools, and an
+  RMCP stdio adapter whose tool allowlist is schema-pinned.
+- `IWS_Aresenal/IWS_Agent_Advanced_Tools`: four family-specific stateful tool
+  catalogs composed with the basic filesystem tools at runtime.
+- `IWS_System`: local composition, CLI, SQLite audit/history, and OS credential
+  store integration.
+- `IWS_UI`: Rust Axum connection layer and React/TypeScript local browser client.
+- `IWS_Kernel/Utility_package`: small shared runtime interfaces.
+- `IWS_Kernel/Agentic_package`: reusable agent identity, prompt, and workflow
+  contracts.
+- `IWS_SI/SI_Utility_module` remains an independent Cargo workspace.
+
+## Current implementation status
+
+The Rust runtime now constructs four independently bound Agent channels:
+**Claude, Codex, Copilot, and Grok**. These are local harness families inspired by
+the older IPP project, not bundled proprietary vendor agents. Agent family and
+model provider are independent: all four can use DeepSeek.
+
+- `IWS_Agent/IWS_IPP_Agent_core/src/{claude,codex,copilot,grok}/` holds each
+  family’s binding and loop policy. These feed a shared bounded execution engine
+  for manifest allowlists, cancellation/steering, schema checks, token/step/time
+  limits, repetition detection, and common stop handling.
+- `IWS_Agent/IWS_IPP_Agent_basic_tools/src/{claude,codex,copilot,grok}/` holds
+  each family’s bounded filesystem/search/shell catalog. The separate Arsenal
+  crate provides Claude memory/permissions, Codex planning/input, Copilot
+  todos/questions/completion, and Grok planning/goals/completion. Their combined
+  catalogs expose 12, 12, 15, and 16 tools, respectively.
+- `IWS_IPP/IWS_IPP_runtime` owns guarded invocation and immutable internal
+  routing, including blocking, non-blocking, callback, and request-scoped
+  in-process delivery. Routing uses constructed state, not topology-file reloads.
+- `IWS_IPP/IWS_IPP_LLM_backend` implements DeepSeek, OpenAI, Anthropic Messages,
+  Grok/xAI, and custom OpenAI-compatible endpoints with native tool continuations.
+- `IWS_System` owns Rust composition, profile generation, CLI, local storage,
+  and backend-only environment/OS credential resolution.
+- All browser code remains React/TypeScript/Vite under `IWS_UI`; it selects a
+  constructed channel and locally available model profile per message. Provider
+  credentials are resolved by the backend and never sent to the browser.
+
+This is **not full parity with the older Python engines or complete IPP v0.3.0
+conformance**. Legacy editor/Jupyter integrations, full plugin/skill systems,
+subagent orchestration, schedulers, monitors, media/deployment services, external
+registry resolution, durable distributed settlement, scoped recall, and full
+policy enforcement remain unimplemented. Unsupported tools are not advertised.
+Enabling shell grants host-process access, not an OS sandbox; canonicalized file
+checks are not a hostile-filesystem sandbox.
+
+## Checks
+
+From this directory:
+
+```powershell
+cargo test --workspace
+cargo fmt --all -- --check
+cargo run -p iws-system -- --config examples/deployment.offline.toml validate
+cargo run -p iws-system -- --config examples/deployment.offline.toml serve
+```
+
+The example offline profile and generated multi-agent profiles store SQLite
+under `IWS_System/runtime/data/`. Both use `127.0.0.1:8787` by default.
+
+## Four-Agent Runtime
+
+Local profiles have been initialized under `IWS_System/runtime/profiles/`.
+On a fresh checkout generate them once:
+
+```powershell
+cargo run -p iws-system -- init
+```
+
+`init` creates new files only and refuses overwrites. It generates relocatable
+paths, four manifests, their IPP declaration, and an offline deployment profile.
+Provider and model entries are stored together in
+`IWS_IPP/IWS_IPP_LLM_backend/.env.json`; the checked-in
+`IWS_IPP/IWS_IPP_LLM_backend/.env.example.json` contains example metadata.
+Machine-wide listener and resource-limit overrides live in
+`IWS_System/IWS_System_settings/system.env.json`, not in the backend catalog.
+A `null` section keeps the selected deployment's settings for that section.
+Runtime snapshots in the respective module folders include
+the Agent registry, core loop policies, basic and
+advanced tool catalogs, IPP node, System profile, and UI connection metadata.
+`init` ensures the folders exist; each successful `serve` startup refreshes the
+snapshots. They contain no credentials or bootstrap tokens. UI build output and
+Vite cache are stored under `IWS_UI/runtime/`. Core chat does not require Python.
+The default CLI profile is
+`IWS_System/runtime/profiles/deployment.offline.toml`.
+
+The ignored `IWS_IPP/IWS_IPP_LLM_backend/.env.json` is the only live managed
+backend catalog. The example is documentation and is never loaded at startup.
+If the live catalog is missing, startup moves the old System catalog or imports
+the old `managed-backends.json` when present; otherwise it creates an empty
+catalog. Keys added in Local profile settings are stored as plaintext `apiKey`
+values in the live file and are not returned to the browser. Keep the file
+private and never commit it or put secrets in `VITE_` variables.
+Existing `secret://local-backend/…` values still resolve through the operating
+system credential store until cleared or replaced. Restart the API after manual
+file edits; changes made in the UI take effect immediately.
+
+```powershell
+cargo run -p iws-system -- validate
+cargo run -p iws-system -- chat --agent claude "Hello"
+cargo run -p iws-system -- chat --agent codex "Hello"
+cargo run -p iws-system -- chat --agent copilot "Hello"
+cargo run -p iws-system -- chat --agent grok "Hello"
+cargo run -p iws-system -- --config IWS_System/runtime/profiles/deployment.offline.toml chat --agent copilot "Offline check"
+```
+
+Live commands can incur charges. Confirm provider model IDs, account access, and
+pricing before deployment; generated pricing values are configuration examples,
+not billing quotes. Tests use local mock providers, not paid requests. `validate`
+checks local construction and credential availability, not live key validity.
+
+Each `[[agents]]` entry selects the family, mode, manifest, workspace, and
+`allow_write`/`allow_shell` grants. Both mutation grants default to false. Question
+tools request human input rather than inventing it. Tool memory is family/session-private
+and volatile, separate from persisted chat history.
+
+Named agents load their family instructions at startup from the matching
+`<family>_prompt.md` in [the agent instructions folder](IWS_Agent/IWWS_IPP_Agent_instructions).
+The Markdown is added as trusted family instructions alongside the manifest's
+role. Restart the Rust service after editing it. Missing, blank, or oversized
+prompt files prevent the corresponding deployment from loading.
+
+The browser uses the v2 message API, which returns versioned terminal outcomes
+(`completed`, `escalated`, `cancelled`, `budget_exhausted`, or `failed`) with
+safe reason codes. Assistant history persists these outcomes; the v1 message
+routes retain their legacy response shape. Browser tool approvals pause the
+active turn until the decision or the turn deadline; they are not durable or
+resumable across process restarts.
+
+The browser backend menu lists the active deployment and configured provider
+models from `.env.json`. The Offline profile remains available as a deterministic
+fallback. Selecting a model routes the message server-side without exposing
+credentials. Backend, reasoning effort (when supported), and tool permission
+are next to Send. Manual prompts before each eligible tool call. Assisted
+automatically allows idempotent read-only calls and prompts for other calls.
+Use **Approve once** in the **Guardrail approval** dialog; a chat reply such as
+`A` does not approve a tool call. Deployment-disabled workspace tools are not
+offered to the agent. To make workspace writes or shell execution eligible,
+an operator must enable `allow_write` or `allow_shell`, respectively, on the
+selected agent's `[[agents]]` entry in the active deployment profile and
+restart the service. Allow all skips browser prompts but cannot override
+deployment grants, capability switches, or other runtime rules.
+
+Chat shows the submitted message immediately and reports model rounds, tool
+activity, and any public pre-tool narration while the turn runs. Stop cancels
+the local turn without reversing actions already taken. Local profile settings
+has separate Guardrails and LLM backends tabs. `guardrails.max_tool_calls` in
+`system.env.json` is a per-chat-turn budget (1 to 128) read at the start of each //DeepSeek-V4-flash
+turn, and `guardrails.max_rounds` caps model rounds per turn (1 to 200, default //DeepSeek-V4-flash
+50). Rounds count think/act iterations, so a long turn is limited by both; the //DeepSeek-V4-flash
+UI shows `Model round n/max_rounds` and `Tools n/max_tool_calls`. //DeepSeek-V4-flash
+A finished turn keeps its thinking trace as a collapsed **Thinking trace** row //DeepSeek-V4-flash
+under the reply; open it to inspect the recorded notes and tool events. The //DeepSeek-V4-flash
+deployment's model-round, timeout, and aggregate token budgets and
+the per-round tool batch limit still apply independently.
+
+### Terminal Workspace
+
+- **Projects and Sessions:** Projects group saved conversations. Use the row's
+  action menu or right-click to rename, move, or delete. Deleting a project
+  keeps its chats in Sessions. Deleting a conversation removes its transcript.
+- **Automations:** Save a prompt and optional agent and backend. Run it on demand;
+  each run gets a conversation in Sessions. Scheduled and unattended runs are not implemented.
+- **Local profile settings:** Add, edit, or remove provider/model entries with the
+  gear beside Local profile. Configure API URL/type, model capabilities, and
+  a default reasoning effort. The system derives supported choices from the
+  provider and API type. Input/output prices in USD per 1,000 tokens are
+  optional; without both, request cost preauthorization is unavailable.
+  Add or replace an API key in the backend editor, or use Clear API key to keep
+  the backend without its key. Remove backend deletes the entry and its key.
+  Changes are written to the live `.env.json`, not SQLite.
+- **Arsenal:** See the [Agent Arsenal inventory](IWS_Aresenal/20261125%20README.md)
+  for source and runtime boundaries. The seven ready Arsenals are connected to
+  IWS: Cyber Security, Recursive Improvement, News Monitor, Knowledge Graph,
+  Medical Image, Multi-Agent Construct, and SI Construct. OCR remains available
+  separately. Agent capability switches default off; they do not grant
+  workspace-write or shell permissions. News fetching and Spear sample capture
+  are network/write operations and use the normal approval flow.
+  Put raster images in `IWS_Aresenal/OCR_module_arsenal/runtime/inbox/`.
+  The system uses the local RapidOCR adapter and expects its
+  Python dependencies and ONNX models to be provisioned. The availability check
+  verifies the runner and inbox, not dependency/model readiness. Set
+  `IWS_OCR_PYTHON` to choose the Python executable. OCR output needs review.
+  From the workspace root, run `cargo run -p iws-system -- ocr scan.png --json`
+  for the terminal representation, or omit `--json` for text.
+- **Spear:** The `spear_catalog` capability exposes the source catalogs plus
+  one-shot fetches for fixed BLS CPI 2024, California QCEW 2024 Q1, and OWID life
+  expectancy examples. Captures are saved with SHA-256 provenance under
+  `IWS_Spear/Spear/runtime/captures/`; no arbitrary URL, date, credentials, or
+  scheduler is exposed. Enabling the switch gives tool-capable agents access;
+  direct workbench use remains available. All capability switches are stored
+  per local data directory. The activity feed is in memory, not a persisted
+  transcript.
+
+For the Vite development UI, start the API with the development origin explicitly
+allowed:
+
+```powershell
+$env:IWS_UI_BROWSER_ORIGIN = "http://127.0.0.1:5173"
+$env:IWS_UI_ALLOWED_ORIGINS = "http://127.0.0.1:5173"
+cargo run -p iws-system -- serve
+```
+
+In another terminal, restore frontend dependencies and start Vite:
+
+```powershell
+npm --prefix IWS_UI/IWS_UI_system_front ci
+npm --prefix IWS_UI/IWS_UI_system_front run dev
+```
+
+Open the fresh bootstrap link printed by `serve` (valid for 120 seconds and one
+successful sign-in). The current Rust server does not serve the browser bundle;
+use Vite at the configured browser origin. If the API port changes, set
+`VITE_API_PROXY_TARGET` to its configured loopback origin as well.
+
+For reusable sign-in, set `token` in
+`IWS_System/IWS_System_settings/system.env.json` to a random value and restart
+the Rust service. On Windows, `[guid]::NewGuid().ToString('N') | Set-Clipboard`
+generates a value without printing it. Paste it as a JSON string, then paste the
+same value into the browser sign-in field. The service accepts 24 to 256 ASCII
+letters, digits, hyphens, or underscores; keep the value private and do not
+commit it. Set `token` back to `null` and restart to disable reusable sign-in.
+
+Store a live model credential without putting it in a command line or config:
+
+```powershell
+cargo run -p iws-system -- secrets set secret://llm-primary
+```
+
+Then select an `open_ai_compatible` model binding in a private deployment TOML
+with an HTTPS endpoint, credential reference, finite request/response/token
+limits, and a documented pricing reference. The configured cost estimate is a
+preauthorization bound based on request bytes and configured per-token pricing;
+provider billing accuracy remains a deployment assumption.
+
+The IPP validator accepts only the v0.3.0 declaration schema, rejects duplicate
+JSON object keys and unsafe large integer values, and returns compatibility
+obligations for connected ports whose schema equivalence has not been proven.
+It does not construct or activate nodes.

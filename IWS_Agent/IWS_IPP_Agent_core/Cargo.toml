@@ -1,0 +1,25 @@
+[package]
+name = "iws-agent-core"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+
+[dependencies]
+async-trait.workspace = true
+iws-agentic.workspace = true
+iws-agent-tools.workspace = true
+iws-ipp.workspace = true
+iws-ipp-runtime.workspace = true
+iws-llm = { path = "../../IWS_IPP/IWS_IPP_LLM_backend" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+iws-agent-advanced-tools.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true

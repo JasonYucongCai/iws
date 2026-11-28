@@ -1,0 +1,27 @@
+[package]
+name = "iws-system-utility"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+
+[dependencies]
+async-trait.workspace = true
+dotenvy.workspace = true
+iws-ipp.workspace = true
+iws-ipp-runtime.workspace = true
+iws-agent-history.workspace = true
+iws-utility.workspace = true
+keyring.workspace = true
+rusqlite = { version = "0.38", features = ["bundled"] }
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

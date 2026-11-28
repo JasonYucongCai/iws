@@ -1,0 +1,43 @@
+settings_version = 1
+profile_id = "workspace-preview"
+ipp_definition_path = "profiles/ipp.agents.json"
+agent_manifest_path = "profiles/agent.copilot.json"
+data_directory = "workspace-preview-data"
+entry_channel = "copilot"
+
+[server]
+host = "127.0.0.1"
+port = 8788
+
+[limits]
+max_request_bytes = 1048576
+max_pending_requests = 64
+max_concurrent_tasks = 4
+default_timeout_ms = 120000
+
+[model]
+kind = "deterministic"
+
+[[agents]]
+kind = "claude"
+mode = "agent"
+manifest_path = "profiles/agent.claude.json"
+workspace_root = "../.."
+
+[[agents]]
+kind = "codex"
+mode = "agent"
+manifest_path = "profiles/agent.codex.json"
+workspace_root = "../.."
+
+[[agents]]
+kind = "copilot"
+mode = "agent"
+manifest_path = "profiles/agent.copilot.json"
+workspace_root = "../.."
+
+[[agents]]
+kind = "grok"
+mode = "agent"
+manifest_path = "profiles/agent.grok.json"
+workspace_root = "../.."

@@ -1,0 +1,19 @@
+[package]
+name = "iws-agent-mcp"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+
+[dependencies]
+async-trait.workspace = true
+iws-agent-tools.workspace = true
+iws-ipp.workspace = true
+jsonschema.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,62 @@
+settings_version = 1
+profile_id = "local-grok"
+ipp_definition_path = "ipp.agents.json"
+agent_manifest_path = "agent.copilot.json"
+data_directory = "../data"
+env_file = "../../../.env"
+entry_channel = "copilot"
+
+[server]
+host = "127.0.0.1"
+port = 8787
+
+[limits]
+max_request_bytes = 1048576
+max_pending_requests = 64
+max_concurrent_tasks = 4
+default_timeout_ms = 1800000
+
+[model]
+kind = "provider"
+provider = "grok"
+model_id = "grok-4"
+timeout_ms = 60000
+max_response_bytes = 1048576
+max_input_bytes = 4194304
+max_output_tokens = 4096
+input_cost_per_1k_tokens_usd = 0.0005
+output_cost_per_1k_tokens_usd = 0.002
+pricing_ref = "deployment://pricing/operator-must-confirm"
+structured_output = false
+
+[[agents]]
+kind = "claude"
+mode = "agent"
+manifest_path = "agent.claude.json"
+workspace_root = "../../.."
+allow_write = false
+allow_shell = false
+
+[[agents]]
+kind = "codex"
+mode = "agent"
+manifest_path = "agent.codex.json"
+workspace_root = "../../.."
+allow_write = false
+allow_shell = false
+
+[[agents]]
+kind = "copilot"
+mode = "agent"
+manifest_path = "agent.copilot.json"
+workspace_root = "../../.."
+allow_write = false
+allow_shell = true
+
+[[agents]]
+kind = "grok"
+mode = "agent"
+manifest_path = "agent.grok.json"
+workspace_root = "../../.."
+allow_write = false
+allow_shell = false

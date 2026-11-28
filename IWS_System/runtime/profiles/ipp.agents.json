@@ -1,0 +1,810 @@
+{
+  "$schema": "https://ipp-spec.org/v0.3.0/schema.json",
+  "ipp_version": "0.3.0",
+  "node_id": "iws-agents",
+  "channels": [
+    {
+      "channel_id": "claude",
+      "ipp_object": {
+        "input": {
+          "logical_type": "iws.chat.request.v1",
+          "description": "User chat message and bounded prior history.",
+          "core_flow": {
+            "payload": {},
+            "metadata": {},
+            "control_status": {}
+          },
+          "accommodation": {
+            "routing": {},
+            "policies_qos": {}
+          },
+          "template": {
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "history": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "content": {
+                        "maxLength": 65536,
+                        "type": "string"
+                      },
+                      "role": {
+                        "enum": [
+                          "user",
+                          "assistant"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "role",
+                      "content"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 20,
+                  "type": "array"
+                },
+                "message": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "reasoning_effort": {
+                  "enum": ["minimal", "low", "medium", "high", "max"]
+                }
+              },
+              "required": [
+                "message",
+                "history"
+              ],
+              "type": "object"
+            }
+          }
+        },
+        "process": {
+          "description": "Bind a versioned Agent Object and return a typed chat response."
+        },
+        "output": {
+          "logical_type": "iws.chat.response.v2",
+          "description": "Validated assistant message, terminal outcome, and provider usage metadata.",
+          "core_flow": {
+            "payload": {},
+            "metadata": {},
+            "control_status": {}
+          },
+          "accommodation": {
+            "routing": {},
+            "policies_qos": {}
+          },
+          "template": {
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "finish_reason": {
+                  "enum": [
+                    "stop",
+                    "length",
+                    "refusal"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "reason_code": {
+                      "pattern": "^[A-Z0-9_]{1,64}$",
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "completed",
+                        "escalated"
+                      ]
+                    },
+                    "version": {
+                      "const": 1
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "status"
+                  ],
+                  "type": "object"
+                },
+                "usage": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "input_tokens": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "output_tokens": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "input_tokens",
+                    "output_tokens"
+                  ],
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "message",
+                "finish_reason",
+                "usage",
+                "outcome"
+              ],
+              "type": "object"
+            }
+          }
+        },
+        "activation": {
+          "mode": "input"
+        }
+      },
+      "ipp_executor": {
+        "integrity": {
+          "checksum_algorithm": "sha256",
+          "signature_required": false,
+          "verification_endpoint": null,
+          "payload_validation_schema": null
+        },
+        "policy": {
+          "max_cost_per_call_usd": 0.1,
+          "max_latency_ms": 1800000,
+          "rate_limit_rps": 0,
+          "security_clearance": "local",
+          "retry_policy": {
+            "max_retries": 0,
+            "backoff_strategy": "constant"
+          }
+        },
+        "provenance": {
+          "audit_level": "full",
+          "log_endpoint": "local://audit",
+          "chain_of_custody": true
+        },
+        "error_handling": {
+          "fallback_nodes": [],
+          "circuit_breaker": {
+            "failure_threshold": 3,
+            "recovery_timeout_ms": 30000
+          },
+          "escalation_policy": {
+            "max_escalation_depth": 0,
+            "escalation_delay_ms": 0
+          }
+        },
+        "edge_capabilities": {
+          "upstream_compatible": [],
+          "downstream_compatible": [],
+          "routing_modes": [
+            "unicast"
+          ],
+          "constraint_envelope": {
+            "max_parallel_edges": 1,
+            "acknowledgment": "unsupported",
+            "backpressure_modes": [
+              "buffer"
+            ],
+            "resolution_policy": "open"
+          }
+        }
+      }
+    },
+    {
+      "channel_id": "codex",
+      "ipp_object": {
+        "input": {
+          "logical_type": "iws.chat.request.v1",
+          "description": "User chat message and bounded prior history.",
+          "core_flow": {
+            "payload": {},
+            "metadata": {},
+            "control_status": {}
+          },
+          "accommodation": {
+            "routing": {},
+            "policies_qos": {}
+          },
+          "template": {
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "history": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "content": {
+                        "maxLength": 65536,
+                        "type": "string"
+                      },
+                      "role": {
+                        "enum": [
+                          "user",
+                          "assistant"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "role",
+                      "content"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 20,
+                  "type": "array"
+                },
+                "message": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "reasoning_effort": {
+                  "enum": ["minimal", "low", "medium", "high", "max"]
+                }
+              },
+              "required": [
+                "message",
+                "history"
+              ],
+              "type": "object"
+            }
+          }
+        },
+        "process": {
+          "description": "Bind a versioned Agent Object and return a typed chat response."
+        },
+        "output": {
+          "logical_type": "iws.chat.response.v2",
+          "description": "Validated assistant message, terminal outcome, and provider usage metadata.",
+          "core_flow": {
+            "payload": {},
+            "metadata": {},
+            "control_status": {}
+          },
+          "accommodation": {
+            "routing": {},
+            "policies_qos": {}
+          },
+          "template": {
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "finish_reason": {
+                  "enum": [
+                    "stop",
+                    "length",
+                    "refusal"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "reason_code": {
+                      "pattern": "^[A-Z0-9_]{1,64}$",
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "completed",
+                        "escalated"
+                      ]
+                    },
+                    "version": {
+                      "const": 1
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "status"
+                  ],
+                  "type": "object"
+                },
+                "usage": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "input_tokens": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "output_tokens": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "input_tokens",
+                    "output_tokens"
+                  ],
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "message",
+                "finish_reason",
+                "usage",
+                "outcome"
+              ],
+              "type": "object"
+            }
+          }
+        },
+        "activation": {
+          "mode": "input"
+        }
+      },
+      "ipp_executor": {
+        "integrity": {
+          "checksum_algorithm": "sha256",
+          "signature_required": false,
+          "verification_endpoint": null,
+          "payload_validation_schema": null
+        },
+        "policy": {
+          "max_cost_per_call_usd": 0.1,
+          "max_latency_ms": 1800000,
+          "rate_limit_rps": 0,
+          "security_clearance": "local",
+          "retry_policy": {
+            "max_retries": 0,
+            "backoff_strategy": "constant"
+          }
+        },
+        "provenance": {
+          "audit_level": "full",
+          "log_endpoint": "local://audit",
+          "chain_of_custody": true
+        },
+        "error_handling": {
+          "fallback_nodes": [],
+          "circuit_breaker": {
+            "failure_threshold": 3,
+            "recovery_timeout_ms": 30000
+          },
+          "escalation_policy": {
+            "max_escalation_depth": 0,
+            "escalation_delay_ms": 0
+          }
+        },
+        "edge_capabilities": {
+          "upstream_compatible": [],
+          "downstream_compatible": [],
+          "routing_modes": [
+            "unicast"
+          ],
+          "constraint_envelope": {
+            "max_parallel_edges": 1,
+            "acknowledgment": "unsupported",
+            "backpressure_modes": [
+              "buffer"
+            ],
+            "resolution_policy": "open"
+          }
+        }
+      }
+    },
+    {
+      "channel_id": "copilot",
+      "ipp_object": {
+        "input": {
+          "logical_type": "iws.chat.request.v1",
+          "description": "User chat message and bounded prior history.",
+          "core_flow": {
+            "payload": {},
+            "metadata": {},
+            "control_status": {}
+          },
+          "accommodation": {
+            "routing": {},
+            "policies_qos": {}
+          },
+          "template": {
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "history": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "content": {
+                        "maxLength": 65536,
+                        "type": "string"
+                      },
+                      "role": {
+                        "enum": [
+                          "user",
+                          "assistant"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "role",
+                      "content"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 20,
+                  "type": "array"
+                },
+                "message": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "reasoning_effort": {
+                  "enum": ["minimal", "low", "medium", "high", "max"]
+                }
+              },
+              "required": [
+                "message",
+                "history"
+              ],
+              "type": "object"
+            }
+          }
+        },
+        "process": {
+          "description": "Bind a versioned Agent Object and return a typed chat response."
+        },
+        "output": {
+          "logical_type": "iws.chat.response.v2",
+          "description": "Validated assistant message, terminal outcome, and provider usage metadata.",
+          "core_flow": {
+            "payload": {},
+            "metadata": {},
+            "control_status": {}
+          },
+          "accommodation": {
+            "routing": {},
+            "policies_qos": {}
+          },
+          "template": {
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "finish_reason": {
+                  "enum": [
+                    "stop",
+                    "length",
+                    "refusal"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "reason_code": {
+                      "pattern": "^[A-Z0-9_]{1,64}$",
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "completed",
+                        "escalated"
+                      ]
+                    },
+                    "version": {
+                      "const": 1
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "status"
+                  ],
+                  "type": "object"
+                },
+                "usage": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "input_tokens": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "output_tokens": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "input_tokens",
+                    "output_tokens"
+                  ],
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "message",
+                "finish_reason",
+                "usage",
+                "outcome"
+              ],
+              "type": "object"
+            }
+          }
+        },
+        "activation": {
+          "mode": "input"
+        }
+      },
+      "ipp_executor": {
+        "integrity": {
+          "checksum_algorithm": "sha256",
+          "signature_required": false,
+          "verification_endpoint": null,
+          "payload_validation_schema": null
+        },
+        "policy": {
+          "max_cost_per_call_usd": 0.1,
+          "max_latency_ms": 1800000,
+          "rate_limit_rps": 0,
+          "security_clearance": "local",
+          "retry_policy": {
+            "max_retries": 0,
+            "backoff_strategy": "constant"
+          }
+        },
+        "provenance": {
+          "audit_level": "full",
+          "log_endpoint": "local://audit",
+          "chain_of_custody": true
+        },
+        "error_handling": {
+          "fallback_nodes": [],
+          "circuit_breaker": {
+            "failure_threshold": 3,
+            "recovery_timeout_ms": 30000
+          },
+          "escalation_policy": {
+            "max_escalation_depth": 0,
+            "escalation_delay_ms": 0
+          }
+        },
+        "edge_capabilities": {
+          "upstream_compatible": [],
+          "downstream_compatible": [],
+          "routing_modes": [
+            "unicast"
+          ],
+          "constraint_envelope": {
+            "max_parallel_edges": 1,
+            "acknowledgment": "unsupported",
+            "backpressure_modes": [
+              "buffer"
+            ],
+            "resolution_policy": "open"
+          }
+        }
+      }
+    },
+    {
+      "channel_id": "grok",
+      "ipp_object": {
+        "input": {
+          "logical_type": "iws.chat.request.v1",
+          "description": "User chat message and bounded prior history.",
+          "core_flow": {
+            "payload": {},
+            "metadata": {},
+            "control_status": {}
+          },
+          "accommodation": {
+            "routing": {},
+            "policies_qos": {}
+          },
+          "template": {
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "history": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "content": {
+                        "maxLength": 65536,
+                        "type": "string"
+                      },
+                      "role": {
+                        "enum": [
+                          "user",
+                          "assistant"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "role",
+                      "content"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 20,
+                  "type": "array"
+                },
+                "message": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "reasoning_effort": {
+                  "enum": ["minimal", "low", "medium", "high", "max"]
+                }
+              },
+              "required": [
+                "message",
+                "history"
+              ],
+              "type": "object"
+            }
+          }
+        },
+        "process": {
+          "description": "Bind a versioned Agent Object and return a typed chat response."
+        },
+        "output": {
+          "logical_type": "iws.chat.response.v2",
+          "description": "Validated assistant message, terminal outcome, and provider usage metadata.",
+          "core_flow": {
+            "payload": {},
+            "metadata": {},
+            "control_status": {}
+          },
+          "accommodation": {
+            "routing": {},
+            "policies_qos": {}
+          },
+          "template": {
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "finish_reason": {
+                  "enum": [
+                    "stop",
+                    "length",
+                    "refusal"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "reason_code": {
+                      "pattern": "^[A-Z0-9_]{1,64}$",
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "completed",
+                        "escalated"
+                      ]
+                    },
+                    "version": {
+                      "const": 1
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "status"
+                  ],
+                  "type": "object"
+                },
+                "usage": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "input_tokens": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "output_tokens": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "input_tokens",
+                    "output_tokens"
+                  ],
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "message",
+                "finish_reason",
+                "usage",
+                "outcome"
+              ],
+              "type": "object"
+            }
+          }
+        },
+        "activation": {
+          "mode": "input"
+        }
+      },
+      "ipp_executor": {
+        "integrity": {
+          "checksum_algorithm": "sha256",
+          "signature_required": false,
+          "verification_endpoint": null,
+          "payload_validation_schema": null
+        },
+        "policy": {
+          "max_cost_per_call_usd": 0.1,
+          "max_latency_ms": 1800000,
+          "rate_limit_rps": 0,
+          "security_clearance": "local",
+          "retry_policy": {
+            "max_retries": 0,
+            "backoff_strategy": "constant"
+          }
+        },
+        "provenance": {
+          "audit_level": "full",
+          "log_endpoint": "local://audit",
+          "chain_of_custody": true
+        },
+        "error_handling": {
+          "fallback_nodes": [],
+          "circuit_breaker": {
+            "failure_threshold": 3,
+            "recovery_timeout_ms": 30000
+          },
+          "escalation_policy": {
+            "max_escalation_depth": 0,
+            "escalation_delay_ms": 0
+          }
+        },
+        "edge_capabilities": {
+          "upstream_compatible": [],
+          "downstream_compatible": [],
+          "routing_modes": [
+            "unicast"
+          ],
+          "constraint_envelope": {
+            "max_parallel_edges": 1,
+            "acknowledgment": "unsupported",
+            "backpressure_modes": [
+              "buffer"
+            ],
+            "resolution_policy": "open"
+          }
+        }
+      }
+    }
+  ],
+  "system_engineering": {
+    "supplements": [
+      {
+        "supplement_id": "ipp.supplement.agentic",
+        "version": "0.01",
+        "path": "../../../IWS_Kernel/IPP_specification/Agentic_System_Supplement_v0.01.md",
+        "channel_ids": [
+          "claude",
+          "codex",
+          "copilot",
+          "grok"
+        ]
+      }
+    ]
+  }
+}
