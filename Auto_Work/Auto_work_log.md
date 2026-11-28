@@ -448,12 +448,20 @@ list order. Unchecked items are pending; a GATED item is not ready to implement.
 
 ### B. Make execution, state and operational limits reliable
 
-- [ ] **IWS-012 | P0 | Enforce configured top-level concurrency.** Depends: IWS-001.
+- [x] **IWS-012 | P0 | Enforce configured top-level concurrency.** Depends: IWS-001.
   Owners: [resource settings](../IWS_IPP/IWS_IPP_system_settings/src/lib.rs),
   [System application](../IWS_System/IWS_System_core/src/application.rs).
   Routing capacity does not bound direct UI/model invocations. Add bounded
   admission at the appropriate System/Executor boundary using
   `max_concurrent_tasks`; reject saturation explicitly, without a hidden queue.
+  **Completed (2026-11-28):** Composition now passes the configured
+  `limits.max_concurrent_tasks` into a shared `SystemApplication` semaphore.
+  Chat turns, automation runs, and capability execution use nonblocking
+  admission; saturation returns `UI_CAPACITY_EXCEEDED` (HTTP 429) before chat
+  history or turn activity is created. RAII permits release on success, fault,
+  and cancellation. Readiness, history reads, and turn controls remain outside
+  the limit. Direct `SystemApplication::new` construction defaults to four;
+  production composition replaces that with the validated setting.
   Done: N+1 concurrent slow calls never exceed N active admitted calls; permits
   release on success, fault and cancellation. Keep control/health work responsive.
 
@@ -7004,3 +7012,44 @@ need a separate contract decision.
   production database, or SI corpus was used. Next: IWS-043 remains
   System-owned; IWS-020/021 remain blocked by their listed dependencies and
   decisions. Do not bypass roadmap prerequisites.
+
+- 2026-11-28 (IWS-012): Re-read the current worklist and Log, IPP v0.3.0
+  Sections 5.5, 5.8, 6.3, 8.2, 10, 11 and Appendix A, Arsenal v0.0.3 (whose
+  body identifies itself as v0.0.2), and Kernel instructions. Selected this
+  globally ready P0 because configured admission is the prerequisite for the
+  Agent active-turn registry (IWS-024). Source review found
+  `max_concurrent_tasks` was validated in deployment settings but unused by
+  application construction.
+- `SystemApplication` now shares a Tokio semaphore across clones and model
+  profiles. Composition configures it from the validated deployment limit.
+  `try_acquire_owned` rejects rather than queues; all direct chat paths acquire
+  before history/turn registration. Existing automation and capability run
+  entry points share the same limit. The permit spans operation persistence and
+  releases through RAII on success, failure, cancellation, or dropped request.
+  Health/readiness, history reads, and cancellation/approval controls do not
+  acquire permits. Saturation is exposed as HTTP 429 `UI_CAPACITY_EXCEEDED`
+  with a retry message.
+- Regression tests use a configured capacity of one: a second slow request is
+  rejected without creating history or turn state; health/read calls remain
+  responsive; permits are reusable after success, an actual model timeout, and
+  cancellation. Cloned applications share the tested limit.
+- Verification:
+  `cargo test --locked --offline --manifest-path
+  'D:\20261016 Information Welfare System\Cargo.toml' -p iws-system
+  application::tests:: -- --nocapture` passed (9 System application tests)
+  after temporary local shims for two unrelated pre-existing
+  `capabilities.rs` compilation errors; the shims were reverted, and that file
+  has no final diff. Without the shims, the normal System test command remains
+  blocked by unresolved `DASHBOARD_TOOL_ID` and the unavailable
+  `RecursiveImprovementTools::new()`.
+  `cargo test --locked --offline --manifest-path
+  'D:\20261016 Information Welfare System\Cargo.toml' -p iws-ui-connection`
+  passed (7 tests). Changed Rust files pass
+  `rustfmt --edition 2024 --check`; `git diff --check` passed. Existing
+  unused-workspace-dependency and `cfg(openapi)` warnings remain.
+- Changed files: System application/composition, UI connection error mapping,
+  this worklist, and `System_structure.md`. No specification, supplement,
+  dependency, or lockfile changed. Tests used scripted local backends and
+  temporary databases only; no live provider, MCP server, or production data
+  was used. IWS-013 remains GATED on the explicit conflict-versus-bounded-queue
+  decision; next eligible P0 is IWS-022. Commit message: `v0.0.8`.

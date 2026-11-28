@@ -15,6 +15,7 @@ use serde_json::json;
 use thiserror::Error;
 
 pub(crate) const MAX_MODEL_PROFILE_DIAGNOSTICS: usize = 64;
+const DEFAULT_MAX_CONCURRENT_TASKS: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +42,7 @@ pub(crate) struct ModelProfileDiagnostic {
 pub struct SystemApplication {
     history: Arc<dyn ChatHistoryStore>,
     executor: Arc<Executor>,
+    task_admission: Arc<tokio::sync::Semaphore>,
     node_id: Arc<str>,
     channel_id: Arc<str>,
     max_history_messages: u32,
@@ -81,6 +83,7 @@ impl SystemApplication {
         Ok(Self {
             history,
             executor,
+            task_admission: Arc::new(tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_TASKS)),
             node_id: Arc::from(node_id),
             channel_id: Arc::from(channel_id),
             max_history_messages: 20,
@@ -124,6 +127,23 @@ impl SystemApplication {
     pub(crate) fn with_system_settings(mut self, path: std::path::PathBuf) -> Self {
         self.system_settings_path = Some(Arc::new(path));
         self
+    }
+
+    pub(crate) fn with_max_concurrent_tasks(
+        mut self,
+        limit: usize,
+    ) -> Result<Self, ApplicationConfigurationError> {
+        if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&limit) {
+            return Err(ApplicationConfigurationError::InvalidConcurrencyLimit);
+        }
+        self.task_admission = Arc::new(tokio::sync::Semaphore::new(limit));
+        Ok(self)
+    }
+
+    fn admit_task(&self) -> Result<tokio::sync::OwnedSemaphorePermit, UiApplicationError> {
+        Arc::clone(&self.task_admission)
+            .try_acquire_owned()
+            .map_err(|_| UiApplicationError::CapacityExceeded)
     }
 
     pub fn with_runtime(
@@ -261,7 +281,14 @@ impl UiApplication for SystemApplication {
             .find(|record| record.id == id)
             .ok_or(UiApplicationError::NotFound)?
             .input;
-        self.selected_executor(task.channel_id.as_deref(), task.model_profile_id.as_deref())?;
+        let channel_id = task
+            .channel_id
+            .as_deref()
+            .unwrap_or(&self.channel_id)
+            .to_owned();
+        let executor =
+            self.selected_executor(task.channel_id.as_deref(), task.model_profile_id.as_deref())?;
+        let admission = self.admit_task()?;
         let mut session = self.create_session().await?;
         self.history
             .update_session(
@@ -271,11 +298,12 @@ impl UiApplication for SystemApplication {
                 },
             )
             .await?;
-        self.send_message_with_selection(
+        self.send_message_admitted(
             &session.session_id,
             task.prompt,
-            task.channel_id,
-            task.model_profile_id,
+            &channel_id,
+            executor,
+            admission,
         )
         .await?;
         session.title = task.name;
@@ -376,20 +404,9 @@ impl UiApplication for SystemApplication {
     ) -> Result<ChatMessage, UiApplicationError> {
         let channel_id = channel.as_deref().unwrap_or(&self.channel_id);
         let executor = self.selected_executor(channel.as_deref(), model_profile_id.as_deref())?;
-        let response = self
-            .execute_turn(
-                session_id,
-                content,
-                channel_id,
-                executor,
-                None,
-                uuid::Uuid::new_v4(),
-            )
-            .await?;
-        if !response.outcome.status.is_success() {
-            return Err(UiApplicationError::Unavailable);
-        }
-        Ok(response.message)
+        let admission = self.admit_task()?;
+        self.send_message_admitted(session_id, content, channel_id, executor, admission)
+            .await
     }
 
     async fn send_turn_with_selection(
@@ -413,6 +430,7 @@ impl UiApplication for SystemApplication {
     ) -> Result<TurnEnvelope, UiApplicationError> {
         let channel_id = channel.as_deref().unwrap_or(&self.channel_id);
         let executor = self.selected_executor(channel.as_deref(), model_profile_id.as_deref())?;
+        let admission = self.admit_task()?;
         self.execute_turn(
             session_id,
             content,
@@ -420,6 +438,7 @@ impl UiApplication for SystemApplication {
             executor,
             reasoning_effort,
             uuid::Uuid::new_v4(),
+            admission,
         )
         .await
     }
@@ -437,6 +456,7 @@ impl UiApplication for SystemApplication {
             options.model_profile_id.as_deref(),
         )?;
         let guardrails = self.guardrails()?; //DeepSeek-V4-flash
+        let admission = self.admit_task()?;
         let turn = self.turn_activities.begin(
             //DeepSeek-V4-flash
             session_id.as_str(),       //DeepSeek-V4-flash
@@ -479,6 +499,7 @@ impl UiApplication for SystemApplication {
                             executor,
                             options.reasoning_effort,
                             turn_id,
+                            admission,
                         ),
                     ),
                 ),
@@ -557,15 +578,41 @@ impl UiApplication for SystemApplication {
         id: String,
         input: String,
     ) -> Result<serde_json::Value, UiApplicationError> {
-        self.capabilities
+        let capabilities = self
+            .capabilities
             .as_ref()
-            .ok_or(UiApplicationError::Unavailable)?
-            .run(&id, &input)
-            .await
+            .ok_or(UiApplicationError::Unavailable)?;
+        let _admission = self.admit_task()?;
+        capabilities.run(&id, &input).await
     }
 }
 
 impl SystemApplication {
+    async fn send_message_admitted(
+        &self,
+        session_id: &SessionId,
+        content: String,
+        channel_id: &str,
+        executor: Arc<Executor>,
+        admission: tokio::sync::OwnedSemaphorePermit,
+    ) -> Result<ChatMessage, UiApplicationError> {
+        let response = self
+            .execute_turn(
+                session_id,
+                content,
+                channel_id,
+                executor,
+                None,
+                uuid::Uuid::new_v4(),
+                admission,
+            )
+            .await?;
+        if !response.outcome.status.is_success() {
+            return Err(UiApplicationError::Unavailable);
+        }
+        Ok(response.message)
+    }
+
     fn selected_executor(
         &self,
         channel: Option<&str>,
@@ -612,6 +659,7 @@ impl SystemApplication {
         executor: Arc<Executor>,
         reasoning_effort: Option<String>,
         turn_id: uuid::Uuid,
+        _admission: tokio::sync::OwnedSemaphorePermit,
     ) -> Result<TurnEnvelope, UiApplicationError> {
         let previous_messages = self
             .history
@@ -833,11 +881,14 @@ pub enum ApplicationConfigurationError {
     MissingIdentity,
     #[error("default model profile is missing from the runtime profile set")]
     MissingModelProfile,
+    #[error("max_concurrent_tasks is outside the supported semaphore range")]
+    InvalidConcurrencyLimit,
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -861,7 +912,7 @@ mod tests {
         ModelRequest, ModelResponse, TokenUsage,
     };
     use iws_system_utility::audit::SqliteAuditStore;
-    use iws_ui_connection::{UiApplication, UiApplicationError};
+    use iws_ui_connection::{PermissionMode, TurnOptions, UiApplication, UiApplicationError};
     use serde_json::json;
 
     use crate::application::{
@@ -924,6 +975,91 @@ mod tests {
                 std::future::pending::<()>().await;
             }
             Ok(response)
+        }
+    }
+
+    struct AdmissionBackend {
+        started: Arc<tokio::sync::Notify>,
+        release_first: Arc<tokio::sync::Notify>,
+        calls: AtomicUsize,
+        fault_first: bool,
+        first_finish_reason: FinishReason,
+    }
+
+    #[async_trait]
+    impl ModelBackend for AdmissionBackend {
+        fn backend_id(&self) -> &str {
+            "admission-test"
+        }
+
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities {
+                buffered_output: true,
+                structured_output: false,
+                tool_calls: false,
+                cancellation: false,
+            }
+        }
+
+        async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, ModelFault> {
+            let finish_reason = if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.started.notify_one();
+                self.release_first.notified().await;
+                if self.fault_first {
+                    return Err(ModelFault::Timeout);
+                }
+                self.first_finish_reason
+            } else {
+                FinishReason::Stop
+            };
+            Ok(ModelResponse {
+                request_id: request.request_id,
+                content: "admission test response".to_owned(),
+                finish_reason,
+                usage: None,
+            })
+        }
+    }
+
+    async fn admission_application(
+        first_finish_reason: FinishReason,
+        fault_first: bool,
+    ) -> (tempfile::TempDir, SystemApplication, Arc<AdmissionBackend>) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            SqliteAuditStore::open(directory.path().join("profile.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let backend = Arc::new(AdmissionBackend {
+            started: Arc::new(tokio::sync::Notify::new()),
+            release_first: Arc::new(tokio::sync::Notify::new()),
+            calls: AtomicUsize::new(0),
+            fault_first,
+            first_finish_reason,
+        });
+        let history: Arc<dyn ChatHistoryStore> = store.clone();
+        let audit: Arc<dyn AuditStore> = store;
+        let application = SystemApplication::new(
+            history,
+            executor_with_backend(audit, backend.clone()),
+            "node",
+            "assistant",
+        )
+        .unwrap()
+        .with_max_concurrent_tasks(1)
+        .expect("one concurrent task is a supported limit");
+        (directory, application, backend)
+    }
+
+    fn turn_options(turn_id: uuid::Uuid) -> TurnOptions {
+        TurnOptions {
+            turn_id: Some(turn_id),
+            channel: None,
+            model_profile_id: None,
+            reasoning_effort: None,
+            permission: PermissionMode::Manual,
+            attachment: None,
         }
     }
 
@@ -1298,6 +1434,178 @@ mod tests {
             messages[1].outcome.as_ref().unwrap().status,
             TurnOutcomeStatus::Cancelled
         );
+    }
+
+    #[tokio::test]
+    async fn task_admission_rejects_saturation_before_side_effects_and_releases_on_success() {
+        let (_directory, application, backend) =
+            admission_application(FinishReason::Stop, false).await;
+        let first = application.create_session().await.unwrap().session_id;
+        let second = application.create_session().await.unwrap().session_id;
+        let first_turn = uuid::Uuid::new_v4();
+        let processing = {
+            let application = application.clone();
+            let first = first.clone();
+            tokio::spawn(async move {
+                application
+                    .send_guarded_turn(&first, "slow turn".into(), turn_options(first_turn))
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(2), backend.started.notified())
+            .await
+            .expect("first turn reaches the backend");
+
+        assert!(application.readiness().await);
+        assert!(
+            application.turn_activity(&first)["active"]
+                .as_bool()
+                .unwrap()
+        );
+        let rejected_turn = application
+            .send_guarded_turn(
+                &second,
+                "must not start".into(),
+                turn_options(uuid::Uuid::new_v4()),
+            )
+            .await;
+        assert!(matches!(
+            rejected_turn,
+            Err(UiApplicationError::CapacityExceeded)
+        ));
+        assert!(
+            !application.turn_activity(&second)["active"]
+                .as_bool()
+                .unwrap()
+        );
+        assert!(
+            application
+                .get_messages(&second, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        backend.release_first.notify_one();
+        let completed = tokio::time::timeout(Duration::from_secs(2), processing)
+            .await
+            .expect("first turn settles")
+            .unwrap()
+            .unwrap();
+        assert_eq!(completed.outcome.status, TurnOutcomeStatus::Completed);
+
+        let retried = application
+            .send_guarded_turn(
+                &second,
+                "capacity is available".into(),
+                turn_options(uuid::Uuid::new_v4()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(retried.outcome.status, TurnOutcomeStatus::Completed);
+    }
+
+    #[tokio::test]
+    async fn task_admission_releases_after_a_failed_turn() {
+        let (_directory, application, backend) =
+            admission_application(FinishReason::Stop, true).await;
+        let first = application.create_session().await.unwrap().session_id;
+        let second = application.create_session().await.unwrap().session_id;
+        let processing = {
+            let application = application.clone();
+            let first = first.clone();
+            tokio::spawn(async move {
+                application
+                    .send_turn_with_selection(&first, "truncated turn".into(), None, None)
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(2), backend.started.notified())
+            .await
+            .expect("first turn reaches the backend");
+
+        let rejected = application
+            .send_turn_with_selection(&second, "must not start".into(), None, None)
+            .await;
+        assert!(matches!(
+            rejected,
+            Err(UiApplicationError::CapacityExceeded)
+        ));
+        assert!(
+            application
+                .get_messages(&second, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        backend.release_first.notify_one();
+        let failed = tokio::time::timeout(Duration::from_secs(2), processing)
+            .await
+            .expect("failed turn settles")
+            .unwrap()
+            .unwrap();
+        assert_eq!(failed.outcome.status, TurnOutcomeStatus::Failed);
+        assert_eq!(failed.outcome.reason_code.as_deref(), Some("LLM_TIMEOUT"));
+
+        let retried = application
+            .send_turn_with_selection(&second, "capacity is available".into(), None, None)
+            .await
+            .unwrap();
+        assert_eq!(retried.outcome.status, TurnOutcomeStatus::Completed);
+    }
+
+    #[tokio::test]
+    async fn task_admission_releases_after_turn_cancellation() {
+        let (_directory, application, backend) =
+            admission_application(FinishReason::Stop, false).await;
+        let first = application.create_session().await.unwrap().session_id;
+        let second = application.create_session().await.unwrap().session_id;
+        let first_turn = uuid::Uuid::new_v4();
+        let processing = {
+            let application = application.clone();
+            let first = first.clone();
+            tokio::spawn(async move {
+                application
+                    .send_guarded_turn(&first, "cancel this turn".into(), turn_options(first_turn))
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(2), backend.started.notified())
+            .await
+            .expect("first turn reaches the backend");
+
+        let rejected_turn = uuid::Uuid::new_v4();
+        let rejected = application
+            .send_guarded_turn(
+                &second,
+                "must not start".into(),
+                turn_options(rejected_turn),
+            )
+            .await;
+        assert!(matches!(
+            rejected,
+            Err(UiApplicationError::CapacityExceeded)
+        ));
+        assert!(
+            !application.turn_activity(&second)["active"]
+                .as_bool()
+                .unwrap()
+        );
+        application.cancel_turn(&first, first_turn).unwrap();
+
+        let cancelled = tokio::time::timeout(Duration::from_secs(2), processing)
+            .await
+            .expect("cancelled turn settles")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cancelled.outcome.status, TurnOutcomeStatus::Cancelled);
+
+        let retried = application
+            .send_turn_with_selection(&second, "capacity is available".into(), None, None)
+            .await
+            .unwrap();
+        assert_eq!(retried.outcome.status, TurnOutcomeStatus::Completed);
     }
 
     #[tokio::test]

@@ -203,6 +203,8 @@ async fn prepare_with_fallback(
     .map_err(SystemError::LocalWorkspace)?;
     let mut application = SystemApplication::new(audit, executor, node_id, channel_id.clone())
         .map_err(SystemError::ApplicationConfiguration)?
+        .with_max_concurrent_tasks(settings.limits.max_concurrent_tasks)
+        .map_err(SystemError::ApplicationConfiguration)?
         .with_runtime_profiles(startup.profile_id.clone(), model_profiles)
         .map_err(SystemError::ApplicationConfiguration)?
         .with_model_profile_diagnostics(model_profile_diagnostics)

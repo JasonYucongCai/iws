@@ -89,6 +89,8 @@ pub enum UiApplicationError {
     InvalidRequest,
     #[error("application service is unavailable")]
     Unavailable,
+    #[error("application task capacity is exhausted")]
+    CapacityExceeded,
     #[error("request conflicts with current state")]
     Conflict,
 }
@@ -1112,11 +1114,20 @@ async fn logout(State(state): State<ApiState>, headers: HeaderMap) -> Response {
 struct ApiResponseError {
     status: StatusCode,
     code: &'static str,
+    message: &'static str,
 }
 
 impl ApiResponseError {
     fn new(status: StatusCode, code: &'static str) -> Self {
-        Self { status, code }
+        Self::with_message(status, code, "request could not be completed")
+    }
+
+    fn with_message(status: StatusCode, code: &'static str, message: &'static str) -> Self {
+        Self {
+            status,
+            code,
+            message,
+        }
     }
 }
 
@@ -1130,6 +1141,11 @@ impl From<UiApplicationError> for ApiResponseError {
             UiApplicationError::Unavailable => {
                 Self::new(StatusCode::SERVICE_UNAVAILABLE, "UI_SERVICE_UNAVAILABLE")
             }
+            UiApplicationError::CapacityExceeded => Self::with_message(
+                StatusCode::TOO_MANY_REQUESTS,
+                "UI_CAPACITY_EXCEEDED",
+                "task capacity is full; retry when an active task completes",
+            ),
             UiApplicationError::Conflict => Self::new(StatusCode::CONFLICT, "UI_CONFLICT"),
         }
     }
@@ -1147,7 +1163,7 @@ impl From<HistoryError> for UiApplicationError {
 
 impl IntoResponse for ApiResponseError {
     fn into_response(self) -> Response {
-        api_error(self.status, self.code, "request could not be completed")
+        api_error(self.status, self.code, self.message)
     }
 }
 
@@ -1179,8 +1195,20 @@ mod tests {
     use tower::ServiceExt;
 
     use super::{
-        UiApplication, UiApplicationError, UiConnectionConfig, issue_bootstrap_token, router,
+        ApiResponseError, UiApplication, UiApplicationError, UiConnectionConfig,
+        issue_bootstrap_token, router,
     };
+
+    #[test]
+    fn task_capacity_errors_are_reported_as_too_many_requests() {
+        let error = ApiResponseError::from(UiApplicationError::CapacityExceeded);
+        assert_eq!(error.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(error.code, "UI_CAPACITY_EXCEEDED");
+        assert_eq!(
+            error.message,
+            "task capacity is full; retry when an active task completes"
+        );
+    }
 
     struct TestApplication;
 
