@@ -671,7 +671,7 @@ list order. Unchecked items are pending; a GATED item is not ready to implement.
   result, or secret fields. Added scripted allowed/denied, fail-closed, unknown
   outcome, chain-integrity, and event-bound regressions.
 
-- [ ] **IWS-018 | P1 | Carry provider usage and identity into invocation evidence.**
+- [x] **IWS-018 | P1 | Carry provider usage and identity into invocation evidence.**
   Depends: IWS-017.
   Owners: [provider adapters](../IWS_IPP/IWS_IPP_LLM_backend/src/providers.rs),
   [Agent Object](../IWS_Agent/IWS_IPP_Agent_core/src/lib.rs).
@@ -680,6 +680,15 @@ list order. Unchecked items are pending; a GATED item is not ready to implement.
   Done: multiple tool rounds reconcile totals to the final invocation; missing
   usage/overruns remain explicit and private reasoning is not persisted.
   Test `iws-llm`, `iws-agent-core` and the affected audit integration.
+  **Completed (2026-11-28):** Backends expose provider/API contract identities
+  where known; model revision/API version remain null when unpinned. Each model
+  round appends bounded, content-free evidence to the shared SQLite hash chain
+  with its request ID, reported usage or conservative fallback, and cumulative
+  invocation usage. Provider faults and budget rejections are explicit; audit
+  failure prevents model-proposed tool dispatch. Anthropic cache usage rejects
+  malformed or overflowing counts. Tests cover multi-round reconciliation,
+  fallback accounting, overrun rejection, private-payload exclusion, and
+  persistent audit-chain behavior.
 
 - [x] **IWS-019 | P0 | Preserve terminal outcomes across the API boundary.**
   Depends: IWS-008, IWS-010.
@@ -6873,3 +6882,44 @@ need a separate contract decision.
   explicitly included with the source in version `v0.0.4`. Next Agent task:
   IWS-018 is now dependency-ready; IWS-012 remains System-owned, IWS-024 still
   depends on IWS-012/IWS-013, and IWS-014 remains gated on IWS-013.
+
+- 2026-11-28 (IWS-018): Re-read the current To Do List and latest Log, IPP
+  v0.3.0, Arsenal v0.0.3 (whose body identifies itself as v0.0.2), Kernel
+  instructions, README, and the applicable LLM and Agentic supplements. IWS-017
+  is complete, making this the next dependency-ready Agent task.
+- Source review found that model responses carried the locally assigned request
+  ID and optional usage, but the backend contract exposed no provider/API
+  identity, and AgentRuntime aggregated reported or fallback usage without
+  retaining per-round provenance. The audit port persisted tool events but no
+  model-round evidence. Anthropic cache token counts also used saturating
+  addition and silently treated malformed optional counts as zero.
+- Added backend binding identity metadata and bounded model-round audit events.
+  Each event records invocation/session/model-request identities, provider,
+  model, API contract, reported and charged usage, provenance, cumulative
+  totals, and an explicit provider/response/budget outcome. Unknown model
+  revision and API version remain null. Events append to the existing SQLite
+  hash chain before tool dispatch; a persistence failure prevents model-proposed
+  actions. Prompts, outputs, continuations, credentials, and tool payloads are
+  excluded. Provider cache-token parsing now rejects malformed and overflowing
+  totals.
+- Changed files: `IWS_IPP/IWS_IPP_LLM_backend/src/lib.rs`,
+  `IWS_IPP/IWS_IPP_LLM_backend/src/providers.rs`,
+  `IWS_IPP/IWS_IPP_runtime/src/ports.rs`,
+  `IWS_Agent/IWS_IPP_Agent_core/src/control_loop.rs`,
+  `IWS_Agent/IWS_IPP_Agent_core/src/executor_guardrail.rs`,
+  `IWS_Agent/IWS_IPP_Agent_core/src/control_loop_tests.rs`,
+  `IWS_System/IWS_System_utility/src/audit.rs`,
+  `Auto_Work/Auto_work_log.md`, and `Auto_Work/System_structure.md`.
+- Verification:
+  `cargo test --locked --offline --manifest-path 'D:\20261016 Information Welfare System\Cargo.toml' -p iws-llm -p iws-agent-core -p iws-system-utility --quiet`
+  passed (27 LLM, 161 Agent-core, and 15 System-utility tests; zero-test
+  targets passed).
+  `cargo fmt --manifest-path 'D:\20261016 Information Welfare System\Cargo.toml' -p iws-llm -p iws-ipp-runtime -p iws-agent-core -p iws-system-utility -- --check`
+  and `git diff --check` passed. Existing unused-workspace-dependency and
+  unexpected `cfg(openapi)` warnings remain.
+- No kernel specification, supplement, manifest, dependency, or lockfile
+  changed. Tests used local scripted backends and temporary SQLite databases;
+  no live provider, MCP server, production database, or SI corpus was used.
+  IWS-042 is now dependency-ready (IWS-018 and IWS-034 complete). IWS-020
+  remains gated on IWS-013 and the channel/profile history-sharing decision;
+  IWS-024 remains dependent on IWS-012/IWS-013.

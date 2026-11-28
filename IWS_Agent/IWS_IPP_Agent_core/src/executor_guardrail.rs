@@ -9,10 +9,13 @@ use iws_agentic::manifest::{AgentManifest, UntrustedInputKind};
 use iws_agentic::prompt::{PromptSegment, PromptSource};
 use iws_agentic::workflow::WorkflowState;
 use iws_ipp::validation::{parse_json_strict, validate_payload};
-use iws_ipp_runtime::ports::{AgentToolAuditEvent, AgentToolAuditStatus, AuditStore, ObjectFault};
+use iws_ipp_runtime::ports::{
+    AgentModelRoundAuditEvent, AgentModelRoundOutcome, AgentModelTokenUsage,
+    AgentModelUsageProvenance, AgentToolAuditEvent, AgentToolAuditStatus, AuditStore, ObjectFault,
+};
 use iws_ipp_runtime::records::InvocationContext;
-use iws_llm::TokenUsage;
 use iws_llm::turns::ToolCall;
+use iws_llm::{ModelBackendIdentity, TokenUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -109,19 +112,7 @@ pub(crate) async fn append_tool_audit_event(
         return Ok(None);
     }
     let context = context.ok_or_else(|| fault("AGENT_TOOL_AUDIT_FAILED"))?;
-    if context.node_id.trim().is_empty()
-        || context.node_id.len() > MAX_AGENT_IDENTIFIER_BYTES
-        || context.channel_id.trim().is_empty()
-        || context.channel_id.len() > MAX_AGENT_IDENTIFIER_BYTES
-        || context.invocation_id.trim().is_empty()
-        || context.invocation_id.len() > MAX_AGENT_IDENTIFIER_BYTES
-        || context
-            .correlation_id
-            .as_deref()
-            .is_some_and(|id| id.trim().is_empty() || id.len() > MAX_AGENT_IDENTIFIER_BYTES)
-    {
-        return Err(fault("AGENT_TOOL_AUDIT_FAILED"));
-    }
+    validate_audit_context(context, "AGENT_TOOL_AUDIT_FAILED")?;
     let timestamp_unix_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -157,6 +148,101 @@ pub(crate) async fn append_tool_audit_event(
     Ok(Some(event))
 }
 
+pub(crate) struct ModelRoundAudit<'a> {
+    pub backend_id: &'a str,
+    pub backend_identity: &'a ModelBackendIdentity,
+    pub model_id: &'a str,
+    pub model_request_id: &'a str,
+    pub model_round: u32,
+    pub reported_usage: Option<&'a TokenUsage>,
+    pub charged_usage: Option<&'a TokenUsage>,
+    pub cumulative_usage: Option<&'a TokenUsage>,
+    pub usage_provenance: AgentModelUsageProvenance,
+    pub outcome: AgentModelRoundOutcome,
+    pub detail_code: Option<&'a str>,
+}
+
+pub(crate) async fn append_model_round_audit_event(
+    audit: Option<&dyn AuditStore>,
+    context: Option<&InvocationContext>,
+    evidence: ModelRoundAudit<'_>,
+) -> Result<(), ObjectFault> {
+    let Some(audit) = audit else {
+        return Ok(());
+    };
+    let context = context.ok_or_else(|| fault("AGENT_MODEL_AUDIT_FAILED"))?;
+    validate_audit_context(context, "AGENT_MODEL_AUDIT_FAILED")?;
+    let timestamp_unix_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .ok_or_else(|| fault("AGENT_MODEL_AUDIT_FAILED"))?;
+    let event = AgentModelRoundAuditEvent {
+        event_id: model_round_audit_event_id(
+            context,
+            evidence.model_request_id,
+            evidence.model_round,
+            evidence.outcome,
+            timestamp_unix_ms,
+        ),
+        node_id: context.node_id.clone(),
+        channel_id: context.channel_id.clone(),
+        invocation_id: context.invocation_id.clone(),
+        session_id: context.correlation_id.clone(),
+        model_request_id: evidence.model_request_id.to_owned(),
+        model_round: evidence.model_round,
+        backend_id: evidence.backend_id.to_owned(),
+        provider_id: evidence.backend_identity.provider_id.clone(),
+        model_id: evidence.model_id.to_owned(),
+        model_revision: evidence.backend_identity.model_revision.clone(),
+        api_contract_id: evidence.backend_identity.api_contract_id.clone(),
+        api_version: evidence.backend_identity.api_version.clone(),
+        usage_provenance: evidence.usage_provenance,
+        reported_usage: evidence.reported_usage.map(agent_model_token_usage),
+        charged_usage: evidence.charged_usage.map(agent_model_token_usage),
+        cumulative_usage: evidence.cumulative_usage.map(agent_model_token_usage),
+        outcome: evidence.outcome,
+        detail_code: evidence.detail_code.map(str::to_owned),
+        timestamp_unix_ms,
+    };
+    event
+        .validate()
+        .map_err(|_| fault("AGENT_MODEL_AUDIT_FAILED"))?;
+    audit
+        .append_agent_model_round_event(event)
+        .await
+        .map_err(|_| fault("AGENT_MODEL_AUDIT_FAILED"))?;
+    Ok(())
+}
+
+fn validate_audit_context(
+    context: &InvocationContext,
+    failure_code: &'static str,
+) -> Result<(), ObjectFault> {
+    if context.node_id.trim().is_empty()
+        || context.node_id.len() > MAX_AGENT_IDENTIFIER_BYTES
+        || context.channel_id.trim().is_empty()
+        || context.channel_id.len() > MAX_AGENT_IDENTIFIER_BYTES
+        || context.invocation_id.trim().is_empty()
+        || context.invocation_id.len() > MAX_AGENT_IDENTIFIER_BYTES
+        || context
+            .correlation_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty() || id.len() > MAX_AGENT_IDENTIFIER_BYTES)
+    {
+        Err(fault(failure_code))
+    } else {
+        Ok(())
+    }
+}
+
+fn agent_model_token_usage(usage: &TokenUsage) -> AgentModelTokenUsage {
+    AgentModelTokenUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+    }
+}
+
 fn tool_audit_event_id(
     context: &InvocationContext,
     call: &ToolCall,
@@ -176,6 +262,36 @@ fn tool_audit_event_id(
         digest.update(identity.as_bytes());
         digest.update([0]);
     }
+    digest.update(timestamp_unix_ms.to_be_bytes());
+    format!("{:x}", digest.finalize())
+}
+
+fn model_round_audit_event_id(
+    context: &InvocationContext,
+    request_id: &str,
+    model_round: u32,
+    outcome: AgentModelRoundOutcome,
+    timestamp_unix_ms: u64,
+) -> String {
+    let outcome = match outcome {
+        AgentModelRoundOutcome::ResponseReceived => "response_received",
+        AgentModelRoundOutcome::ProviderFailed => "provider_failed",
+        AgentModelRoundOutcome::BudgetRejected => "budget_rejected",
+        AgentModelRoundOutcome::ResponseRejected => "response_rejected",
+    };
+    let mut digest = Sha256::new();
+    for identity in [
+        context.node_id.as_str(),
+        context.channel_id.as_str(),
+        context.invocation_id.as_str(),
+        context.correlation_id.as_deref().unwrap_or_default(),
+        request_id,
+        outcome,
+    ] {
+        digest.update(identity.as_bytes());
+        digest.update([0]);
+    }
+    digest.update(model_round.to_be_bytes());
     digest.update(timestamp_unix_ms.to_be_bytes());
     format!("{:x}", digest.finalize())
 }

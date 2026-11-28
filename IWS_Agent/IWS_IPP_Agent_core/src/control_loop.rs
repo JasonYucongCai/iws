@@ -9,7 +9,10 @@ use iws_agent_tools::ToolProvider;
 use iws_agentic::manifest::{AgentManifest, UntrustedInputKind};
 use iws_agentic::prompt::{PromptSegment, PromptSource, manifest_declares_untrusted_input};
 use iws_agentic::workflow::WorkflowState;
-use iws_ipp_runtime::ports::{AgentToolAuditEvent, AgentToolAuditStatus, AuditStore, ObjectFault};
+use iws_ipp_runtime::ports::{
+    AgentModelRoundOutcome, AgentModelUsageProvenance, AgentToolAuditEvent, AgentToolAuditStatus,
+    AuditStore, ObjectFault,
+};
 use iws_ipp_runtime::records::InvocationContext;
 use iws_llm::turns::{ModelTool, ModelTurn, ToolCall, TurnMessage};
 use iws_llm::{FinishReason, ModelBackend, ModelRequest, ModelResponse, TokenUsage};
@@ -21,7 +24,9 @@ pub use crate::executor_guardrail::{AgentMode, BROWSER_TURN_CONTROL, TURN_OBSERV
 use crate::executor_guardrail::{
     MAX_MODEL_CONTEXT_BYTES,
     MAX_MODEL_TOOL_DEFINITION_BYTES,
+    ModelRoundAudit,
     ToolRouting,
+    append_model_round_audit_event,
     append_tool_audit_event,
     bounded_round_request_id,
     collect_model_tool_definitions,
@@ -539,6 +544,7 @@ impl AgentRuntime {
         validate_request_id(&request.request_id)?;
         validate_model_id(&request.model_id)?;
         validate_scope(scope)?;
+        let backend_identity = backend.identity();
         request.max_output_tokens = request
             .max_output_tokens
             .min(backend.max_output_tokens().unwrap_or(u32::MAX));
@@ -702,16 +708,130 @@ impl AgentRuntime {
             if let Some(observer) = &observer {
                 observer.model_round(step + 1);
             }
-            let turn = backend
+            let turn = match backend
                 .complete_turn(ModelTurn {
                     request: sampling.clone(),
                     tools: tools.clone(),
                     conversation: conversation.clone(),
                 })
                 .await
-                .map_err(|error| fault(&format!("LLM_{}", crate::llm_fault_code(&error))))?;
+            {
+                Ok(turn) => turn,
+                Err(error) => {
+                    let detail_code = format!("LLM_{}", crate::llm_fault_code(&error));
+                    append_model_round_audit_event(
+                        self.audit.as_deref(),
+                        audit_context,
+                        ModelRoundAudit {
+                            backend_id: backend.backend_id(),
+                            backend_identity: &backend_identity,
+                            model_id: &sampling.model_id,
+                            model_request_id: &sampling.request_id,
+                            model_round: step + 1,
+                            reported_usage: None,
+                            charged_usage: None,
+                            cumulative_usage: Some(&usage),
+                            usage_provenance: AgentModelUsageProvenance::Unavailable,
+                            outcome: AgentModelRoundOutcome::ProviderFailed,
+                            detail_code: Some(&detail_code),
+                        },
+                    )
+                    .await?;
+                    return Err(fault(&detail_code));
+                }
+            };
             if turn.response.request_id != sampling.request_id {
+                append_model_round_audit_event(
+                    self.audit.as_deref(),
+                    audit_context,
+                    ModelRoundAudit {
+                        backend_id: backend.backend_id(),
+                        backend_identity: &backend_identity,
+                        model_id: &sampling.model_id,
+                        model_request_id: &sampling.request_id,
+                        model_round: step + 1,
+                        reported_usage: None,
+                        charged_usage: None,
+                        cumulative_usage: Some(&usage),
+                        usage_provenance: AgentModelUsageProvenance::Unavailable,
+                        outcome: AgentModelRoundOutcome::ResponseRejected,
+                        detail_code: Some("AGENT_RESPONSE_IDENTITY"),
+                    },
+                )
+                .await?;
                 return Err(fault("AGENT_RESPONSE_IDENTITY"));
+            }
+            let reported_usage = turn.response.usage.clone();
+            let usage_provenance = if reported_usage.is_some() {
+                AgentModelUsageProvenance::ProviderReported
+            } else {
+                AgentModelUsageProvenance::ConservativeFallback
+            };
+            let charged = reported_usage
+                .clone()
+                .unwrap_or_else(|| fallback_token_usage(prompt_bound, sampling.max_output_tokens));
+            let next_usage = usage
+                .input_tokens
+                .checked_add(charged.input_tokens)
+                .and_then(|input_tokens| {
+                    usage
+                        .output_tokens
+                        .checked_add(charged.output_tokens)
+                        .map(|output_tokens| TokenUsage {
+                            input_tokens,
+                            output_tokens,
+                        })
+                });
+            let budget_exceeded = validate_output_token_usage(&charged, sampling.max_output_tokens)
+                .is_err()
+                || next_usage
+                    .as_ref()
+                    .and_then(total_tokens)
+                    .is_none_or(|tokens| tokens > token_budget);
+            let response_detail_code =
+                if turn.response.content.len() > crate::MAX_MODEL_RESPONSE_BYTES {
+                    Some("AGENT_RESPONSE_LIMIT")
+                } else if !supports_tool_calls && !turn.tool_calls.is_empty() {
+                    Some("AGENT_UNSUPPORTED_BACKEND_TOOL_CALL")
+                } else {
+                    match turn.response.finish_reason {
+                        FinishReason::Length => Some("LLM_OUTPUT_TRUNCATED"),
+                        FinishReason::Refusal => Some("LLM_OUTPUT_REFUSED"),
+                        FinishReason::Stop => None,
+                    }
+                };
+            let outcome = if budget_exceeded {
+                AgentModelRoundOutcome::BudgetRejected
+            } else if response_detail_code.is_some() {
+                AgentModelRoundOutcome::ResponseRejected
+            } else {
+                AgentModelRoundOutcome::ResponseReceived
+            };
+            let detail_code = if budget_exceeded {
+                Some("AGENT_TOKEN_BUDGET")
+            } else {
+                response_detail_code
+            };
+            append_model_round_audit_event(
+                self.audit.as_deref(),
+                audit_context,
+                ModelRoundAudit {
+                    backend_id: backend.backend_id(),
+                    backend_identity: &backend_identity,
+                    model_id: &sampling.model_id,
+                    model_request_id: &sampling.request_id,
+                    model_round: step + 1,
+                    reported_usage: reported_usage.as_ref(),
+                    charged_usage: Some(&charged),
+                    cumulative_usage: next_usage.as_ref(),
+                    usage_provenance,
+                    outcome,
+                    detail_code,
+                },
+            )
+            .await?;
+            if budget_exceeded {
+                return Err(fault("AGENT_TOKEN_BUDGET"));
             }
             if turn.response.content.len() > crate::MAX_MODEL_RESPONSE_BYTES {
                 return Err(fault("AGENT_RESPONSE_LIMIT"));
@@ -719,24 +839,7 @@ impl AgentRuntime {
             if !supports_tool_calls && !turn.tool_calls.is_empty() {
                 return Err(fault("AGENT_UNSUPPORTED_BACKEND_TOOL_CALL"));
             }
-            let charged =
-                turn.response.usage.clone().unwrap_or_else(|| {
-                    fallback_token_usage(prompt_bound, sampling.max_output_tokens)
-                });
-            validate_output_token_usage(&charged, sampling.max_output_tokens)?;
-            let Some(input_tokens) = usage.input_tokens.checked_add(charged.input_tokens) else {
-                return Err(fault("AGENT_TOKEN_BUDGET"));
-            };
-            let Some(output_tokens) = usage.output_tokens.checked_add(charged.output_tokens) else {
-                return Err(fault("AGENT_TOKEN_BUDGET"));
-            };
-            let next_usage = TokenUsage {
-                input_tokens,
-                output_tokens,
-            };
-            if total_tokens(&next_usage).is_none_or(|tokens| tokens > token_budget) {
-                return Err(fault("AGENT_TOKEN_BUDGET"));
-            }
+            let next_usage = next_usage.ok_or_else(|| fault("AGENT_TOKEN_BUDGET"))?;
             usage = next_usage;
             match turn.response.finish_reason {
                 FinishReason::Length => return Err(fault("LLM_OUTPUT_TRUNCATED")),

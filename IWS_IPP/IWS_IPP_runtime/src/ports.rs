@@ -135,6 +135,115 @@ impl AgentToolAuditEvent {
     }
 }
 
+pub const MAX_AGENT_MODEL_ROUND_AUDIT_EVENT_BYTES: usize = 16 * 1024;
+const MAX_AGENT_MODEL_ROUND_AUDIT_IDENTIFIER_BYTES: usize = 1_024;
+const MAX_AGENT_MODEL_ROUND_AUDIT_DETAIL_CODE_BYTES: usize = 64;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentModelUsageProvenance {
+    ProviderReported,
+    ConservativeFallback,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentModelRoundOutcome {
+    ResponseReceived,
+    ProviderFailed,
+    BudgetRejected,
+    ResponseRejected,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentModelTokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+/// Bounded model-round evidence; prompts, outputs, continuations, and credentials are excluded.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentModelRoundAuditEvent {
+    pub event_id: String,
+    pub node_id: String,
+    pub channel_id: String,
+    pub invocation_id: String,
+    pub session_id: Option<String>,
+    pub model_request_id: String,
+    pub model_round: u32,
+    pub backend_id: String,
+    pub provider_id: Option<String>,
+    pub model_id: String,
+    pub model_revision: Option<String>,
+    pub api_contract_id: Option<String>,
+    pub api_version: Option<String>,
+    pub usage_provenance: AgentModelUsageProvenance,
+    pub reported_usage: Option<AgentModelTokenUsage>,
+    pub charged_usage: Option<AgentModelTokenUsage>,
+    pub cumulative_usage: Option<AgentModelTokenUsage>,
+    pub outcome: AgentModelRoundOutcome,
+    pub detail_code: Option<String>,
+    pub timestamp_unix_ms: u64,
+}
+
+impl AgentModelRoundAuditEvent {
+    pub fn validate(&self) -> Result<(), AuditFault> {
+        let valid_identifier = |value: &str| {
+            !value.trim().is_empty() && value.len() <= MAX_AGENT_MODEL_ROUND_AUDIT_IDENTIFIER_BYTES
+        };
+        let valid_optional_identifier = |value: Option<&str>| value.is_none_or(valid_identifier);
+        let usage_is_consistent = match self.usage_provenance {
+            AgentModelUsageProvenance::ProviderReported => {
+                self.reported_usage.is_some() && self.reported_usage == self.charged_usage
+            }
+            AgentModelUsageProvenance::ConservativeFallback => {
+                self.reported_usage.is_none() && self.charged_usage.is_some()
+            }
+            AgentModelUsageProvenance::Unavailable => {
+                self.reported_usage.is_none() && self.charged_usage.is_none()
+            }
+        };
+        if !valid_identifier(&self.event_id)
+            || !valid_identifier(&self.node_id)
+            || !valid_identifier(&self.channel_id)
+            || !valid_identifier(&self.invocation_id)
+            || !valid_optional_identifier(self.session_id.as_deref())
+            || !valid_identifier(&self.model_request_id)
+            || self.model_round == 0
+            || !valid_identifier(&self.backend_id)
+            || !valid_optional_identifier(self.provider_id.as_deref())
+            || !valid_identifier(&self.model_id)
+            || !valid_optional_identifier(self.model_revision.as_deref())
+            || !valid_optional_identifier(self.api_contract_id.as_deref())
+            || !valid_optional_identifier(self.api_version.as_deref())
+            || !usage_is_consistent
+            || self.detail_code.as_deref().is_some_and(|code| {
+                code.is_empty()
+                    || code.len() > MAX_AGENT_MODEL_ROUND_AUDIT_DETAIL_CODE_BYTES
+                    || !code.bytes().all(|byte| {
+                        byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'
+                    })
+            })
+            || (self.outcome == AgentModelRoundOutcome::ResponseReceived
+                && self.detail_code.is_some())
+            || (self.outcome != AgentModelRoundOutcome::ResponseReceived
+                && self.detail_code.is_none())
+        {
+            return Err(AuditFault::Rejected);
+        }
+        let encoded_size = serde_json::to_vec(self)
+            .map_err(|_| AuditFault::Rejected)?
+            .len();
+        if encoded_size > MAX_AGENT_MODEL_ROUND_AUDIT_EVENT_BYTES {
+            return Err(AuditFault::Rejected);
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 pub trait AuditStore: Send + Sync {
     async fn append(&self, event: AuditEvent) -> Result<AuditReceipt, AuditFault>;
@@ -143,6 +252,14 @@ pub trait AuditStore: Send + Sync {
     async fn append_agent_tool_event(
         &self,
         _event: AgentToolAuditEvent,
+    ) -> Result<AuditReceipt, AuditFault> {
+        Err(AuditFault::Unavailable)
+    }
+
+    /// Stores bounded Agent model-round evidence in the same integrity chain.
+    async fn append_agent_model_round_event(
+        &self,
+        _event: AgentModelRoundAuditEvent,
     ) -> Result<AuditReceipt, AuditFault> {
         Err(AuditFault::Unavailable)
     }

@@ -51,6 +51,15 @@ pub struct TokenUsage {
     pub output_tokens: u64,
 }
 
+/// Non-secret binding metadata; absent values mean the adapter cannot establish them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ModelBackendIdentity {
+    pub provider_id: Option<String>,
+    pub model_revision: Option<String>,
+    pub api_contract_id: Option<String>,
+    pub api_version: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendCapabilities {
@@ -90,6 +99,9 @@ pub enum ModelFault {
 #[async_trait]
 pub trait ModelBackend: Send + Sync {
     fn backend_id(&self) -> &str;
+    fn identity(&self) -> ModelBackendIdentity {
+        ModelBackendIdentity::default()
+    }
     fn capabilities(&self) -> BackendCapabilities;
     fn max_output_tokens(&self) -> Option<u32> {
         None
@@ -988,6 +1000,20 @@ impl OpenAiCompatibleBackend {
 impl ModelBackend for OpenAiCompatibleBackend {
     fn backend_id(&self) -> &str {
         &self.config.backend_id
+    }
+
+    fn identity(&self) -> ModelBackendIdentity {
+        ModelBackendIdentity {
+            provider_id: Some("openai-compatible".to_owned()),
+            api_contract_id: Some(
+                match self.config.api_type {
+                    ApiType::Responses => "openai-compatible.responses",
+                    ApiType::ChatCompletions => "openai-compatible.chat-completions",
+                }
+                .to_owned(),
+            ),
+            ..ModelBackendIdentity::default()
+        }
     }
 
     fn capabilities(&self) -> BackendCapabilities {

@@ -4,11 +4,13 @@ use iws_agent_advanced_tools::{AgentAdvancedTools, CompositeToolProvider};
 use iws_agent_tools::{ReplayPolicy, ToolDescriptor};
 use iws_agentic::manifest::{ReplayPolicy as ManifestReplay, ToolContract};
 use iws_ipp_runtime::ports::{
-    AgentToolAuditEvent, AgentToolAuditStatus, AuditEvent, AuditFault, AuditReceipt, AuditStore,
+    AgentModelRoundAuditEvent, AgentModelRoundOutcome, AgentModelTokenUsage,
+    AgentModelUsageProvenance, AgentToolAuditEvent, AgentToolAuditStatus, AuditEvent, AuditFault,
+    AuditReceipt, AuditStore,
 };
 use iws_ipp_runtime::records::{InputOrigin, InvocationContext, ObjectRequest};
 use iws_llm::turns::TurnResponse;
-use iws_llm::{BackendCapabilities, ModelFault};
+use iws_llm::{BackendCapabilities, ModelBackendIdentity, ModelFault};
 use serde_json::{Value, json};
 use std::sync::Barrier;
 use std::sync::Mutex as StdMutex;
@@ -58,6 +60,7 @@ struct ScriptedBackend {
     observed: Mutex<Vec<(Vec<PromptSegment>, Vec<String>, Vec<TurnMessage>)>>,
     request_ids: Mutex<Vec<String>>,
     usage: TokenUsage,
+    reported_usages: Mutex<VecDeque<Option<TokenUsage>>>,
     response_content: String,
     response_contents: Mutex<VecDeque<String>>,
     response_finish_reason: FinishReason,
@@ -69,6 +72,13 @@ struct ScriptedBackend {
 impl ModelBackend for ScriptedBackend {
     fn backend_id(&self) -> &str {
         "scripted"
+    }
+    fn identity(&self) -> ModelBackendIdentity {
+        ModelBackendIdentity {
+            provider_id: Some("scripted-provider".to_owned()),
+            api_contract_id: Some("scripted.v1".to_owned()),
+            ..ModelBackendIdentity::default()
+        }
     }
     fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities {
@@ -118,12 +128,18 @@ impl ModelBackend for ScriptedBackend {
             .await
             .pop_front()
             .unwrap_or_else(|| self.response_content.clone());
+        let usage = self
+            .reported_usages
+            .lock()
+            .await
+            .pop_front()
+            .unwrap_or_else(|| Some(self.usage.clone()));
         Ok(TurnResponse {
             response: ModelResponse {
                 request_id: turn.request.request_id,
                 content,
                 finish_reason: self.response_finish_reason,
-                usage: Some(self.usage.clone()),
+                usage,
             },
             tool_calls: calls,
             continuation: self.continuation.clone(),
@@ -547,6 +563,7 @@ async fn fixture(
             input_tokens: 10,
             output_tokens: 10,
         },
+        reported_usages: Mutex::new(VecDeque::new()),
         response_content: "Verified".to_owned(),
         response_contents: Mutex::new(VecDeque::new()),
         response_finish_reason: FinishReason::Stop,
@@ -915,9 +932,10 @@ async fn direct_runtime_respects_backend_and_caller_output_limits() {
 
 #[tokio::test]
 async fn direct_runtime_rejects_reported_output_overrun_before_tool_dispatch() {
-    let (mut runtime, mut manifest, mut backend, request) =
+    let (mut runtime, mut manifest, mut backend, mut request) =
         fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
     manifest.execution_budget.max_tokens = Some(1_000_000);
+    request.request_id = "invocation-1".to_owned();
     backend.usage.output_tokens = u64::from(request.max_output_tokens) + 1;
     let descriptors = runtime.tools.descriptors().to_vec();
     let invocations = Arc::new(AtomicUsize::new(0));
@@ -925,10 +943,20 @@ async fn direct_runtime_rejects_reported_output_overrun_before_tool_dispatch() {
         descriptors,
         invocations: Arc::clone(&invocations),
     });
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let context = tool_audit_context();
     let control = TurnControl::default();
 
     let error = runtime
-        .run(request, &manifest, &backend, "session", control.clone())
+        .with_audit_store(audit.clone())
+        .run_with_context(
+            request,
+            &manifest,
+            &backend,
+            "session",
+            control.clone(),
+            &context,
+        )
         .await
         .expect_err("usage above the per-call output limit must be rejected");
 
@@ -939,6 +967,28 @@ async fn direct_runtime_rejects_reported_output_overrun_before_tool_dispatch() {
         backend.requested_output_tokens.lock().await.as_slice(),
         &[64]
     );
+    let model_events = audit.model_events();
+    assert_eq!(model_events.len(), 1);
+    assert_eq!(
+        model_events[0].outcome,
+        AgentModelRoundOutcome::BudgetRejected
+    );
+    assert_eq!(
+        model_events[0].usage_provenance,
+        AgentModelUsageProvenance::ProviderReported
+    );
+    assert_eq!(
+        model_events[0].detail_code.as_deref(),
+        Some("AGENT_TOKEN_BUDGET")
+    );
+    assert_eq!(
+        model_events[0]
+            .reported_usage
+            .as_ref()
+            .map(|usage| usage.output_tokens),
+        Some(u64::from(backend.requested_output_tokens.lock().await[0]) + 1)
+    );
+    assert!(audit.events().is_empty());
 }
 
 #[tokio::test]
@@ -2161,12 +2211,22 @@ impl TurnObserver for ToolResultObserver {
 #[derive(Default)]
 struct RecordingToolAuditStore {
     events: StdMutex<Vec<AgentToolAuditEvent>>,
+    model_events: StdMutex<Vec<AgentModelRoundAuditEvent>>,
     fail_status: Option<AgentToolAuditStatus>,
+    fail_model_round: bool,
+    next_sequence: AtomicUsize,
 }
 
 impl RecordingToolAuditStore {
     fn events(&self) -> Vec<AgentToolAuditEvent> {
         self.events.lock().expect("audit event lock").clone()
+    }
+
+    fn model_events(&self) -> Vec<AgentModelRoundAuditEvent> {
+        self.model_events
+            .lock()
+            .expect("model audit event lock")
+            .clone()
     }
 }
 
@@ -2185,7 +2245,25 @@ impl AuditStore for RecordingToolAuditStore {
             return Err(AuditFault::Unavailable);
         }
         let mut events = self.events.lock().expect("audit event lock");
-        let sequence = events.len() as u64 + 1;
+        let sequence = self.next_sequence.fetch_add(1, Ordering::SeqCst) as u64 + 1;
+        events.push(event);
+        Ok(AuditReceipt {
+            sequence,
+            event_digest: format!("digest-{sequence}"),
+            previous_digest: None,
+        })
+    }
+
+    async fn append_agent_model_round_event(
+        &self,
+        event: AgentModelRoundAuditEvent,
+    ) -> Result<AuditReceipt, AuditFault> {
+        event.validate()?;
+        if self.fail_model_round {
+            return Err(AuditFault::Unavailable);
+        }
+        let mut events = self.model_events.lock().expect("model audit event lock");
+        let sequence = self.next_sequence.fetch_add(1, Ordering::SeqCst) as u64 + 1;
         events.push(event);
         Ok(AuditReceipt {
             sequence,
@@ -2286,6 +2364,139 @@ async fn scripted_tool_turn_audits_authorization_and_final_disposition_without_p
 }
 
 #[tokio::test]
+async fn model_round_audit_reconciles_usage_and_excludes_private_payloads() {
+    let (runtime, manifest, mut backend, mut request) =
+        fixture(AgentKind::Grok, "memory_read", AgentMode::Agent).await;
+    request.request_id = "invocation-1".to_owned();
+    *backend.turns.lock().await = VecDeque::from([
+        vec![ToolCall {
+            call_id: "call-1".to_owned(),
+            tool_id: "memory_read".to_owned(),
+            arguments: json!({"key": "private-argument-marker"}),
+        }],
+        vec![ToolCall {
+            call_id: "call-2".to_owned(),
+            tool_id: "task_complete".to_owned(),
+            arguments: json!({
+                "summary": "done",
+                "verification": "private-verification-marker"
+            }),
+        }],
+        Vec::new(),
+    ]);
+    *backend.reported_usages.lock().await = VecDeque::from([
+        Some(TokenUsage {
+            input_tokens: 10,
+            output_tokens: 5,
+        }),
+        None,
+        Some(TokenUsage {
+            input_tokens: 20,
+            output_tokens: 7,
+        }),
+    ]);
+    *backend.response_contents.lock().await = VecDeque::from([
+        "intermediate-response-marker".to_owned(),
+        "completion-response-marker".to_owned(),
+        "Final answer".to_owned(),
+    ]);
+    backend.continuation = json!({"private_reasoning": "private-reasoning-marker"});
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let context = tool_audit_context();
+
+    let response = runtime
+        .with_audit_store(audit.clone())
+        .run_with_context(
+            request,
+            &manifest,
+            &backend,
+            "session-1",
+            TurnControl::default(),
+            &context,
+        )
+        .await
+        .expect("all model rounds and tool calls complete");
+
+    let events = audit.model_events();
+    assert_eq!(events.len(), 3);
+    assert_eq!(response.request_id, "invocation-1:2");
+    for (index, event) in events.iter().enumerate() {
+        assert_eq!(event.model_round, index as u32 + 1);
+        assert_eq!(event.model_request_id, format!("invocation-1:{index}"));
+        assert_eq!(event.provider_id.as_deref(), Some("scripted-provider"));
+        assert_eq!(event.api_contract_id.as_deref(), Some("scripted.v1"));
+        assert_eq!(event.model_id, "test");
+        assert!(event.model_revision.is_none());
+        assert!(event.api_version.is_none());
+    }
+    assert_eq!(
+        events[0].usage_provenance,
+        AgentModelUsageProvenance::ProviderReported
+    );
+    assert_eq!(
+        events[0].reported_usage,
+        Some(AgentModelTokenUsage {
+            input_tokens: 10,
+            output_tokens: 5,
+        })
+    );
+    assert_eq!(
+        events[1].usage_provenance,
+        AgentModelUsageProvenance::ConservativeFallback
+    );
+    assert!(events[1].reported_usage.is_none());
+    let requested_output_tokens = backend.requested_output_tokens.lock().await.clone();
+    assert_eq!(
+        events[1]
+            .charged_usage
+            .as_ref()
+            .map(|usage| usage.output_tokens),
+        requested_output_tokens
+            .get(1)
+            .map(|tokens| u64::from(*tokens))
+    );
+    assert_eq!(
+        events[2].reported_usage,
+        Some(AgentModelTokenUsage {
+            input_tokens: 20,
+            output_tokens: 7,
+        })
+    );
+    let final_usage = response.usage.expect("final response has aggregate usage");
+    assert_eq!(
+        events[2].cumulative_usage,
+        Some(AgentModelTokenUsage {
+            input_tokens: final_usage.input_tokens,
+            output_tokens: final_usage.output_tokens,
+        })
+    );
+    assert_eq!(
+        backend.request_ids.lock().await.as_slice(),
+        events
+            .iter()
+            .map(|event| event.model_request_id.clone())
+            .collect::<Vec<_>>()
+    );
+
+    let serialized = format!(
+        "{}{}",
+        serde_json::to_string(&events).expect("model audit events serialize"),
+        serde_json::to_string(&audit.events()).expect("tool audit events serialize")
+    );
+    for private_value in [
+        "intermediate-response-marker",
+        "completion-response-marker",
+        "private-reasoning-marker",
+        "private-argument-marker",
+        "private-verification-marker",
+    ] {
+        assert!(!serialized.contains(private_value));
+    }
+    assert!(!serialized.contains("\"continuation\""));
+    assert!(!serialized.contains("\"prompt\""));
+}
+
+#[tokio::test]
 async fn denied_tool_authorization_is_audited_without_invoking_the_tool() {
     let (mut runtime, manifest, backend, request) =
         fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
@@ -2338,6 +2549,7 @@ async fn audit_failure_before_tool_invocation_fails_closed() {
     let audit = Arc::new(RecordingToolAuditStore {
         events: StdMutex::new(Vec::new()),
         fail_status: Some(AgentToolAuditStatus::AuthorizationAllowed),
+        ..RecordingToolAuditStore::default()
     });
     let context = tool_audit_context();
     let error = runtime
@@ -2356,6 +2568,42 @@ async fn audit_failure_before_tool_invocation_fails_closed() {
     assert_eq!(error.code, "AGENT_TOOL_AUDIT_FAILED");
     assert!(invocations.lock().await.is_empty());
     assert!(audit.events().is_empty());
+}
+
+#[tokio::test]
+async fn model_round_audit_failure_blocks_model_proposed_tool_dispatch() {
+    let (mut runtime, manifest, backend, mut request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    request.request_id = "invocation-1".to_owned();
+    let invocations = Arc::new(Mutex::new(Vec::new()));
+    let inner = Arc::clone(&runtime.tools);
+    runtime.tools = Arc::new(RecordingDenyToolProvider {
+        inner,
+        invocations: Arc::clone(&invocations),
+    });
+    let audit = Arc::new(RecordingToolAuditStore {
+        fail_model_round: true,
+        ..RecordingToolAuditStore::default()
+    });
+    let context = tool_audit_context();
+
+    let error = runtime
+        .with_audit_store(audit.clone())
+        .run_with_context(
+            request,
+            &manifest,
+            &backend,
+            "session-1",
+            TurnControl::default(),
+            &context,
+        )
+        .await
+        .expect_err("model evidence persistence failure prevents tool dispatch");
+
+    assert_eq!(error.code, "AGENT_MODEL_AUDIT_FAILED");
+    assert!(invocations.lock().await.is_empty());
+    assert!(audit.events().is_empty());
+    assert!(audit.model_events().is_empty());
 }
 
 #[tokio::test]

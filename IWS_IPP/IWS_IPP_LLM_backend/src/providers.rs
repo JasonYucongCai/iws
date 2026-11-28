@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 
 use crate::turns::{ModelTurn, ToolCall, TurnMessage, TurnResponse};
 use crate::{
-    BackendCapabilities, FinishReason, ModelBackend, ModelBackendConfigurationError, ModelFault,
-    ModelRequest, ModelResponse, OpenAiCompatibleBackend, OpenAiCompatibleConfig, TokenUsage,
+    BackendCapabilities, FinishReason, ModelBackend, ModelBackendConfigurationError,
+    ModelBackendIdentity, ModelFault, ModelRequest, ModelResponse, OpenAiCompatibleBackend,
+    OpenAiCompatibleConfig, TokenUsage,
 };
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -658,6 +659,19 @@ impl ModelBackend for ProviderBackend {
         &self.transport.config.backend_id
     }
 
+    fn identity(&self) -> ModelBackendIdentity {
+        let api_contract_id = match (self.kind, self.transport.config.api_type) {
+            (ProviderKind::Anthropic, ApiType::ChatCompletions) => "anthropic.messages",
+            (_, ApiType::Responses) => "openai-compatible.responses",
+            (_, ApiType::ChatCompletions) => "openai-compatible.chat-completions",
+        };
+        ModelBackendIdentity {
+            provider_id: Some(self.kind.vendor().to_owned()),
+            api_contract_id: Some(api_contract_id.to_owned()),
+            ..ModelBackendIdentity::default()
+        }
+    }
+
     fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities {
             buffered_output: true,
@@ -771,12 +785,22 @@ fn decode_with_api_type(
             .get("usage")
             .filter(|usage| !usage.is_null())
             .map(|usage| {
+                let mut input_tokens = usage["input_tokens"]
+                    .as_u64()
+                    .ok_or(ModelFault::InvalidResponse)?;
+                for field in ["cache_read_input_tokens", "cache_creation_input_tokens"] {
+                    let cache_tokens = usage
+                        .get(field)
+                        .filter(|value| !value.is_null())
+                        .map(|value| value.as_u64().ok_or(ModelFault::InvalidResponse))
+                        .transpose()?
+                        .unwrap_or_default();
+                    input_tokens = input_tokens
+                        .checked_add(cache_tokens)
+                        .ok_or(ModelFault::InvalidResponse)?;
+                }
                 Ok(TokenUsage {
-                    input_tokens: usage["input_tokens"]
-                        .as_u64()
-                        .ok_or(ModelFault::InvalidResponse)?
-                        .saturating_add(usage["cache_read_input_tokens"].as_u64().unwrap_or(0))
-                        .saturating_add(usage["cache_creation_input_tokens"].as_u64().unwrap_or(0)),
+                    input_tokens,
                     output_tokens: usage["output_tokens"]
                         .as_u64()
                         .ok_or(ModelFault::InvalidResponse)?,
@@ -991,6 +1015,53 @@ mod tests {
             Arc::new(TestSecret),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn provider_identity_preserves_binding_without_claiming_unpinned_versions() {
+        let backend = backend(
+            ProviderKind::Deepseek,
+            "http://127.0.0.1:8792/v1".to_owned(),
+        );
+
+        assert_eq!(
+            backend.identity(),
+            ModelBackendIdentity {
+                provider_id: Some("deepseek".to_owned()),
+                model_revision: None,
+                api_contract_id: Some("openai-compatible.chat-completions".to_owned()),
+                api_version: None,
+            }
+        );
+    }
+
+    #[test]
+    fn anthropic_cache_usage_rejects_malformed_or_overflowing_counts() {
+        for usage in [
+            json!({
+                "input_tokens": u64::MAX,
+                "cache_read_input_tokens": 1,
+                "output_tokens": 1
+            }),
+            json!({
+                "input_tokens": 1,
+                "cache_creation_input_tokens": "1",
+                "output_tokens": 1
+            }),
+        ] {
+            let error = decode(
+                ProviderKind::Anthropic,
+                "round-1",
+                json!({
+                    "content": [{"type": "text", "text": "ok"}],
+                    "stop_reason": "end_turn",
+                    "usage": usage
+                }),
+            )
+            .expect_err("invalid cache usage is not reported as a successful total");
+
+            assert_eq!(error, ModelFault::InvalidResponse);
+        }
     }
 
     fn turn() -> ModelTurn {

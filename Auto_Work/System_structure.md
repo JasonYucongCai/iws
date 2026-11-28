@@ -46,6 +46,7 @@
 - [Persisted turn diagnostics](../IWS_Agent/IWS_IPP_Agent_chat_history/src/lib.rs) and [SQLite history](../IWS_System/IWS_System_utility/src/audit.rs) cap each serialized diagnostic at 65,536 bytes before insertion and reject oversized legacy BLOBs before application-level materialization; rejected snapshots do not change turn outcomes. The existing 500-record page cap remains, so the theoretical page maximum is 32 MiB.
 - [Agent finalization](../IWS_Agent/IWS_IPP_Agent_core/src/control_loop.rs) validates schema and nonblank content before committing `Completed`, but rechecks cancellation and queued steering around validation; steering accepted meanwhile reopens a bounded round, and invalid terminal output never transiently reports success.
 - [Agent tool audit](../IWS_Agent/IWS_IPP_Agent_core/src/executor_guardrail.rs) appends bounded, payload-free authorization and outcome events to the shared SQLite hash chain; audit failure blocks tool dispatch, while interrupted calls remain explicitly unknown.
+- [Agent model-round evidence](../IWS_Agent/IWS_IPP_Agent_core/src/control_loop.rs) appends bounded, content-free provider/model/API identity, request IDs, reported or conservative-fallback usage, and cumulative totals to the shared SQLite hash chain; unconfigured model revisions and API versions remain null.
 
 ## IWS Arsenals
 

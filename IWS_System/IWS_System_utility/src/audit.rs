@@ -11,8 +11,8 @@ use iws_agent_history::{
 };
 use iws_ipp::canonical::canonical_json;
 use iws_ipp_runtime::ports::{
-    AgentToolAuditEvent, AuditEvent, AuditFault, AuditReceipt, AuditStore,
-    MAX_AGENT_TOOL_AUDIT_EVENT_BYTES,
+    AgentModelRoundAuditEvent, AgentToolAuditEvent, AuditEvent, AuditFault, AuditReceipt,
+    AuditStore, MAX_AGENT_MODEL_ROUND_AUDIT_EVENT_BYTES, MAX_AGENT_TOOL_AUDIT_EVENT_BYTES,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -166,6 +166,30 @@ impl AuditStore for SqliteAuditStore {
         event.validate()?;
         let event_json = canonical_json(&event).map_err(|_| AuditFault::Rejected)?;
         if event_json.len() > MAX_AGENT_TOOL_AUDIT_EVENT_BYTES {
+            return Err(AuditFault::Rejected);
+        }
+        let (response_sender, response_receiver) = oneshot::channel();
+        self.sender
+            .send(WorkerMessage::AppendEncoded(
+                event.event_id,
+                event_json,
+                response_sender,
+            ))
+            .await
+            .map_err(|_| AuditFault::Unavailable)?;
+        response_receiver
+            .await
+            .map_err(|_| AuditFault::Unavailable)?
+            .map_err(|_| AuditFault::Unavailable)
+    }
+
+    async fn append_agent_model_round_event(
+        &self,
+        event: AgentModelRoundAuditEvent,
+    ) -> Result<AuditReceipt, AuditFault> {
+        event.validate()?;
+        let event_json = canonical_json(&event).map_err(|_| AuditFault::Rejected)?;
+        if event_json.len() > MAX_AGENT_MODEL_ROUND_AUDIT_EVENT_BYTES {
             return Err(AuditFault::Rejected);
         }
         let (response_sender, response_receiver) = oneshot::channel();
@@ -957,7 +981,9 @@ mod tests {
         SessionId, TurnDiagnostics, TurnOutcome, TurnOutcomeStatus,
     };
     use iws_ipp_runtime::ports::{
-        AgentToolAuditEvent, AgentToolAuditStatus, AuditEvent, AuditFault, AuditStage, AuditStore,
+        AgentModelRoundAuditEvent, AgentModelRoundOutcome, AgentModelTokenUsage,
+        AgentModelUsageProvenance, AgentToolAuditEvent, AgentToolAuditStatus, AuditEvent,
+        AuditFault, AuditStage, AuditStore,
     };
 
     use super::{AuditStoreError, SqliteAuditStore};
@@ -996,8 +1022,37 @@ mod tests {
         }
     }
 
+    fn model_round_event() -> AgentModelRoundAuditEvent {
+        let usage = AgentModelTokenUsage {
+            input_tokens: 10,
+            output_tokens: 4,
+        };
+        AgentModelRoundAuditEvent {
+            event_id: "agent-model-round-1".to_owned(),
+            node_id: "node".to_owned(),
+            channel_id: "assistant".to_owned(),
+            invocation_id: "invocation-1".to_owned(),
+            session_id: Some("session-1".to_owned()),
+            model_request_id: "invocation-1:0".to_owned(),
+            model_round: 1,
+            backend_id: "Deepseek".to_owned(),
+            provider_id: Some("deepseek".to_owned()),
+            model_id: "deepseek-flash".to_owned(),
+            model_revision: None,
+            api_contract_id: Some("openai-compatible.chat-completions".to_owned()),
+            api_version: None,
+            usage_provenance: AgentModelUsageProvenance::ProviderReported,
+            reported_usage: Some(usage),
+            charged_usage: Some(usage),
+            cumulative_usage: Some(usage),
+            outcome: AgentModelRoundOutcome::ResponseReceived,
+            detail_code: None,
+            timestamp_unix_ms: 1,
+        }
+    }
+
     #[tokio::test]
-    async fn agent_tool_events_share_the_persistent_hash_chain_without_payloads() {
+    async fn agent_tool_and_model_round_events_share_the_persistent_hash_chain_without_payloads() {
         let directory = tempfile::tempdir().expect("temporary directory is available");
         let database_path = directory.path().join("audit.sqlite3");
         let store = SqliteAuditStore::open(&database_path)
@@ -1016,13 +1071,22 @@ mod tests {
             tool.previous_digest.as_deref(),
             Some(invocation.event_digest.as_str())
         );
+        let model_round = store
+            .append_agent_model_round_event(model_round_event())
+            .await
+            .expect("Agent model-round event persists");
+        assert_eq!(model_round.sequence, tool.sequence + 1);
+        assert_eq!(
+            model_round.previous_digest.as_deref(),
+            Some(tool.event_digest.as_str())
+        );
         assert_eq!(
             store
                 .verify_chain()
                 .await
                 .expect("combined audit chain verifies")
                 .sequence,
-            2
+            3
         );
 
         let connection =
@@ -1044,6 +1108,29 @@ mod tests {
         assert!(event.get("prompt").is_none());
         assert!(event.get("arguments").is_none());
         assert!(event.get("result").is_none());
+
+        let event_json: Vec<u8> = connection
+            .query_row(
+                "SELECT event_json FROM audit_events WHERE sequence = ?1",
+                [i64::try_from(model_round.sequence).unwrap()],
+                |row| row.get(0),
+            )
+            .expect("model-round event is stored");
+        let event: serde_json::Value =
+            serde_json::from_slice(&event_json).expect("model-round event JSON decodes");
+        assert_eq!(event["model_request_id"], "invocation-1:0");
+        assert_eq!(event["model_round"], 1);
+        assert_eq!(event["provider_id"], "deepseek");
+        assert_eq!(event["model_id"], "deepseek-flash");
+        assert_eq!(event["usage_provenance"], "provider_reported");
+        assert_eq!(event["reported_usage"]["input_tokens"], 10);
+        assert_eq!(event["cumulative_usage"]["output_tokens"], 4);
+        assert!(event["model_revision"].is_null());
+        assert!(event["api_version"].is_null());
+        assert!(event.get("prompt").is_none());
+        assert!(event.get("content").is_none());
+        assert!(event.get("continuation").is_none());
+        assert!(event.get("credential").is_none());
     }
 
     #[tokio::test]
@@ -1057,6 +1144,29 @@ mod tests {
 
         assert_eq!(
             store.append_agent_tool_event(event).await,
+            Err(AuditFault::Rejected)
+        );
+        assert_eq!(
+            store
+                .verify_chain()
+                .await
+                .expect("empty chain verifies")
+                .sequence,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_agent_model_round_metadata_is_rejected_without_append() {
+        let directory = tempfile::tempdir().expect("temporary directory is available");
+        let store = SqliteAuditStore::open(directory.path().join("audit.sqlite3"))
+            .await
+            .expect("audit database opens");
+        let mut event = model_round_event();
+        event.model_id = "X".repeat(1_025);
+
+        assert_eq!(
+            store.append_agent_model_round_event(event).await,
             Err(AuditFault::Rejected)
         );
         assert_eq!(
