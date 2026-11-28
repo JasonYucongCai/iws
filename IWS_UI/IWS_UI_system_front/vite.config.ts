@@ -18,7 +18,6 @@ export default defineConfig(({ mode }) => {
         allow: [
           ".",
           fileURLToPath(new URL("../../IWS_Aresenal/OCR_module_arsenal/OCR_module_representations", import.meta.url)),
-          fileURLToPath(new URL("../../IWS_Aresenal/cyber_security/cyber_security_representations", import.meta.url)),
           fileURLToPath(new URL("../../IWS_Aresenal/recursive_improvement/_representations", import.meta.url)),
           fileURLToPath(new URL("../../IWS_Aresenal/medical_image/_representations", import.meta.url)),
           fileURLToPath(new URL("../../IWS_Aresenal/multi_agent_constract/multi_agent_construct_representations", import.meta.url)),

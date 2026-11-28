@@ -115,7 +115,6 @@ beforeEach(() => {
   vi.mocked(api.decideTool).mockResolvedValue(undefined);
   vi.mocked(api.capabilities).mockResolvedValue([
     { id: "arsenal_ocr", enabled: false, available: true },
-    { id: "arsenal_cyber_security", enabled: false, available: true },
     { id: "spear_catalog", enabled: false, available: true },
     { id: "arsenal_recursive_improvement", enabled: false, available: true },
     { id: "arsenal_medical_image", enabled: false, available: true },
@@ -150,7 +149,6 @@ describe("session message requests", () => {
       ["News Monitor", "Open Local news monitor", "News Monitor", "News Monitor representation"],
       ["Knowledge Graph", "Open SI corpus graph", "Knowledge Graph", "Knowledge Graph representation"],
       ["SI Construct", "Open Corpus integrity verification", "SI Construct", "SI Construct representation"],
-      ["Cyber Security", "Open Cybersecurity local defense", "Cyber Security", "Cyber Security representation"],
     ]) {
       expect(within(workspaceNav).queryByRole("button", { name: navigation })).toBeNull();
       const open = await screen.findByRole("button", { name: openButton });
@@ -164,8 +162,6 @@ describe("session message requests", () => {
       fireEvent.click(screen.getByRole("button", { name: "Back to IPP capabilities" }));
     }
 
-    fireEvent.click(screen.getByRole("switch", { name: "Enable Cybersecurity local defense" }));
-    await waitFor(() => expect(api.setCapability).toHaveBeenCalledWith("arsenal_cyber_security", true));
   });
 
   it("runs bounded News Monitor, Knowledge Graph, and SI verification actions", async () => {
@@ -295,29 +291,6 @@ describe("session message requests", () => {
       expect(api.runCapability).toHaveBeenCalledWith("spear_catalog", "fetch:bls_cpi_2024"),
     );
     expect(await screen.findByText("BLS CPI capture report")).toBeTruthy();
-  });
-
-  it("runs the local Cyber Security capability with an inbox folder name", async () => {
-    vi.mocked(api.runCapability).mockResolvedValue({
-      text: "IWS Cyber Security - Local Audit\nStatus: complete",
-      review_required: true,
-    });
-    render(<App />);
-    expect(await screen.findByText(messageA.content)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Arsenal" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Open Cybersecurity local defense" }));
-    fireEvent.change(screen.getByLabelText("Local evidence selector"), {
-      target: { value: "directory:case_2026-11" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Audit local folder" }));
-    expect(api.runCapability).toHaveBeenCalledWith(
-      "arsenal_cyber_security",
-      "directory:case_2026-11",
-    );
-    expect(await screen.findByText(/Status: complete/)).toBeTruthy();
-    expect(
-      screen.getByText("Review the heuristic signals; no automated action was taken."),
-    ).toBeTruthy();
   });
 
   it("approves the pending manual tool call and shows the OCR result for that session", async () => {

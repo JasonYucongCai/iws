@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { Activity, Archive, ChartNoAxesCombined, Database, KeyRound, Network, Newspaper, PanelRightOpen, Pencil, Play, Plus, RefreshCw, ScanText, ShieldCheck, Sparkles, Trash2, UsersRound, Workflow, X } from "lucide-react";
+import { Activity, Archive, ChartNoAxesCombined, Database, KeyRound, Network, Newspaper, PanelRightOpen, Pencil, Play, Plus, RefreshCw, ScanText, Sparkles, Trash2, UsersRound, Workflow, X } from "lucide-react";
 
 import recursiveImprovementHtml from "../../../IWS_Aresenal/recursive_improvement/_representations/index.html?raw";
 import recursiveImprovementCss from "../../../IWS_Aresenal/recursive_improvement/_representations/styles.css?raw";
