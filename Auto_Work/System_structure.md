@@ -47,6 +47,7 @@
 - [Agent finalization](../IWS_Agent/IWS_IPP_Agent_core/src/control_loop.rs) validates schema and nonblank content before committing `Completed`, but rechecks cancellation and queued steering around validation; steering accepted meanwhile reopens a bounded round, and invalid terminal output never transiently reports success.
 - [Agent tool audit](../IWS_Agent/IWS_IPP_Agent_core/src/executor_guardrail.rs) appends bounded, payload-free authorization and outcome events to the shared SQLite hash chain; audit failure blocks tool dispatch, while interrupted calls remain explicitly unknown.
 - [Agent model-round evidence](../IWS_Agent/IWS_IPP_Agent_core/src/control_loop.rs) appends bounded, content-free provider/model/API identity, request IDs, reported or conservative-fallback usage, and cumulative totals to the shared SQLite hash chain; unconfigured model revisions and API versions remain null.
+- [Offline protocol evaluation v1](../IWS_Agent/IWS_IPP_Agent_core/src/offline_agent_evaluation_v1.json) drives five scripted cases on temporary workspaces and reports terminal outcomes, model steps, proposed/dispatched tool calls, and token totals against fixed limits; it is test-only and does not measure stochastic answer quality or gate activation.
 
 ## IWS Arsenals
 

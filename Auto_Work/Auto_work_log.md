@@ -1058,7 +1058,7 @@ list order. Unchecked items are pending; a GATED item is not ready to implement.
   defined deduplication result, and retrieval returns provenance. No scheduler,
   paid API, scraping service or automatic live recording in this task.
 
-- [ ] **IWS-042 | P1 | Create a small versioned offline agent evaluation set.**
+- [x] **IWS-042 | P1 | Create a small versioned offline agent evaluation set.**
   Depends: IWS-018, IWS-034.
   Owners: [family loop tests](../IWS_Agent/IWS_IPP_Agent_core/src/control_loop_tests.rs),
   [evaluation policy](../IWS_Kernel/Agentic_package/src/manifest.rs).
@@ -1067,6 +1067,12 @@ list order. Unchecked items are pending; a GATED item is not ready to implement.
   workspaces; distinguish protocol correctness from stochastic answer quality.
   Done: each case has an explicit expected outcome and reports steps/tool calls/
   token bounds. Live quality/cost benchmarks remain separately opt-in.
+  **Completed (2026-11-28):** Added the versioned test-only
+  [offline evaluation set](../IWS_Agent/IWS_IPP_Agent_core/src/offline_agent_evaluation_v1.json)
+  and scripted runner. Five Copilot/Grok cases use temporary workspaces and
+  check terminal outcomes, tool-result visibility, unchanged fixture files,
+  proposed/dispatched calls, and step/token ceilings. This is protocol evidence,
+  not answer-quality evidence or an activation gate.
 
 - [ ] **IWS-043 | P1 | Connect the declared evaluation gate to activation.**
   Depends: IWS-016, IWS-042.
@@ -6923,3 +6929,34 @@ need a separate contract decision.
   IWS-042 is now dependency-ready (IWS-018 and IWS-034 complete). IWS-020
   remains gated on IWS-013 and the channel/profile history-sharing decision;
   IWS-024 remains dependent on IWS-012/IWS-013.
+
+- 2026-11-28 (IWS-042): Re-read the To Do List and latest Log, IPP v0.3.0
+  Sections 5.5, 5.8, 6.3, 8.2, 10, 11 and Appendix A, Arsenal v0.0.3 (whose
+  body identifies itself as v0.0.2), Kernel instructions, README,
+  implementation report, and the applicable Agentic supplement. Confirmed
+  IWS-018 and IWS-034 complete; selected this dependency-ready Agent task.
+- Added `offline_agent_evaluation_v1.json` and a test runner for read-allowed/
+  edit-denied, tool-error, contradictory-evidence, incomplete-task, and verified
+  completion cases. Scripted local backends and temporary workspaces verify
+  terminal outcomes, tool-result visibility, unchanged files, proposed versus
+  dispatched calls, and reported input/output tokens against per-case budgets.
+  The set is test-only; no answer-quality benchmark, provider call, or activation
+  gate was added. IWS-043 remains a separate System-owned task.
+- Changed files: `IWS_Agent/IWS_IPP_Agent_core/src/control_loop_tests.rs`,
+  `IWS_Agent/IWS_IPP_Agent_core/src/offline_agent_evaluation_v1.json`,
+  `IWS_Agent/IWS_IPP_Agent_core/src/offline_evaluation_tests.rs`,
+  `Auto_Work/Auto_work_log.md`, and `Auto_Work/System_structure.md`.
+- Verification:
+  `cargo test --locked --offline --manifest-path 'D:\20261016 Information Welfare System\Cargo.toml' -p iws-agent-core offline_agent_evaluation_v1_covers_protocol_cases_within_bounds -- --nocapture`
+  passed all five cases. Reported totals were 2/2 steps, 2/2 proposed calls,
+  1 dispatched call, 40/65,536 tokens for edit denial; 2/2, 1/1, 1, 40/65,536
+  for tool error; 2/2, 2/2, 2, 40/65,536 for contradictory evidence; 4/4,
+  1/1, 1, 80/65,536 for incomplete Grok work; and 3/3, 2/2, 2, 60/65,536
+  for verified completion. `cargo test --locked --offline --manifest-path
+  'D:\20261016 Information Welfare System\Cargo.toml' -p iws-agent-core --quiet`
+  passed (162 tests). Crate formatting and `git diff --check` passed; the
+  existing unused `iws-system` workspace-dependency warning remains.
+- No kernel specification, supplement, runtime policy, manifest, dependency, or
+  lockfile changed. No live model/provider, MCP server, production database, or
+  SI corpus was used. Next dependency-ready task IWS-043 is System-owned;
+  IWS-020/021 remain blocked by their listed dependencies and decision gates.

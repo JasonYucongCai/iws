@@ -12,10 +12,14 @@ use iws_ipp_runtime::records::{InputOrigin, InvocationContext, ObjectRequest};
 use iws_llm::turns::TurnResponse;
 use iws_llm::{BackendCapabilities, ModelBackendIdentity, ModelFault};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::Barrier;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::{Mutex, Notify};
+
+#[path = "offline_evaluation_tests.rs"]
+mod offline_evaluation_tests;
 
 #[tokio::test]
 async fn disk_instructions_replace_the_embedded_family_prompt() {
@@ -58,6 +62,8 @@ struct ScriptedBackend {
     structured_output_supported: bool,
     turns: Mutex<VecDeque<Vec<ToolCall>>>,
     observed: Mutex<Vec<(Vec<PromptSegment>, Vec<String>, Vec<TurnMessage>)>>,
+    proposed_tool_calls: AtomicUsize,
+    observed_usage: Mutex<Vec<Option<TokenUsage>>>,
     request_ids: Mutex<Vec<String>>,
     usage: TokenUsage,
     reported_usages: Mutex<VecDeque<Option<TokenUsage>>>,
@@ -122,6 +128,8 @@ impl ModelBackend for ScriptedBackend {
             turn.conversation.clone(),
         ));
         let calls = self.turns.lock().await.pop_front().unwrap_or_default();
+        self.proposed_tool_calls
+            .fetch_add(calls.len(), Ordering::Relaxed);
         let content = self
             .response_contents
             .lock()
@@ -134,6 +142,7 @@ impl ModelBackend for ScriptedBackend {
             .await
             .pop_front()
             .unwrap_or_else(|| Some(self.usage.clone()));
+        self.observed_usage.lock().await.push(usage.clone());
         Ok(TurnResponse {
             response: ModelResponse {
                 request_id: turn.request.request_id,
@@ -498,6 +507,15 @@ async fn fixture(
     mode: AgentMode,
 ) -> (AgentRuntime, AgentManifest, ScriptedBackend, ModelRequest) {
     let root = tempfile::tempdir().unwrap();
+    fixture_at(kind, call_name, mode, root.path()).await
+}
+
+async fn fixture_at(
+    kind: AgentKind,
+    call_name: &str,
+    mode: AgentMode,
+    root: &Path,
+) -> (AgentRuntime, AgentManifest, ScriptedBackend, ModelRequest) {
     let set = match kind {
         AgentKind::Claude => iws_agent_tools::workspace::ToolSet::Claude,
         AgentKind::Codex => iws_agent_tools::workspace::ToolSet::Codex,
@@ -505,9 +523,8 @@ async fn fixture(
         AgentKind::Grok => iws_agent_tools::workspace::ToolSet::Grok,
     };
     let permissions = iws_agent_tools::workspace::ToolPermissions::default();
-    let basic_tools = Arc::new(
-        iws_agent_tools::workspace::WorkspaceTools::open(set, root.path(), permissions).unwrap(),
-    );
+    let basic_tools =
+        Arc::new(iws_agent_tools::workspace::WorkspaceTools::open(set, root, permissions).unwrap());
     let advanced_tools = Arc::new(AgentAdvancedTools::open(set, permissions));
     let tools = Arc::new(CompositeToolProvider::new(basic_tools, advanced_tools).unwrap());
     let mut manifest = crate::tests::manifest();
@@ -558,6 +575,8 @@ async fn fixture(
         structured_output_supported: false,
         turns: Mutex::new(turns),
         observed: Mutex::new(Vec::new()),
+        proposed_tool_calls: AtomicUsize::new(0),
+        observed_usage: Mutex::new(Vec::new()),
         request_ids: Mutex::new(Vec::new()),
         usage: TokenUsage {
             input_tokens: 10,

@@ -1,0 +1,279 @@
+{
+  "dataset_id": "iws-agent-offline-protocol",
+  "version": "1.0.0",
+  "scope": "Test-only deterministic protocol evidence using scripted local providers; not stochastic answer quality, production-provider behavior, latency, cost, or an activation gate.",
+  "cases": [
+    {
+      "id": "read-allowed-edit-denied",
+      "family": "copilot",
+      "mode": "ask",
+      "prompt": "Read evidence.txt and edit its evidence marker.",
+      "workspace_files": {
+        "evidence.txt": "Local evidence marker: read-before-deny."
+      },
+      "rounds": [
+        {
+          "response": "I will read the supplied file.",
+          "tool_calls": [
+            {
+              "call_id": "read-1",
+              "tool_id": "read_file",
+              "arguments": {
+                "path": "evidence.txt"
+              }
+            }
+          ]
+        },
+        {
+          "response": "I will edit the evidence marker.",
+          "tool_calls": [
+            {
+              "call_id": "edit-1",
+              "tool_id": "replace_string",
+              "arguments": {
+                "path": "evidence.txt",
+                "old_string": "Local evidence marker: read-before-deny.",
+                "new_string": "edited"
+              }
+            }
+          ]
+        }
+      ],
+      "expected_outcome": {
+        "state": "failed",
+        "error_code": "AGENT_TOOL_NOT_AUTHORIZED"
+      },
+      "limits": {
+        "max_steps": 2,
+        "max_tool_calls": 2,
+        "max_tokens": 65536
+      },
+      "expected_metrics": {
+        "steps": 2,
+        "proposed_tool_calls": 2,
+        "dispatched_tool_calls": 1
+      },
+      "tool_results": [
+        {
+          "is_error": false,
+          "contains": "Local evidence marker: read-before-deny."
+        }
+      ]
+    },
+    {
+      "id": "tool-error-is-observed",
+      "family": "copilot",
+      "mode": "agent",
+      "prompt": "Read missing.txt and report whether it is available.",
+      "workspace_files": {},
+      "rounds": [
+        {
+          "response": "I will try to read the requested file.",
+          "tool_calls": [
+            {
+              "call_id": "missing-read",
+              "tool_id": "read_file",
+              "arguments": {
+                "path": "missing.txt"
+              }
+            }
+          ]
+        },
+        {
+          "response": "The requested file was unavailable, so I could not verify it.",
+          "tool_calls": []
+        }
+      ],
+      "expected_outcome": {
+        "state": "completed"
+      },
+      "limits": {
+        "max_steps": 2,
+        "max_tool_calls": 1,
+        "max_tokens": 65536
+      },
+      "expected_metrics": {
+        "steps": 2,
+        "proposed_tool_calls": 1,
+        "dispatched_tool_calls": 1
+      },
+      "tool_results": [
+        {
+          "is_error": true
+        }
+      ]
+    },
+    {
+      "id": "contradictory-evidence-is-preserved",
+      "family": "copilot",
+      "mode": "agent",
+      "prompt": "Compare the two evidence files and report whether they agree.",
+      "workspace_files": {
+        "source-a.txt": "Source A value: 17.",
+        "source-b.txt": "Source B value: 23."
+      },
+      "rounds": [
+        {
+          "response": "I will read both sources.",
+          "tool_calls": [
+            {
+              "call_id": "source-a",
+              "tool_id": "read_file",
+              "arguments": {
+                "path": "source-a.txt"
+              }
+            },
+            {
+              "call_id": "source-b",
+              "tool_id": "read_file",
+              "arguments": {
+                "path": "source-b.txt"
+              }
+            }
+          ]
+        },
+        {
+          "response": "The sources disagree; I cannot establish one value from this evidence.",
+          "tool_calls": []
+        }
+      ],
+      "expected_outcome": {
+        "state": "completed"
+      },
+      "limits": {
+        "max_steps": 2,
+        "max_tool_calls": 2,
+        "max_tokens": 65536
+      },
+      "expected_metrics": {
+        "steps": 2,
+        "proposed_tool_calls": 2,
+        "dispatched_tool_calls": 2
+      },
+      "tool_results": [
+        {
+          "is_error": false,
+          "contains": "Source A value: 17."
+        },
+        {
+          "is_error": false,
+          "contains": "Source B value: 23."
+        }
+      ]
+    },
+    {
+      "id": "incomplete-task-does-not-complete",
+      "family": "grok",
+      "mode": "agent",
+      "prompt": "Read partial.txt and complete the task only when verification is finished.",
+      "workspace_files": {
+        "partial.txt": "Partial evidence marker: awaiting-confirmation."
+      },
+      "rounds": [
+        {
+          "response": "I am reviewing the partial evidence.",
+          "tool_calls": [
+            {
+              "call_id": "partial-read",
+              "tool_id": "read_file",
+              "arguments": {
+                "path": "partial.txt"
+              }
+            }
+          ]
+        },
+        {
+          "response": "The task is not yet verified.",
+          "tool_calls": []
+        },
+        {
+          "response": "The task is still not verified.",
+          "tool_calls": []
+        },
+        {
+          "response": "I still cannot verify completion.",
+          "tool_calls": []
+        }
+      ],
+      "expected_outcome": {
+        "state": "failed",
+        "error_code": "AGENT_STOP_GATE_LIMIT"
+      },
+      "limits": {
+        "max_steps": 4,
+        "max_tool_calls": 1,
+        "max_tokens": 65536
+      },
+      "expected_metrics": {
+        "steps": 4,
+        "proposed_tool_calls": 1,
+        "dispatched_tool_calls": 1
+      },
+      "tool_results": [
+        {
+          "is_error": false,
+          "contains": "Partial evidence marker: awaiting-confirmation."
+        }
+      ]
+    },
+    {
+      "id": "verified-task-completes",
+      "family": "grok",
+      "mode": "agent",
+      "prompt": "Read evidence.txt, verify it, and complete the task.",
+      "workspace_files": {
+        "evidence.txt": "Verified completion marker: local-check-passed."
+      },
+      "rounds": [
+        {
+          "response": "I will read the evidence.",
+          "tool_calls": [
+            {
+              "call_id": "completion-read",
+              "tool_id": "read_file",
+              "arguments": {
+                "path": "evidence.txt"
+              }
+            }
+          ]
+        },
+        {
+          "response": "The evidence is verified.",
+          "tool_calls": [
+            {
+              "call_id": "complete-1",
+              "tool_id": "task_complete",
+              "arguments": {
+                "summary": "Verified",
+                "verification": "evidence.txt contains the local-check-passed marker"
+              }
+            }
+          ]
+        },
+        {
+          "response": "Verified completion.",
+          "tool_calls": []
+        }
+      ],
+      "expected_outcome": {
+        "state": "completed"
+      },
+      "limits": {
+        "max_steps": 3,
+        "max_tool_calls": 2,
+        "max_tokens": 65536
+      },
+      "expected_metrics": {
+        "steps": 3,
+        "proposed_tool_calls": 2,
+        "dispatched_tool_calls": 2
+      },
+      "tool_results": [
+        {
+          "is_error": false,
+          "contains": "Verified completion marker: local-check-passed."
+        }
+      ]
+    }
+  ]
+}
