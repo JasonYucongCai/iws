@@ -180,12 +180,7 @@ impl AgentObject {
             .payload
             .get("reasoning_effort")
             .filter(|value| !value.is_null())
-            .map(|value| {
-                serde_json::from_value::<iws_llm::providers::ReasoningEffort>(value.clone())
-                    .map_err(|_| ObjectFault {
-                        code: "AGENT_REASONING_EFFORT_INVALID".to_owned(),
-                    })
-            })
+            .map(parse_reasoning_effort)
             .transpose()?;
         if self.manifest.role.len() > MAX_PROMPT_MESSAGE_BYTES {
             return Err(ObjectFault {
@@ -422,6 +417,23 @@ fn llm_fault_code(fault: &iws_llm::ModelFault) -> &'static str {
     }
 }
 
+fn parse_reasoning_effort(
+    value: &Value,
+) -> Result<iws_llm::providers::ReasoningEffort, ObjectFault> {
+    use iws_llm::providers::ReasoningEffort;
+
+    match value.as_str() {
+        Some("minimal") => Ok(ReasoningEffort::Minimal),
+        Some("low") => Ok(ReasoningEffort::Low),
+        Some("medium") => Ok(ReasoningEffort::Medium),
+        Some("high") => Ok(ReasoningEffort::High),
+        Some("max") => Ok(ReasoningEffort::Max),
+        _ => Err(ObjectFault {
+            code: "AGENT_REASONING_EFFORT_INVALID".to_owned(),
+        }),
+    }
+}
+
 #[derive(Clone, Debug, thiserror::Error, Eq, PartialEq)]
 #[error("agent configuration is invalid: {0}")]
 pub struct AgentConfigurationError(pub String);
@@ -450,7 +462,7 @@ mod tests {
 
     use super::{
         AgentObject, MAX_AGENT_HISTORY_MESSAGES, MAX_MODEL_RESPONSE_BYTES, TURN_WORKBENCH,
-        WorkbenchContext, llm_fault_code,
+        WorkbenchContext, llm_fault_code, parse_reasoning_effort,
     };
     use crate::control_loop::{AgentMode, AgentRuntime, MAX_AGENT_IDENTIFIER_BYTES, TurnControl};
 
@@ -633,6 +645,68 @@ mod tests {
             backend.requested_reasoning_effort(),
             Some(iws_llm::providers::ReasoningEffort::High)
         );
+    }
+
+    #[tokio::test]
+    async fn null_reasoning_effort_is_omitted_from_the_model_request() {
+        let backend = Arc::new(UsageBackend::new(None));
+        let backend_trait: Arc<dyn ModelBackend> = backend.clone();
+        let agent = AgentObject::new(manifest(), "usage", backend_trait).expect("agent binds");
+        let mut request = object_request("Think carefully");
+        request.payload["reasoning_effort"] = serde_json::Value::Null;
+
+        agent
+            .process_with_control(request, TurnControl::default())
+            .await
+            .expect("null reasoning effort remains optional");
+
+        assert!(backend.requested_output_tokens().is_some());
+        assert_eq!(backend.requested_reasoning_effort(), None);
+    }
+
+    #[test]
+    fn reasoning_effort_parser_accepts_only_declared_string_values() {
+        use iws_llm::providers::ReasoningEffort;
+
+        for (value, expected) in [
+            ("minimal", ReasoningEffort::Minimal),
+            ("low", ReasoningEffort::Low),
+            ("medium", ReasoningEffort::Medium),
+            ("high", ReasoningEffort::High),
+            ("max", ReasoningEffort::Max),
+        ] {
+            assert_eq!(parse_reasoning_effort(&json!(value)).unwrap(), expected);
+        }
+
+        for value in [
+            json!(true),
+            json!(1),
+            json!([]),
+            json!({"effort": "high"}),
+            json!("HIGH"),
+            json!("x".repeat(1_048_576)),
+        ] {
+            let error = parse_reasoning_effort(&value)
+                .expect_err("only the declared lowercase string values are accepted");
+            assert_eq!(error.code, "AGENT_REASONING_EFFORT_INVALID");
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_reasoning_effort_fails_before_backend_call() {
+        let backend = Arc::new(UsageBackend::new(None));
+        let backend_trait: Arc<dyn ModelBackend> = backend.clone();
+        let agent = AgentObject::new(manifest(), "usage", backend_trait).expect("agent binds");
+        let mut request = object_request("Think carefully");
+        request.payload["reasoning_effort"] = json!("x".repeat(1_048_576));
+
+        let error = agent
+            .process_with_control(request, TurnControl::default())
+            .await
+            .expect_err("an invalid option is rejected before backend invocation");
+
+        assert_eq!(error.code, "AGENT_REASONING_EFFORT_INVALID");
+        assert_eq!(backend.requested_output_tokens(), None);
     }
 
     #[tokio::test]
