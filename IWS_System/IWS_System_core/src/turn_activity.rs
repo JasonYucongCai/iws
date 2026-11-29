@@ -37,6 +37,18 @@ impl TurnActivities {
         max_tool_calls: u32, //DeepSeek-V4-flash
         max_rounds: u32,     //DeepSeek-V4-flash
     ) -> Result<ActiveTurn, UiApplicationError> {
+        self.begin_with_tool_policy(session, mode, id, max_tool_calls, max_rounds, true)
+    }
+
+    pub fn begin_with_tool_policy(
+        &self,
+        session: &str,
+        mode: PermissionMode,
+        id: Uuid,
+        max_tool_calls: u32,
+        max_rounds: u32,
+        allow_tool_calls: bool,
+    ) -> Result<ActiveTurn, UiApplicationError> {
         //DeepSeek-V4-flash
         let mut turns = self.0.lock().expect("turn registry lock");
         if turns.get(session).is_some_and(|turn| turn.active()) {
@@ -56,6 +68,7 @@ impl TurnActivities {
             max_tool_calls, //DeepSeek-V4-flash
             max_rounds,     //DeepSeek-V4-flash
             mode,           //DeepSeek-V4-flash
+            allow_tool_calls,
             started_at: Instant::now(),
             state: Mutex::new(ActivityState {
                 active: true,
@@ -160,6 +173,7 @@ pub(crate) struct TurnActivity {
     max_tool_calls: u32,  //DeepSeek-V4-flash
     max_rounds: u32,      //DeepSeek-V4-flash
     mode: PermissionMode, //DeepSeek-V4-flash
+    allow_tool_calls: bool,
     started_at: Instant,
     state: Mutex<ActivityState>,
 }
@@ -223,6 +237,12 @@ impl TurnObserver for TurnActivity {
         authority: &str,
         read_only: bool,
     ) -> Result<(), ObjectFault> {
+        if !self.allow_tool_calls {
+            self.add_event(call, "denied");
+            return Err(ObjectFault {
+                code: "AGENT_PLAN_ONLY".to_owned(),
+            });
+        }
         if matches!(self.mode, PermissionMode::AllowAll)
             || matches!(self.mode, PermissionMode::Assisted) && read_only
         {

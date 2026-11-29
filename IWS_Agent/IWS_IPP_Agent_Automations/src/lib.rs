@@ -269,6 +269,8 @@ impl AutomationStore {
                     .schedule_time
                     .as_deref()
                     .is_some_and(valid_local_time)
+                    || input.mode != AutomationMode::Autopilot
+                    || input.permission_mode != AutomationPermissionMode::AllowAll
                 {
                     return Err(AutomationError::Invalid);
                 }

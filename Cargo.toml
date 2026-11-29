@@ -36,6 +36,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+chrono = "0.4.45"
 rmcp = { version = "=3.6.0", default-features = false, features = ["client", "transport-child-process"] }
 jsonschema = { version = "0.59", default-features = false }
 keyring = { version = "4.2", default-features = false, features = ["v1"] }

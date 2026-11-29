@@ -3,14 +3,16 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use iws_agent_automations::AutomationStore;
+use iws_agent_automations::{
+    Automation, AutomationMode, AutomationPermissionMode, AutomationRunStatus, AutomationStore,
+};
 use iws_agent_history::{
     ChatHistoryStore, ChatMessage, HistoryError, MessageRole, SessionId, SessionSummary,
     TurnEnvelope, TurnOutcome, TurnOutcomeStatus,
 };
 use iws_ipp_runtime::executor::{ExecuteFault, Executor};
 use iws_ipp_runtime::records::{InputOrigin, InvocationContext, InvocationInput};
-use iws_ui_connection::{TurnOptions, UiApplication, UiApplicationError, WorkbenchTool};
+use iws_ui_connection::{PermissionMode, TurnOptions, UiApplication, UiApplicationError, WorkbenchTool};
 use serde_json::json;
 use thiserror::Error;
 
@@ -301,11 +303,16 @@ impl UiApplication for SystemApplication {
             .await
     }
 
-    async fn run_automation(&self, id: String) -> Result<SessionSummary, UiApplicationError> {
+    async fn run_automation(
+        &self,
+        id: String,
+        session_id: String,
+        turn_id: uuid::Uuid,
+    ) -> Result<TurnEnvelope, UiApplicationError> {
         let _run = self
             .automation_run
-            .try_lock()
-            .map_err(|_| UiApplicationError::Conflict)?;
+            .lock()
+            .await;
         let task = self
             .automations()
             .ok_or(UiApplicationError::Unavailable)?
@@ -313,35 +320,93 @@ impl UiApplication for SystemApplication {
             .await?
             .into_iter()
             .find(|record| record.id == id)
-            .ok_or(UiApplicationError::NotFound)?
-            .input;
-        let channel_id = task
+            .ok_or(UiApplicationError::NotFound)?;
+        let channel_id = task.input
             .channel_id
             .as_deref()
             .unwrap_or(&self.channel_id)
             .to_owned();
-        let executor =
-            self.selected_executor(task.channel_id.as_deref(), task.model_profile_id.as_deref())?;
+        let executor = self.selected_executor(
+            task.input.channel_id.as_deref(),
+            task.input.model_profile_id.as_deref(),
+        )?;
+        let session_id = SessionId::parse(session_id).map_err(|_| UiApplicationError::InvalidRequest)?;
+        let guardrails = self.guardrails()?;
         let admission = self.admit_task()?;
-        let mut session = self.create_session().await?;
+        let permission = match task.input.permission_mode {
+            AutomationPermissionMode::Manual => PermissionMode::Manual,
+            AutomationPermissionMode::Assisted => PermissionMode::Assisted,
+            AutomationPermissionMode::AllowAll => PermissionMode::AllowAll,
+        };
+        let turn = self.turn_activities.begin_with_tool_policy(
+            session_id.as_str(),
+            permission,
+            turn_id,
+            guardrails.max_tool_calls,
+            guardrails.max_rounds,
+            task.input.mode != AutomationMode::Plan,
+        )?;
+        let run = self.automations().ok_or(UiApplicationError::Unavailable)?
+            .begin_run(id.clone()).await?;
         self.history
             .update_session(
-                &session.session_id,
+                &session_id,
                 iws_agent_history::SessionUpdate::Rename {
-                    name: task.name.clone(),
+                    name: task.input.name.clone(),
                 },
             )
-            .await?;
-        self.send_message_admitted(
-            &session.session_id,
-            task.prompt,
-            &channel_id,
-            executor,
-            admission,
-        )
-        .await?;
-        session.title = task.name;
-        Ok(session)
+            .await
+            .map_err(history_error)?;
+        let prompt = automation_prompt(&task);
+        let result = iws_agent_core::control_loop::TURN_OBSERVER
+            .scope(
+                turn.0.clone(),
+                iws_agent_core::control_loop::BROWSER_TURN_CONTROL.scope(
+                    turn.0.control.clone(),
+                    self.execute_turn(
+                        &session_id,
+                        prompt,
+                        &channel_id,
+                        executor,
+                        None,
+                        turn_id,
+                        admission,
+                    ),
+                ),
+            )
+            .await;
+        match result {
+            Ok(envelope) => {
+                let (status, label) = match envelope.outcome.status {
+                    TurnOutcomeStatus::Completed => (AutomationRunStatus::Completed, "Completed"),
+                    TurnOutcomeStatus::Cancelled => (AutomationRunStatus::Cancelled, "Cancelled"),
+                    TurnOutcomeStatus::Escalated => (AutomationRunStatus::Failed, "Needs input"),
+                    TurnOutcomeStatus::BudgetExhausted => (AutomationRunStatus::Failed, "Budget exhausted"),
+                    TurnOutcomeStatus::Failed => (AutomationRunStatus::Failed, "Failed"),
+                };
+                let summary = envelope
+                    .outcome
+                    .reason_code
+                    .as_ref()
+                    .map_or_else(|| label.to_owned(), |reason| format!("{label} ({reason})"));
+                self.automations().ok_or(UiApplicationError::Unavailable)?
+                    .finish_run(id, run.id, status, Some(session_id.as_str().to_owned()), Some(summary))
+                    .await?;
+                Ok(envelope)
+            }
+            Err(error) => {
+                let _ = self.automations().ok_or(UiApplicationError::Unavailable)?
+                    .finish_run(
+                        id,
+                        run.id,
+                        AutomationRunStatus::Failed,
+                        Some(session_id.as_str().to_owned()),
+                        Some("The automation could not complete its run.".to_owned()),
+                    )
+                    .await;
+                Err(error)
+            }
+        }
     }
 
     async fn runtime_info(&self) -> serde_json::Value {
@@ -794,6 +859,27 @@ impl SystemApplication {
         } //DeepSeek-V4-flash
         Ok(response)
     }
+}
+
+fn automation_prompt(automation: &Automation) -> String {
+    let mode_instruction = match automation.input.mode {
+        AutomationMode::Interactive => {
+            "Work interactively. Request approval for actions according to the selected tool permission mode."
+        }
+        AutomationMode::Plan => {
+            "Produce a plan only. Do not invoke tools or make changes."
+        }
+        AutomationMode::Autopilot => {
+            "Complete the task end to end using only the tools and deployment permissions available to this agent."
+        }
+    };
+    format!(
+        "Automation: {}\nWorking folder (relative to the configured workspace): {}\n{}\n\nInstructions:\n{}",
+        automation.input.name,
+        automation.input.folder_path.as_deref().unwrap_or("."),
+        mode_instruction,
+        automation.input.prompt,
+    )
 }
 
 fn history_error(error: HistoryError) -> UiApplicationError {

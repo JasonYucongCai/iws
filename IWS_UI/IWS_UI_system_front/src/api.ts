@@ -372,10 +372,10 @@ export const api = {
     ? write<Automation>(`/api/v1/automations/${encodeURIComponent(id)}`, "PATCH", input)
     : write<Automation>("/api/v1/automations", "POST", input),
   deleteAutomation: (id: string) => requestVoid(`/api/v1/automations/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  runAutomation: (id: string) => request<SessionSummary>(
+  runAutomation: (id: string, sessionId: string, turnId: string) => write<TurnEnvelope>(
     `/api/v1/automations/${encodeURIComponent(id)}/run`,
-    { method: "POST" },
-    isSessionSummary,
+    "POST",
+    { session_id: sessionId, turn_id: turnId },
   ),
   beginAutomationRun: (id: string) => write<AutomationRun>(`/api/v1/automations/${encodeURIComponent(id)}/runs`, "POST", {}),
   finishAutomationRun: (id: string, runId: string, status: AutomationRunStatus, sessionId?: string, summary?: string) => write<AutomationRun>(

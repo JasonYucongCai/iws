@@ -133,7 +133,12 @@ pub trait UiApplication: Send + Sync {
     ) -> Result<iws_agent_automations::AutomationRun, UiApplicationError> {
         Err(UiApplicationError::Unavailable)
     }
-    async fn run_automation(&self, _id: String) -> Result<SessionSummary, UiApplicationError> {
+    async fn run_automation(
+        &self,
+        _id: String,
+        _session_id: String,
+        _turn_id: uuid::Uuid,
+    ) -> Result<TurnEnvelope, UiApplicationError> {
         Err(UiApplicationError::Unavailable)
     }
     fn backend_settings(&self) -> Result<Vec<serde_json::Value>, UiApplicationError> {
@@ -1135,8 +1140,23 @@ async fn delete_automation(
 async fn run_automation(
     State(state): State<ApiState>,
     Path(id): Path<String>,
-) -> Result<Json<SessionSummary>, ApiResponseError> {
-    Ok(Json(state.application.run_automation(id).await?))
+    Json(request): Json<AutomationRunRequest>,
+) -> Result<Json<TurnEnvelope>, ApiResponseError> {
+    let turn_id = uuid::Uuid::parse_str(&request.turn_id)
+        .map_err(|_| UiApplicationError::InvalidRequest)?;
+    Ok(Json(
+        state
+            .application
+            .run_automation(id, request.session_id, turn_id)
+            .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutomationRunRequest {
+    session_id: String,
+    turn_id: String,
 }
 
 async fn list_backends(

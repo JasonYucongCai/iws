@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 
 import { ApiError, api, tokenFromLaunchValue, tokenFromLocationHash } from "./api";
-import type { ChatMessage, PermissionMode, Project, ReasoningEffort, RuntimeInfo, SessionSummary, ToolActivity, TurnOutcomeStatus, TurnTrace } from "./api";
+import type { Automation, ChatMessage, PermissionMode, Project, ReasoningEffort, RuntimeInfo, SessionSummary, ToolActivity, TurnOutcomeStatus, TurnTrace } from "./api";
 import { chatItem, HistoryActions, HistoryRow, ProjectsView, SessionsView, type HistoryMenu } from "./HistoryViews";
 import { ArsenalRepresentationView, AutomationsView, BackendDialog, capabilityInfo, CapabilityView, CapabilityWorkbench, type CapabilityViewId } from "./WorkspacePanels";
 import { WorkspaceDialog } from "./WorkspaceDialog";
@@ -379,20 +379,61 @@ function App() {
     }
   }
 
-  async function runAutomation(id: string) {
+  async function runAutomation(automation: Automation) {
     const request = ++messageRequest.current;
     setBusy(true);
+    setError(null);
+    let sessionId: string | null = null;
     try {
-      const session = await api.runAutomation(id);
+      const session = await api.createSession();
+      sessionId = session.session_id;
       if (request !== messageRequest.current) return;
-      await refreshSessions(session.session_id, request);
-      if (request !== messageRequest.current) return;
+      const channelId = automation.channel_id || runtime?.default_channel || agentChannel;
+      const profileId = automation.model_profile_id
+        || runtime?.default_model_profile_id
+        || runtime?.model_profiles?.[0]?.id
+        || "";
+      const turnId = globalThis.crypto.randomUUID();
+      setSessions((current) => [session, ...current.filter((entry) => entry.session_id !== session.session_id)]);
+      commitActiveSession(session.session_id);
+      setMessages([]);
       setDraft("");
+      setPendingMessage({
+        message_id: turnId,
+        session_id: session.session_id,
+        role: "user",
+        content: automation.prompt,
+        created_at_unix_ms: Date.now(),
+      });
+      setSendingSession(session.session_id);
+      setStopRequested(false);
+      setApprovalError("");
+      setDecidedApproval(undefined);
+      setAgentChannel(channelId);
+      setModelProfileId(profileId);
+      setReasoningEffort(runtime ? defaultReasoningEffort(runtime, profileId) : "");
+      setPermission(automation.permission_mode);
       navigate("chat");
+      const result = await api.runAutomation(automation.id, session.session_id, turnId);
+      if (request !== messageRequest.current || activeSessionRef.current !== session.session_id) return;
+      if (result.error) {
+        const status = TURN_OUTCOME_LABELS[result.outcome.status];
+        setError(`${status}${result.outcome.reason_code ? ` (${result.outcome.reason_code})` : ""}: ${result.error.message}`);
+      }
+      await refreshSessions(session.session_id, request);
     } catch (caught) {
-      if (request === messageRequest.current) void refreshWorkspace();
-      throw caught;
-    } finally { setBusy(false); }
+      if (request !== messageRequest.current) return;
+      setError(caught instanceof Error ? caught.message : "The automation did not complete.");
+      if (sessionId && activeSessionRef.current === sessionId) {
+        try { setMessages(await api.getMessages(sessionId)); }
+        catch { /* the run error is already visible */ }
+      }
+    } finally {
+      setBusy(false);
+      setSendingSession(null);
+      setPendingMessage(null);
+      setStopRequested(false);
+    }
   }
 
   async function sendMessage(event: React.FormEvent<HTMLFormElement>) {
@@ -567,7 +608,7 @@ function App() {
         {view !== "chat" && error && <p className="error-banner workspace-error" role="alert">{error}</p>}
         {view === "projects" && <ProjectsView projects={projects} selected={selectedProject} choose={setSelectedProject} open={(id) => void selectSession(id)} menu={setHistoryMenu} create={() => setCreateProject(true)} revision={historyRevision} />}
         {view === "sessions" && <SessionsView sessions={sessions} selected={activeSession} open={(id) => void selectSession(id)} menu={setHistoryMenu} />}
-        {view === "automations" && <AutomationsView runtime={runtime} busy={busy} run={runAutomation} />}
+        {view === "automations" && <AutomationsView runtime={runtime} busy={busy} run={runAutomation} openSession={(sessionId) => void selectSession(sessionId)} />}
         {view === "arsenal" && (arsenalSubview
           ? <section className="workspace-panel" aria-labelledby="arsenal-subview-title">
             <div className="panel-heading"><div><p className="eyebrow">Arsenal representation</p><h1 id="arsenal-subview-title">{arsenalSubview === "arsenal" ? capabilityInfo.arsenal.name : capabilityInfo[arsenalSubview].title}</h1></div><button className="quiet-button" type="button" onClick={() => setArsenalSubview(null)}>Back to IPP capabilities</button></div>

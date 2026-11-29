@@ -7,6 +7,7 @@ license = "MIT"
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
+chrono.workspace = true
 clap.workspace = true
 iws-agent-core.workspace = true
 iws-agent-tools.workspace = true
