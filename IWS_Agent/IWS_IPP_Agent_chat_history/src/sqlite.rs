@@ -14,10 +14,14 @@ pub const PROJECT_SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS agent_project_members ON agent_project_sessions(project_id);";
 
 pub fn delete_session(connection: &Connection, id: &SessionId) -> Result<(), HistoryError> {
-    changed(connection.execute(
+    let transaction = connection.unchecked_transaction().map_err(|_| HistoryError::Unavailable)?;
+    transaction.execute("DELETE FROM agent_project_sessions WHERE session_id = ?1", [id.as_str()])
+        .map_err(|_| HistoryError::Unavailable)?;
+    changed(transaction.execute(
         "DELETE FROM agent_sessions WHERE session_id = ?1",
         [id.as_str()],
-    ))
+    ))?;
+    transaction.commit().map_err(|_| HistoryError::Unavailable)
 }
 
 pub fn update_session(

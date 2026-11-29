@@ -63,7 +63,7 @@ pub struct SqliteAuditStore {
 
 impl SqliteAuditStore {
     pub async fn local_preference(&self, key: String) -> Result<bool, HistoryError> {
-        self.history_job(move |connection| {
+        self.worker_job(true, move |connection| {
             connection
                 .query_row(
                     "SELECT enabled FROM local_preferences WHERE key = ?1",
@@ -82,7 +82,7 @@ impl SqliteAuditStore {
         key: String,
         enabled: bool,
     ) -> Result<(), HistoryError> {
-        self.history_job(move |connection| {
+        self.worker_job(true, move |connection| {
             connection
                 .execute(
                     "INSERT INTO local_preferences (key, enabled) VALUES (?1, ?2)
@@ -99,11 +99,18 @@ impl SqliteAuditStore {
         &self,
         job: impl FnOnce(&Connection) -> Result<Output, HistoryError> + Send + 'static,
     ) -> Result<Output, HistoryError> {
+        self.worker_job(false, job).await
+    }
+
+    async fn worker_job<Output: Send + 'static>(
+        &self,
+        preference: bool,
+        job: impl FnOnce(&Connection) -> Result<Output, HistoryError> + Send + 'static,
+    ) -> Result<Output, HistoryError> {
         let (sender, receiver) = oneshot::channel();
+        let job: HistoryJob = Box::new(move |connection| { let _ = sender.send(job(connection)); });
         self.sender
-            .send(WorkerMessage::History(Box::new(move |connection| {
-                let _ = sender.send(job(connection));
-            })))
+            .send(if preference { WorkerMessage::Preference(job) } else { WorkerMessage::History(job) })
             .await
             .map_err(|_| HistoryError::Unavailable)?;
         receiver.await.map_err(|_| HistoryError::Unavailable)?
@@ -226,6 +233,7 @@ impl AuditStore for SqliteAuditStore {
 
 enum WorkerMessage {
     History(HistoryJob),
+    Preference(HistoryJob),
     Append(
         Box<AuditEvent>,
         oneshot::Sender<Result<AuditReceipt, AuditStoreError>>,

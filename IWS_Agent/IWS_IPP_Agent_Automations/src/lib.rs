@@ -2,6 +2,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -102,6 +103,7 @@ const BLOCKED_FOLDER_NAMES: [&str; 5] = [".git", ".ssh", "target", "node_modules
 
 pub struct AutomationStore {
     path: PathBuf,
+    sqlite: bool,
     workspace_root: Option<PathBuf>,
     lock: tokio::sync::Mutex<()>,
 }
@@ -110,9 +112,32 @@ impl AutomationStore {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
+            sqlite: false,
             workspace_root: None,
             lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    pub async fn open_sqlite(path: PathBuf, legacy: PathBuf) -> Result<Self, AutomationError> {
+        let database = path.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut connection = automation_connection(&database)?;
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| AutomationError::Unavailable)?;
+            transaction.execute_batch("CREATE TABLE IF NOT EXISTS automation_state (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1), records_json BLOB NOT NULL
+            );").map_err(|_| AutomationError::Unavailable)?;
+            let initialized: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM automation_state WHERE singleton = 1)", [], |row| row.get(0),
+            ).map_err(|_| AutomationError::Unavailable)?;
+            if !initialized {
+                let bytes = automation_bytes(&read(&legacy)?)?;
+                transaction.execute("INSERT INTO automation_state VALUES (1, ?1)", [bytes])
+                    .map_err(|_| AutomationError::Unavailable)?;
+            }
+            transaction.commit().map_err(|_| AutomationError::Unavailable)
+        }).await.map_err(|_| AutomationError::Unavailable)??;
+        Ok(Self { sqlite: true, ..Self::new(path) })
     }
 
     pub fn with_workspace_root(mut self, root: PathBuf) -> Self {
@@ -358,18 +383,32 @@ impl AutomationStore {
     ) -> Result<Output, AutomationError> {
         let _lock = self.lock.lock().await;
         let path = self.path.clone();
+        let sqlite = self.sqlite;
         tokio::task::spawn_blocking(move || {
+            if sqlite {
+                let mut connection = automation_connection(&path)?;
+                let mode = if write { TransactionBehavior::Immediate } else { TransactionBehavior::Deferred };
+                let transaction = connection.transaction_with_behavior(mode)
+                    .map_err(|_| AutomationError::Unavailable)?;
+                let bytes: Vec<u8> = transaction.query_row(
+                    "SELECT records_json FROM automation_state WHERE singleton = 1", [], |row| row.get(0),
+                ).map_err(|_| AutomationError::Unavailable)?;
+                let mut records = serde_json::from_slice(&bytes).map_err(|_| AutomationError::Unavailable)?;
+                let output = operation(&mut records)?;
+                if write {
+                    transaction.execute("UPDATE automation_state SET records_json = ?1 WHERE singleton = 1", [automation_bytes(&records)?])
+                        .map_err(|_| AutomationError::Unavailable)?;
+                }
+                transaction.commit().map_err(|_| AutomationError::Unavailable)?;
+                return Ok(output);
+            }
             let mut records = read(&path)?;
             let output = operation(&mut records)?;
             if write {
                 let parent = path.parent().ok_or(AutomationError::Unavailable)?;
                 let mut file = tempfile::NamedTempFile::new_in(parent)
                     .map_err(|_| AutomationError::Unavailable)?;
-                let bytes =
-                    serde_json::to_vec(&records).map_err(|_| AutomationError::Unavailable)?;
-                if bytes.len() as u64 > SIZE_LIMIT {
-                    return Err(AutomationError::Invalid);
-                }
+                let bytes = automation_bytes(&records)?;
                 file.write_all(&bytes)
                     .and_then(|()| file.as_file().sync_all())
                     .map_err(|_| AutomationError::Unavailable)?;
@@ -381,6 +420,20 @@ impl AutomationStore {
         .await
         .map_err(|_| AutomationError::Unavailable)?
     }
+}
+
+fn automation_connection(path: &Path) -> Result<Connection, AutomationError> {
+    let connection = Connection::open(path).map_err(|_| AutomationError::Unavailable)?;
+    connection.busy_timeout(std::time::Duration::from_secs(5)).map_err(|_| AutomationError::Unavailable)?;
+    Ok(connection)
+}
+
+fn automation_bytes(records: &[Automation]) -> Result<Vec<u8>, AutomationError> {
+    let bytes = serde_json::to_vec(records).map_err(|_| AutomationError::Unavailable)?;
+    if bytes.len() as u64 > SIZE_LIMIT {
+        return Err(AutomationError::Invalid);
+    }
+    Ok(bytes)
 }
 
 fn has_running_run(record: &Automation) -> bool {
