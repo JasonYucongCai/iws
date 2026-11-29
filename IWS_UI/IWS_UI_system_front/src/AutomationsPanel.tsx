@@ -77,6 +77,7 @@ export function AutomationsPanel({ runtime, busy, run, openSession, openProject 
     void Promise.all([api.automations(), api.automationFolders()])
       .then(([loaded, availableFolders]) => {
         if (!current) return;
+        setError("");
         setItems(loaded);
         setFolders(availableFolders);
       })
@@ -91,6 +92,16 @@ export function AutomationsPanel({ runtime, busy, run, openSession, openProject 
   const channels = runtime?.channels ?? [];
   const scheduleNeedsAutopilot = editorTrigger === "daily"
     && (editorMode !== "autopilot" || editorPermission !== "allow_all");
+  const watchRuns = items?.some((item) => (item.enabled && item.trigger === "daily")
+    || item.run_history?.at(-1)?.status === "running");
+
+  useEffect(() => {
+    if (!watchRuns || pending || editor || deletion) return;
+    const timer = globalThis.setInterval(() => {
+      if (document.visibilityState === "visible") setRefreshVersion((version) => version + 1);
+    }, 15_000);
+    return () => globalThis.clearInterval(timer);
+  }, [watchRuns, pending, editor, deletion]);
 
   function openEditor(next: Automation | "new") {
     setFormError("");
@@ -165,12 +176,15 @@ export function AutomationsPanel({ runtime, busy, run, openSession, openProject 
   }
 
   return <section className="workspace-panel automation-workspace" aria-labelledby="automations-title">
-    <div className="panel-heading"><div><p className="eyebrow">Agent workspace</p><h1 id="automations-title">Automations</h1></div><div className="automation-heading-actions"><button className="icon-button" type="button" title="Refresh automations" aria-label="Refresh automations" disabled={pending || !items} onClick={() => setRefreshVersion((version) => version + 1)}><RefreshCw size={16} /></button><button className="panel-button" disabled={busy || !items || !folders.length} onClick={() => openEditor("new")}><Plus size={16} /> New automation</button></div></div>
+    <div className="panel-heading"><div><p className="eyebrow">Agent workspace</p><h1 id="automations-title">Automations</h1></div><div className="automation-heading-actions"><button className="icon-button" type="button" title="Refresh automations" aria-label="Refresh automations" disabled={pending} onClick={() => { setError(""); setRefreshVersion((version) => version + 1); }}><RefreshCw size={16} /></button><button className="panel-button" disabled={busy || !items || !folders.length} onClick={() => openEditor("new")}><Plus size={16} /> New automation</button></div></div>
     <p className="automation-scheduler-note"><CalendarClock size={14} /> Daily triggers use local time and run while IWS is serving.</p>
     {error && <p role="alert" className="error-banner">{error}</p>}
     {items === null && !error && <p className="panel-empty">Loading automations...</p>}
     {items?.length === 0 && <p className="panel-empty">No saved automations.</p>}
-    <div className="automation-list">{items?.map((item) => <article className="automation-entry" key={item.id}>
+    <div className="automation-list">{items?.map((item) => {
+      const latestRun = item.run_history?.at(-1);
+      const active = latestRun?.status === "running";
+      return <article className="automation-entry" key={item.id}>
       <div className="panel-record automation-record">
         <div className="record-icon"><Workflow size={18} /></div>
         <div className="record-copy">
@@ -182,14 +196,14 @@ export function AutomationsPanel({ runtime, busy, run, openSession, openProject 
           <span>{item.enabled ? "On" : "Off"}</span>
         </label>
         <div className="record-actions">
-          <button className="icon-button" disabled={busy || Boolean(running)} aria-label={`Run ${item.name}`} title={running === item.id ? "Running" : "Run now"} onClick={() => void runTask(item)}><Play size={16} /></button>
+          <button className="icon-button" disabled={busy || Boolean(running) || active} aria-label={`Run ${item.name}`} title={running === item.id || active ? "Running" : "Run now"} onClick={() => void runTask(item)}><Play size={16} /></button>
           <button className="icon-button" disabled={busy || pending} title="Edit" aria-label={`Edit ${item.name}`} onClick={() => openEditor(item)}><Pencil size={15} /></button>
           {item.project_id && <button className="icon-button" title="Open automation project" aria-label={`Open ${item.name} project`} onClick={() => openProject(item.project_id!)}><FolderOpen size={15} /></button>}
-          <button className="icon-button danger-text" disabled={busy || pending} title="Delete" aria-label={`Delete ${item.name}`} onClick={() => { setFormError(""); setDeletion(item); }}><Trash2 size={15} /></button>
+          <button className="icon-button danger-text" disabled={busy || pending || active} title="Delete" aria-label={`Delete ${item.name}`} onClick={() => { setFormError(""); setDeletion(item); }}><Trash2 size={15} /></button>
         </div>
       </div>
       <details className="automation-history">
-        <summary><History size={14} /> Run history · {item.run_history?.length ?? 0}</summary>
+        <summary><History size={14} /> Run history · {item.run_history?.length ?? 0}{latestRun && <span className={`automation-latest ${latestRun.status}`}>Latest: {automationStatusLabels[latestRun.status]}</span>}</summary>
         {item.project_id && <button className="quiet-button" type="button" onClick={() => openProject(item.project_id!)}>Open project</button>}
         {item.run_history?.length ? <div className="automation-run-list">{[...item.run_history].reverse().map((entry) => <div className={`automation-run ${entry.status}`} key={entry.id}>
           <span className="automation-run-status">{automationStatusLabels[entry.status]}</span>
@@ -198,7 +212,8 @@ export function AutomationsPanel({ runtime, busy, run, openSession, openProject 
           {entry.session_id && <button className="quiet-button" type="button" onClick={() => openSession(entry.session_id!)}>Open chat</button>}
         </div>)}</div> : <p className="automation-no-runs">No runs recorded.</p>}
       </details>
-    </article>)}</div>
+    </article>;
+    })}</div>
     {running && <p className="panel-empty" role="status">Starting {items?.find((item) => item.id === running)?.name}...</p>}
     {editor && <WorkspaceDialog title={editing ? "Edit automation" : "New automation"} close={() => setEditor(null)} busy={pending}>
       <form className="panel-form automation-form" onSubmit={(event) => void save(event)}>

@@ -175,6 +175,7 @@ describe("session message requests", () => {
 
     expect(await screen.findByText("Weekly notes")).toBeTruthy();
     expect(screen.getByText("src", { selector: ".automation-folder" })).toBeTruthy();
+    expect(screen.getByText("Latest: Completed")).toBeTruthy();
     fireEvent.click(screen.getByText("Run history · 1"));
     expect(await screen.findByText("Completed")).toBeTruthy();
 
@@ -200,6 +201,17 @@ describe("session message requests", () => {
       mode: "autopilot",
       permission_mode: "allow_all",
     }), "automation-a"));
+  });
+
+  it("retries loading automations after the first request fails", async () => {
+    vi.mocked(api.automations).mockRejectedValueOnce(new Error("unavailable"));
+    render(<App />);
+    await screen.findByText(messageA.content);
+    fireEvent.click(screen.getByRole("button", { name: "Automations" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh automations" }));
+    expect(await screen.findByText("Weekly notes")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("runs an automation in a guarded conversation session", async () => {

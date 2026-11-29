@@ -400,8 +400,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .automation-folder { display: inline-flex; align-items: center; gap: 5px; color: #89968e; font: 10px "IBM Plex Mono", monospace; overflow-wrap: anywhere; }
 .automation-enabled { flex: 0 0 auto; }
 .automation-history { margin: 0 0 8px 45px; color: #53635a; font-size: 11px; }
-.automation-history summary { display: inline-flex; align-items: center; gap: 6px; padding: 5px 0; cursor: pointer; list-style: none; }
+.automation-history summary { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 0; cursor: pointer; list-style: none; }
 .automation-history summary::-webkit-details-marker { display: none; }
+.automation-latest { margin-left: 4px; padding-left: 9px; border-left: 1px solid var(--line); font-weight: 600; }
+.automation-latest.completed { color: #35784d; }
+.automation-latest.failed, .automation-latest.cancelled { color: #a14536; }
 .automation-run-list { display: grid; gap: 0; padding: 0 0 6px; }
 .automation-run { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-height: 34px; padding: 6px 0; border-top: 1px solid #edf1ed; }
 .automation-run-status { min-width: 68px; color: #52645b; font-weight: 600; }

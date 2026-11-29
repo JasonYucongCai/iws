@@ -117,15 +117,31 @@ impl SqliteAuditStore {
         path: impl AsRef<Path>,
         capacity: usize,
     ) -> Result<Self, AuditStoreOpenError> {
+        Self::open_worker(path.as_ref(), capacity, None).await
+    }
+
+    pub async fn open_with_history(
+        path: impl AsRef<Path>,
+        sessions: std::path::PathBuf,
+        projects: std::path::PathBuf,
+    ) -> Result<Self, AuditStoreOpenError> {
+        Self::open_worker(path.as_ref(), DEFAULT_QUEUE_CAPACITY, Some((sessions, projects))).await
+    }
+
+    async fn open_worker(
+        path: &Path,
+        capacity: usize,
+        history: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    ) -> Result<Self, AuditStoreOpenError> {
         if capacity == 0 {
             return Err(AuditStoreOpenError::ZeroCapacity);
         }
-        let path = path.as_ref().to_path_buf();
+        let path = path.to_path_buf();
         let (sender, receiver) = mpsc::channel(capacity);
         let (startup_sender, startup_receiver) = oneshot::channel();
         thread::Builder::new()
             .name("iws-audit-sqlite".to_owned())
-            .spawn(move || run_worker(path, receiver, startup_sender))
+            .spawn(move || run_worker(path, history, receiver, startup_sender))
             .map_err(|error| AuditStoreOpenError::WorkerStart(error.to_string()))?;
         startup_receiver
             .await
@@ -242,16 +258,22 @@ enum WorkerMessage {
 
 fn run_worker(
     path: std::path::PathBuf,
+    history: Option<(std::path::PathBuf, std::path::PathBuf)>,
     mut receiver: mpsc::Receiver<WorkerMessage>,
     startup: oneshot::Sender<Result<(), AuditStoreOpenError>>,
 ) {
-    let connection = open_connection(&path);
-    let mut connection = match connection {
-        Ok(connection) => {
+    let connections = open_connection(&path).and_then(|connection| {
+        let history = history.map(|(sessions, projects)| {
+            open_split_history(&path, &sessions, &projects)
+        }).transpose()?;
+        Ok((connection, history))
+    });
+    let (mut connection, mut history) = match connections {
+        Ok(connections) => {
             if startup.send(Ok(())).is_err() {
                 return;
             }
-            connection
+            connections
         }
         Err(error) => {
             let _ = startup.send(Err(error));
@@ -261,7 +283,8 @@ fn run_worker(
 
     while let Some(message) = receiver.blocking_recv() {
         match message {
-            WorkerMessage::History(job) => job(&connection),
+            WorkerMessage::History(job) => job(history.as_ref().unwrap_or(&connection)),
+            WorkerMessage::Preference(job) => job(&connection),
             WorkerMessage::Append(event, response) => {
                 let _ = response.send(append_event(&mut connection, &event));
             }
@@ -272,30 +295,34 @@ fn run_worker(
                 let _ = response.send(verify_chain(&connection));
             }
             WorkerMessage::CreateSession(now_unix_ms, response) => {
-                let _ = response.send(create_session(&mut connection, now_unix_ms));
+                let _ = response.send(create_session(history.as_mut().unwrap_or(&mut connection), now_unix_ms));
             }
             WorkerMessage::ListSessions(limit, response) => {
-                let _ = response.send(sqlite::list_sessions(&connection, limit, None));
+                let _ = response.send(sqlite::list_sessions(history.as_ref().unwrap_or(&connection), limit, None));
             }
             WorkerMessage::GetMessages(session_id, limit, response) => {
-                let _ = response.send(get_messages(&connection, &session_id, limit));
+                let _ = response.send(get_messages(history.as_ref().unwrap_or(&connection), &session_id, limit));
             }
             WorkerMessage::AppendMessage(message, response) => {
-                let _ = response.send(append_message(&mut connection, message));
+                let _ = response.send(append_message(history.as_mut().unwrap_or(&mut connection), message));
             }
             WorkerMessage::RecordDiagnostics(diagnostics, response) => {
                 //DeepSeek-V4-flash
-                let _ = response.send(record_turn_diagnostics(&mut connection, diagnostics)); //DeepSeek-V4-flash
+                let _ = response.send(record_turn_diagnostics(history.as_mut().unwrap_or(&mut connection), diagnostics));
             } //DeepSeek-V4-flash
             WorkerMessage::TurnDiagnostics(session_id, limit, response) => {
                 //DeepSeek-V4-flash
-                let _ = response.send(load_turn_diagnostics(&connection, &session_id, limit)); //DeepSeek-V4-flash
+                let _ = response.send(load_turn_diagnostics(history.as_ref().unwrap_or(&connection), &session_id, limit));
             } //DeepSeek-V4-flash
         }
     }
 }
 
 fn open_connection(path: &Path) -> Result<Connection, AuditStoreOpenError> {
+    open_database(path, false)
+}
+
+fn open_database(path: &Path, split: bool) -> Result<Connection, AuditStoreOpenError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| AuditStoreOpenError::Directory(error.to_string()))?;
@@ -306,7 +333,7 @@ fn open_connection(path: &Path) -> Result<Connection, AuditStoreOpenError> {
         .busy_timeout(Duration::from_secs(5))
         .map_err(|error| AuditStoreOpenError::Database(error.to_string()))?;
     connection
-        .pragma_update(None, "journal_mode", "WAL")
+        .pragma_update(None, "journal_mode", if split { "DELETE" } else { "WAL" })
         .map_err(|error| AuditStoreOpenError::Database(error.to_string()))?;
     connection
         .pragma_update(None, "synchronous", "FULL")
@@ -374,11 +401,47 @@ fn open_connection(path: &Path) -> Result<Connection, AuditStoreOpenError> {
                PRAGMA application_id = {APPLICATION_ID};
              PRAGMA user_version = {SCHEMA_VERSION};
              COMMIT;",
-        sqlite::PROJECT_SCHEMA,
+        if split { "" } else { sqlite::PROJECT_SCHEMA },
     );
     connection
         .execute_batch(&migration)
         .map_err(|error| AuditStoreOpenError::Migration(error.to_string()))?;
+    Ok(connection)
+}
+
+fn open_split_history(legacy: &Path, sessions: &Path, projects: &Path) -> Result<Connection, AuditStoreOpenError> {
+    let connection = open_database(sessions, true)?;
+    if let Some(parent) = projects.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| AuditStoreOpenError::Directory(error.to_string()))?;
+    }
+    let migrate = |error: rusqlite::Error| AuditStoreOpenError::Migration(error.to_string());
+    let database_path = |path: &Path| path.to_str().map(str::to_owned)
+        .ok_or_else(|| AuditStoreOpenError::Migration("history path must be UTF-8".to_owned()));
+    connection.execute("ATTACH DATABASE ?1 AS projects", [database_path(projects)?]).map_err(migrate)?;
+    connection.execute("ATTACH DATABASE ?1 AS legacy", [database_path(legacy)?]).map_err(migrate)?;
+    connection.execute_batch("PRAGMA projects.journal_mode = DELETE; PRAGMA projects.synchronous = FULL;
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS projects.agent_projects (project_id TEXT PRIMARY KEY, name TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS projects.agent_project_sessions (
+            session_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES agent_projects(project_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS projects.agent_project_members ON agent_project_sessions(project_id);
+        CREATE TABLE IF NOT EXISTS projects.history_migrations (migration TEXT PRIMARY KEY);").map_err(migrate)?;
+    let imported: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects.history_migrations WHERE migration = 'workspace-profile-v1')",
+        [], |row| row.get(0),
+    ).map_err(migrate)?;
+    if !imported {
+        connection.execute_batch("INSERT INTO main.agent_sessions SELECT * FROM legacy.agent_sessions;
+            INSERT INTO main.agent_messages SELECT * FROM legacy.agent_messages;
+            INSERT INTO main.agent_message_outcomes SELECT * FROM legacy.agent_message_outcomes;
+            INSERT INTO main.agent_turn_diagnostics SELECT * FROM legacy.agent_turn_diagnostics;
+            INSERT INTO projects.agent_projects SELECT * FROM legacy.agent_projects;
+            INSERT INTO projects.agent_project_sessions SELECT * FROM legacy.agent_project_sessions;
+            INSERT INTO projects.history_migrations VALUES ('workspace-profile-v1');").map_err(migrate)?;
+    }
+    connection.execute_batch("COMMIT; DETACH DATABASE legacy;").map_err(migrate)?;
     Ok(connection)
 }
 
