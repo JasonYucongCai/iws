@@ -108,7 +108,7 @@ impl Capabilities {
                 ));
                 news_monitor_state = Some(state);
             }
-            if let Some(provider) = si_workbench.as_deref().and_then(open_knowledge_graph) {
+            if let Some(provider) = open_knowledge_graph(workspace) {
                 providers.push((KNOWLEDGE_GRAPH.to_owned(), provider));
             }
             if let Some(provider) = open_si_construct(workspace) {
@@ -457,8 +457,12 @@ async fn open_news_monitor(workspace: &Path) -> Option<NewsAppState> {
     Some(NewsAppState::new(config, database, client))
 }
 
-fn open_knowledge_graph(si: &IwsSiTools) -> Option<Arc<dyn ToolProvider>> {
-    let database_path = si.database_path("SI_construct/_CFA/L1_V1").ok()?;
+fn open_knowledge_graph(workspace: &Path) -> Option<Arc<dyn ToolProvider>> {
+    let construct_root = workspace.join("IWS_SI/SI_construct").canonicalize().ok()?;
+    let database_path = construct_root.join("_CFA/L1_V1/corpus.sqlite").canonicalize().ok()?;
+    if !database_path.starts_with(&construct_root) || !database_path.is_file() {
+        return None;
+    }
     if knowledge_graph_database::open_database(&database_path, false).is_err() {
         return None;
     }

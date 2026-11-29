@@ -716,6 +716,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_import_preserves_runs_and_does_not_restore_deleted_records() {
+        let directory = tempfile::tempdir().unwrap();
+        let legacy_path = directory.path().join("automations.json");
+        let database_path = directory.path().join("projects.db");
+        let legacy = AutomationStore::new(legacy_path.clone())
+            .with_workspace_root(directory.path().to_path_buf());
+        let task = legacy.save(None, input("Existing review")).await.unwrap();
+        legacy.set_project_id(task.id.clone(), "project-1".into()).await.unwrap();
+        let (_, run) = legacy.begin_run(task.id.clone()).await.unwrap();
+        legacy.finish_run(task.id.clone(), run.id, AutomationRunStatus::Completed,
+            Some("session-1".into()), None).await.unwrap();
+
+        let migrated = AutomationStore::open_sqlite(database_path.clone(), legacy_path.clone()).await.unwrap();
+        let records = migrated.list().await.unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, task.id);
+        assert_eq!(records[0].project_id.as_deref(), Some("project-1"));
+        assert_eq!(records[0].run_history[0].session_id.as_deref(), Some("session-1"));
+        migrated.delete(task.id).await.unwrap();
+
+        let reopened = AutomationStore::open_sqlite(database_path, legacy_path).await.unwrap();
+        assert!(reopened.list().await.unwrap().is_empty());
+        assert_eq!(legacy.list().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn legacy_records_load_and_run_history_recovers_after_restart() {
         let legacy: Vec<Automation> = serde_json::from_str(
             r#"[{"id":"legacy","name":"Old","prompt":"Run","channel_id":null,"model_profile_id":null}]"#,

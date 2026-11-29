@@ -35,6 +35,8 @@ IWS_System/runtime/active_profile.json
 IWS_System/runtime/data/
 IWS_System/IWS_System_utility/data/
 IWS_System/runtime/workspace-preview-data/
+/IWS_Agent/IWS_IPP_Agent_chat_history/sessions_history/
+/IWS_Agent/IWS_IPP_Agent_chat_history/projects_and_automations_history/
 
 # Windows Explorer metadata.
 desktop.ini
