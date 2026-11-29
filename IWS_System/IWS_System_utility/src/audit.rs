@@ -1716,6 +1716,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn split_history_imports_once_and_preserves_project_membership() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("profile.sqlite3");
+        let sessions = directory.path().join("sessions/sessions.db");
+        let projects = directory.path().join("projects/projects.db");
+        let legacy = SqliteAuditStore::open(&source).await.unwrap();
+        let session = legacy.create_session(1).await.unwrap();
+        let project = legacy.create_project("Research".into()).await.unwrap();
+        legacy.update_session(&session.session_id, iws_agent_history::SessionUpdate::Move {
+            project_id: Some(project.project_id.as_str().into()),
+        }).await.unwrap();
+        legacy.append_message(ChatMessage {
+            message_id: "old-message".into(), session_id: session.session_id.clone(),
+            role: MessageRole::User, content: "Old transcript".into(), created_at_unix_ms: 2,
+            outcome: None,
+        }).await.unwrap();
+        legacy.set_local_preference("example".into(), true).await.unwrap();
+        let history = SqliteAuditStore::open_with_history(&source, sessions.clone(), projects.clone()).await.unwrap();
+        assert!(history.local_preference("example".into()).await.unwrap());
+        assert_eq!(history.project_sessions(&project.project_id, 10).await.unwrap().len(), 1);
+        assert_eq!(history.get_messages(&session.session_id, 10).await.unwrap().len(), 1);
+        history.delete_session(&session.session_id).await.unwrap();
+        drop(history);
+        let history = SqliteAuditStore::open_with_history(&source, sessions, projects).await.unwrap();
+        assert!(history.project_sessions(&project.project_id, 10).await.unwrap().is_empty());
+        assert!(history.list_sessions(10).await.unwrap().is_empty());
+        assert_eq!(legacy.get_messages(&session.session_id, 10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn projects_preserve_existing_transcripts_and_session_deletion_cascades() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("profile.sqlite3");

@@ -77,8 +77,22 @@ async fn prepare_with_fallback(
     let supplement_evidence = verify_supplements(&validated.definition, &ipp_path)?;
     crate::facilitation::validate_agent_manifest_resources(&settings, config_directory)?;
     let node_id = validated.definition.node_id.clone();
-    let audit =
-        Arc::new(SqliteAuditStore::open(database_directory.join("iws-profile.sqlite3")).await?);
+    std::fs::create_dir_all(&database_directory).map_err(SystemError::ConfigRead)?;
+    let active_data = database_directory.canonicalize().map_err(SystemError::ConfigRead)?;
+    let history_root = workspace_root.as_ref().filter(|workspace| {
+        workspace.join("IWS_System/runtime/data").canonicalize().is_ok_and(|path| path == active_data)
+    }).map(|workspace| workspace.join("IWS_Agent/IWS_IPP_Agent_chat_history"));
+    let project_database = history_root.as_ref().map(|root| {
+        root.join("projects_and_automations_history/projects_and_automations.db")
+    });
+    let audit_path = database_directory.join("iws-profile.sqlite3");
+    let audit = Arc::new(if let (Some(root), Some(projects)) = (&history_root, &project_database) {
+        SqliteAuditStore::open_with_history(
+            &audit_path, root.join("sessions_history/sessions.db"), projects.clone(),
+        ).await?
+    } else {
+        SqliteAuditStore::open(&audit_path).await?
+    });
     audit
         .verify_chain()
         .await
@@ -209,6 +223,13 @@ async fn prepare_with_fallback(
         .map(|agent| resolve_path(config_directory, &agent.workspace_root))
         .or_else(|| workspace_root.clone())
         .unwrap_or_else(|| config_directory.to_path_buf());
+    let legacy_automations = database_directory.join("automations.json");
+    let automations = if let Some(projects) = project_database {
+        iws_agent_automations::AutomationStore::open_sqlite(projects, legacy_automations)
+            .await.map_err(|error| SystemError::LocalWorkspace(error.into()))?
+    } else {
+        iws_agent_automations::AutomationStore::new(legacy_automations)
+    };
     let mut application = SystemApplication::new(audit, executor, node_id, channel_id.clone())
         .map_err(SystemError::ApplicationConfiguration)?
         .with_max_concurrent_tasks(settings.limits.max_concurrent_tasks)
@@ -216,12 +237,7 @@ async fn prepare_with_fallback(
         .with_runtime_profiles(startup.profile_id.clone(), model_profiles)
         .map_err(SystemError::ApplicationConfiguration)?
         .with_model_profile_diagnostics(model_profile_diagnostics)
-        .with_automations(
-            iws_agent_automations::AutomationStore::new(
-                database_directory.join("automations.json"),
-            )
-            .with_workspace_root(automation_workspace),
-        )
+        .with_automations(automations.with_workspace_root(automation_workspace))
         .with_backend_settings(backend_settings)
         .with_system_settings(system_settings_directory.join("system.env.json"));
     if let Some(capabilities) = capabilities {
