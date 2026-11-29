@@ -1743,6 +1743,42 @@ async fn local_tool_schema_references_bind_to_registered_schemas() {
 }
 
 #[tokio::test]
+async fn tool_bindings_require_untrusted_tool_results_before_execution() {
+    let (mut runtime, mut manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    manifest
+        .prompt_contract
+        .untrusted_inputs
+        .retain(|input| *input != UntrustedInputKind::ToolResults);
+    let descriptors = runtime.tools.descriptors().to_vec();
+    let invocations = Arc::new(AtomicUsize::new(0));
+    runtime.tools = Arc::new(RecordingDescriptorToolProvider {
+        descriptors,
+        invocations: Arc::clone(&invocations),
+    });
+
+    let configuration_error = runtime
+        .validate(&manifest)
+        .expect_err("tool results must be declared untrusted");
+    assert!(
+        configuration_error
+            .0
+            .contains("tool results must be declared untrusted")
+    );
+
+    let control = TurnControl::default();
+    let error = runtime
+        .run(request, &manifest, &backend, "session", control.clone())
+        .await
+        .expect_err("undeclared tool results must fail before model or tool execution");
+
+    assert_eq!(error.code, "AGENT_TOOL_BINDING_INVALID");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert!(backend.observed.lock().await.is_empty());
+    assert_eq!(invocations.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn duplicate_bound_tool_descriptors_fail_before_model_invocation() {
     let (mut runtime, manifest, backend, request) =
         fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;

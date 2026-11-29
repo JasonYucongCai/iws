@@ -2614,6 +2614,20 @@ need a separate contract decision.
   byte length followed by its bytes. A deterministic regression reproduces the
   prior collision and verifies distinct IDs for tool and model-round events.
 
+### AW. Pin the Agent tool-result trust gate
+
+- [x] **IWS-171 | P1 | Keep untrusted tool-result declarations fail-closed.** Depends: IWS-002. Owners: [tool binding validation](../IWS_Agent/IWS_IPP_Agent_core/src/executor_guardrail.rs) and [control-loop tests](../IWS_Agent/IWS_IPP_Agent_core/src/control_loop_tests.rs).
+  Existing validation rejects a tool-bearing manifest without `tool_results`;
+  add a focused regression proving the binding fails before model or tool
+  execution and settles the turn as failed.
+  Done: the invalid declaration returns `AGENT_TOOL_BINDING_INVALID`, while
+  normal tool-bearing fixtures remain accepted.
+  **Completed (2026-11-28):** Added a regression that removes the untrusted
+  `tool_results` declaration and confirms configuration validation fails, the
+  runtime returns `AGENT_TOOL_BINDING_INVALID`, the turn settles `Failed`, and
+  neither the model backend nor a tool provider is invoked. Runtime behavior
+  and kernel specifications are unchanged.
+
 ### Integration Checkpoints
 
 | Checkpoint | Evidence required before advancing |
@@ -7053,3 +7067,31 @@ need a separate contract decision.
   temporary databases only; no live provider, MCP server, or production data
   was used. IWS-013 remains GATED on the explicit conflict-versus-bounded-queue
   decision; next eligible P0 is IWS-022. Commit message: `v0.0.8`.
+
+- 2026-11-28 (IWS-171): Re-read the current worklist and latest Log, IPP v0.3.0
+  Sections 5.5, 5.8, 6.3, 8.2, 10, 11 and Appendix A, Arsenal v0.0.3 (whose
+  body identifies itself as v0.0.2), Kernel instructions, and README. No
+  unblocked Agent-owned implementation task remained without bypassing a gate:
+  IWS-014 and IWS-024 depend on the IWS-013 decision. Selected a focused
+  regression for the existing tool-result trust gate instead.
+- `validate_tool_bindings` already rejects bound tools when the manifest does
+  not declare `tool_results` untrusted. Added a test that asserts the typed
+  binding error, failed terminal state, and zero model/tool invocations. No
+  runtime behavior or kernel specification changed.
+- A candidate probe with `timeout_ms = u64::MAX` completed on this Windows/Tokio
+  runtime and did not reproduce a deadline panic; no timeout change was made.
+- Changed files: `IWS_Agent/IWS_IPP_Agent_core/src/control_loop_tests.rs`,
+  `Auto_Work/Auto_work_log.md`, and `Auto_Work/System_structure.md`.
+- Verification:
+  `cargo test --locked --offline --manifest-path 'D:\20261016 Information Welfare System\Cargo.toml' -p iws-agent-core tool_bindings_require_untrusted_tool_results_before_execution -- --nocapture`
+  passed (1 test).
+  `cargo test --locked --offline --manifest-path 'D:\20261016 Information Welfare System\Cargo.toml' -p iws-agent-core --quiet`
+  passed (164 tests; no failures; zero-test target passed).
+  `cargo fmt --manifest-path 'D:\20261016 Information Welfare System\IWS_Agent\IWS_IPP_Agent_core\Cargo.toml' -- --check`
+  and `git diff --check` passed. The existing unused workspace dependency
+  warning for `iws-system` remains.
+- Tests use local scripted backends only; no live provider, MCP server,
+  production database, or SI corpus was used. No kernel specification,
+  supplement, dependency, manifest, or lockfile changed. Next Agent-owned work
+  remains gated or dependency-blocked by IWS-013 and IWS-026; do not bypass
+  those decisions.
