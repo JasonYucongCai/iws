@@ -314,6 +314,26 @@ impl UiApplication for SystemApplication {
             task.input.model_profile_id.as_deref(),
         )?;
         let session_id = SessionId::parse(session_id).map_err(|_| UiApplicationError::InvalidRequest)?;
+        let projects = self.history.list_projects().await.map_err(history_error)?;
+        let project_id = if let Some(project_id) = task.project_id.as_ref().filter(|project_id| {
+            projects
+                .iter()
+                .any(|project| project.project_id.as_str() == project_id.as_str())
+        }) {
+            project_id.clone()
+        } else {
+            let project = self
+                .history
+                .create_project(task.input.name.clone())
+                .await
+                .map_err(history_error)?;
+            let project_id = project.project_id.as_str().to_owned();
+            self.automations()
+                .ok_or(UiApplicationError::Unavailable)?
+                .set_project_id(id.clone(), project_id.clone())
+                .await?;
+            project_id
+        };
         let guardrails = self.guardrails()?;
         let admission = self.admit_task()?;
         let permission = match task.input.permission_mode {
@@ -334,6 +354,15 @@ impl UiApplication for SystemApplication {
                 &session_id,
                 iws_agent_history::SessionUpdate::Rename {
                     name: task.input.name.clone(),
+                },
+            )
+            .await
+            .map_err(history_error)?;
+        self.history
+            .update_session(
+                &session_id,
+                iws_agent_history::SessionUpdate::Move {
+                    project_id: Some(project_id),
                 },
             )
             .await

@@ -2726,18 +2726,24 @@ async fn panicking_tool_provider_records_unknown_outcome_and_returns_typed_fault
     let task_control = control.clone();
     let audit = Arc::new(RecordingToolAuditStore::default());
     let task_audit = Arc::clone(&audit);
+    let observer = Arc::new(ToolResultObserver::default());
+    let task_observer: Arc<dyn TurnObserver> = observer.clone();
     let context = tool_audit_context();
 
     let outcome = tokio::spawn(async move {
-        runtime
-            .with_audit_store(task_audit)
-            .run_with_context(
-                request,
-                &manifest,
-                &backend,
-                "session-1",
-                task_control,
-                &context,
+        TURN_OBSERVER
+            .scope(
+                task_observer,
+                runtime
+                    .with_audit_store(task_audit)
+                    .run_with_context(
+                        request,
+                        &manifest,
+                        &backend,
+                        "session-1",
+                        task_control,
+                        &context,
+                    ),
             )
             .await
     })
@@ -2762,6 +2768,13 @@ async fn panicking_tool_provider_records_unknown_outcome_and_returns_typed_fault
     assert_eq!(
         events[2].detail_code.as_deref(),
         Some("AGENT_TOOL_PROVIDER_PANICKED")
+    );
+    assert_eq!(observer.started.load(Ordering::Relaxed), 1);
+    assert_eq!(observer.finished.load(Ordering::Relaxed), 1);
+    assert_eq!(observer.failed.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        *observer.failure_results.lock().expect("observer result lock"),
+        vec![json!({"error": "AGENT_TOOL_PROVIDER_PANICKED"})]
     );
 }
 

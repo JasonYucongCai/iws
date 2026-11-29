@@ -37,6 +37,26 @@ pub(crate) const MAX_MODEL_CONTEXT_BYTES: usize = 8 * 1024 * 1024;
 // Reserve an allowance for provider message framing not represented by text bytes.
 const PROMPT_MESSAGE_OVERHEAD_TOKENS: u64 = 4;
 
+#[derive(Debug)]
+struct FuturePanicked;
+
+async fn catch_unwind_future<F>(future: F) -> Result<F::Output, FuturePanicked>
+where
+    F: std::future::Future,
+{
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|context| {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            future.as_mut().poll(context)
+        })) {
+            Ok(std::task::Poll::Ready(output)) => std::task::Poll::Ready(Ok(output)),
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Err(_) => std::task::Poll::Ready(Err(FuturePanicked)),
+        }
+    })
+    .await
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentMode {
@@ -437,6 +457,15 @@ impl ToolRouting<'_> {
             .await
     }
 
+    async fn finished_with_unknown(&self, call: &ToolCall, code: &str) -> Result<(), ObjectFault> {
+        if let Some(observer) = self.observer {
+            let result = json!({"error": code});
+            observer.finished(&call.call_id, &call.tool_id, &result, true);
+        }
+        self.finish_audit(call, AgentToolAuditStatus::OutcomeUnknown, Some(code))
+            .await
+    }
+
     pub async fn invoke(&self, call: ToolCall) -> Result<(Value, String, bool), ObjectFault> {
         self.control.set_state(WorkflowState::AwaitingAuthorization);
         let Some(descriptor) = self
@@ -519,13 +548,22 @@ impl ToolRouting<'_> {
             tool_id: call.tool_id.clone(),
             arguments: Value::Null,
         };
-        let (result, is_error) = match self
-            .tools
-            .invoke_in(self.scope, &call.tool_id, call.arguments)
-            .await
-        {
-            Ok(result) => (result, false),
-            Err(error) => (json!({"error": error.to_string()}), true),
+        let tools = self.tools;
+        let scope = self.scope;
+        let tool_id = call.tool_id.clone();
+        let arguments = call.arguments;
+        let provider_result = catch_unwind_future(async move {
+            tools.invoke_in(scope, &tool_id, arguments).await
+        })
+        .await;
+        let (result, is_error) = match provider_result {
+            Ok(Ok(result)) => (result, false),
+            Ok(Err(error)) => (json!({"error": error.to_string()}), true),
+            Err(_) => {
+                self.finished_with_unknown(&audit_call, "AGENT_TOOL_PROVIDER_PANICKED")
+                    .await?;
+                return Err(fault("AGENT_TOOL_PROVIDER_PANICKED"));
+            }
         };
         let content = match encode_tool_result(&result) {
             Ok(content) => content,
