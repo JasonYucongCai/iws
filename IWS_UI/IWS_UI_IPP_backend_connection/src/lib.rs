@@ -114,6 +114,25 @@ pub trait UiApplication: Send + Sync {
     fn automations(&self) -> Option<&iws_agent_automations::AutomationStore> {
         None
     }
+    async fn automation_folders(&self) -> Result<Vec<String>, UiApplicationError> {
+        Err(UiApplicationError::Unavailable)
+    }
+    async fn begin_automation_run(
+        &self,
+        _id: String,
+    ) -> Result<iws_agent_automations::AutomationRun, UiApplicationError> {
+        Err(UiApplicationError::Unavailable)
+    }
+    async fn finish_automation_run(
+        &self,
+        _id: String,
+        _run_id: String,
+        _status: iws_agent_automations::AutomationRunStatus,
+        _session_id: Option<String>,
+        _summary: Option<String>,
+    ) -> Result<iws_agent_automations::AutomationRun, UiApplicationError> {
+        Err(UiApplicationError::Unavailable)
+    }
     async fn run_automation(&self, _id: String) -> Result<SessionSummary, UiApplicationError> {
         Err(UiApplicationError::Unavailable)
     }
@@ -448,9 +467,18 @@ pub fn router_with_sign_in_token(
             "/api/v1/automations",
             get(list_automations).post(create_automation),
         )
+        .route("/api/v1/automation-folders", get(list_automation_folders))
         .route(
             "/api/v1/automations/{id}",
             delete(delete_automation).patch(edit_automation),
+        )
+        .route(
+            "/api/v1/automations/{id}/runs",
+            post(begin_automation_run),
+        )
+        .route(
+            "/api/v1/automations/{id}/runs/{run_id}",
+            axum::routing::patch(finish_automation_run),
         )
         .route("/api/v1/automations/{id}/run", post(run_automation))
         .route(
@@ -1025,6 +1053,46 @@ async fn list_automations(
             .list()
             .await
             .map_err(UiApplicationError::from)?,
+    ))
+}
+
+async fn list_automation_folders(
+    State(state): State<ApiState>,
+) -> Result<Json<Vec<String>>, ApiResponseError> {
+    Ok(Json(state.application.automation_folders().await?))
+}
+
+async fn begin_automation_run(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<iws_agent_automations::AutomationRun>, ApiResponseError> {
+    Ok(Json(state.application.begin_automation_run(id).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinishAutomationRunRequest {
+    status: iws_agent_automations::AutomationRunStatus,
+    session_id: Option<String>,
+    summary: Option<String>,
+}
+
+async fn finish_automation_run(
+    State(state): State<ApiState>,
+    Path((id, run_id)): Path<(String, String)>,
+    Json(request): Json<FinishAutomationRunRequest>,
+) -> Result<Json<iws_agent_automations::AutomationRun>, ApiResponseError> {
+    Ok(Json(
+        state
+            .application
+            .finish_automation_run(
+                id,
+                run_id,
+                request.status,
+                request.session_id,
+                request.summary,
+            )
+            .await?,
     ))
 }
 

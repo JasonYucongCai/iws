@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { Activity, Archive, ChartNoAxesCombined, Database, KeyRound, Network, Newspaper, PanelRightOpen, Pencil, Play, Plus, RefreshCw, ScanText, Sparkles, Trash2, UsersRound, Workflow, X } from "lucide-react";
+import { Activity, Archive, CalendarClock, ChartNoAxesCombined, Clock3, Database, Folder, History, KeyRound, Network, Newspaper, PanelRightOpen, Pencil, Play, Plus, RefreshCw, ScanText, ShieldCheck, Sparkles, Trash2, UsersRound, Workflow, X } from "lucide-react";
 
 import recursiveImprovementHtml from "../../../IWS_Aresenal/recursive_improvement/_representations/index.html?raw";
 import recursiveImprovementCss from "../../../IWS_Aresenal/recursive_improvement/_representations/styles.css?raw";
@@ -17,7 +17,7 @@ import siConstructHtml from "../../../IWS_Aresenal/SI_construct/_representations
 import siConstructCss from "../../../IWS_Aresenal/SI_construct/_representations/styles.css?raw";
 import siConstructScript from "../../../IWS_Aresenal/SI_construct/_representations/app.js?raw";
 import { ocrRepresentation } from "../../../IWS_Aresenal/OCR_module_arsenal/OCR_module_representations/ocr-view";
-import { api, ApiError, type ApiType, type Automation, type AutomationInput, type BackendSpec, type Capability, type CapabilityOutput, type ManagedBackend, type ModelProfileDiagnosticCode, type Provider, type ReasoningEffort, type RuntimeInfo, type ToolActivity } from "./api";
+import { api, ApiError, type ApiType, type Automation, type AutomationInput, type AutomationMode, type AutomationPermissionMode, type AutomationRun, type AutomationTrigger, type BackendSpec, type Capability, type CapabilityOutput, type ManagedBackend, type ModelProfileDiagnosticCode, type Provider, type ReasoningEffort, type RuntimeInfo, type ToolActivity } from "./api";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { MarkdownContent } from "./MarkdownContent";
 

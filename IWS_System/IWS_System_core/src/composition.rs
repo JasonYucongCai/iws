@@ -208,9 +208,16 @@ async fn prepare_with_fallback(
         .with_runtime_profiles(startup.profile_id.clone(), model_profiles)
         .map_err(SystemError::ApplicationConfiguration)?
         .with_model_profile_diagnostics(model_profile_diagnostics)
-        .with_automations(iws_agent_automations::AutomationStore::new(
-            database_directory.join("automations.json"),
-        ))
+        .with_automations(
+            iws_agent_automations::AutomationStore::new(
+                database_directory.join("automations.json"),
+            )
+            .with_workspace_root(
+                workspace_root
+                    .clone()
+                    .unwrap_or_else(|| config_directory.to_path_buf()),
+            ),
+        )
         .with_backend_settings(backend_settings)
         .with_system_settings(system_settings_directory.join("system.env.json"));
     if let Some(capabilities) = capabilities {

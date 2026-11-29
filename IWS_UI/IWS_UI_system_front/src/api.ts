@@ -105,8 +105,35 @@ export type ToolActivity = TurnTrace & {
   active: boolean;
   approval: { id: string; tool: string; authority: string; input: string | null; arguments: unknown } | null;
 };
-export type AutomationInput = { name: string; prompt: string; channel_id?: string; model_profile_id?: string };
-export type Automation = AutomationInput & { id: string };
+export type AutomationTrigger = "manual" | "daily";
+export type AutomationMode = "interactive" | "plan" | "autopilot";
+export type AutomationPermissionMode = "manual" | "assisted" | "allow_all";
+export type AutomationRunStatus = "running" | "completed" | "failed" | "cancelled";
+export type AutomationInput = {
+  name: string;
+  prompt: string;
+  channel_id?: string;
+  model_profile_id?: string;
+  enabled: boolean;
+  trigger: AutomationTrigger;
+  schedule_time?: string;
+  folder_path?: string;
+  mode: AutomationMode;
+  permission_mode: AutomationPermissionMode;
+};
+export type AutomationRun = {
+  id: string;
+  started_at_unix_ms: number;
+  finished_at_unix_ms?: number;
+  status: AutomationRunStatus;
+  session_id?: string;
+  summary?: string;
+};
+export type Automation = AutomationInput & {
+  id: string;
+  last_scheduled_date?: string;
+  run_history: AutomationRun[];
+};
 export type ReasoningEffort = "minimal" | "low" | "medium" | "high" | "max";
 export type ApiType = "responses" | "chat-completions";
 export type ReasoningEffortFormat = "responses" | "chat-completions";
@@ -340,6 +367,7 @@ export const api = {
   saveGuardrails: (maxToolCalls: number, maxRounds: number) => write<{ max_tool_calls: number; max_rounds: number }>("/api/v1/settings/guardrails", "PATCH", { max_tool_calls: maxToolCalls, max_rounds: maxRounds }),
   decideTool: (sessionId: string, id: string, allow: boolean) => requestVoid(`/api/v2/sessions/${encodeURIComponent(sessionId)}/activity`, { method: "POST", body: JSON.stringify({ id, allow }) }),
   automations: () => request<Automation[]>("/api/v1/automations"),
+  automationFolders: () => request<string[]>("/api/v1/automation-folders", {}, (value): value is string[] => Array.isArray(value) && value.every((folder) => typeof folder === "string")),
   saveAutomation: (input: AutomationInput, id?: string) => id
     ? write<Automation>(`/api/v1/automations/${encodeURIComponent(id)}`, "PATCH", input)
     : write<Automation>("/api/v1/automations", "POST", input),
@@ -348,6 +376,12 @@ export const api = {
     `/api/v1/automations/${encodeURIComponent(id)}/run`,
     { method: "POST" },
     isSessionSummary,
+  ),
+  beginAutomationRun: (id: string) => write<AutomationRun>(`/api/v1/automations/${encodeURIComponent(id)}/runs`, "POST", {}),
+  finishAutomationRun: (id: string, runId: string, status: AutomationRunStatus, sessionId?: string, summary?: string) => write<AutomationRun>(
+    `/api/v1/automations/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`,
+    "PATCH",
+    { status, session_id: sessionId, summary },
   ),
   backends: () => request<ManagedBackend[]>("/api/v1/settings/backends"),
   saveBackend: (backend: BackendSpec, apiKey: string, id?: string, name?: string, clearApiKey = false) => {

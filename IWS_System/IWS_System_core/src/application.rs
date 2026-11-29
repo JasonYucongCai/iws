@@ -240,6 +240,40 @@ impl UiApplication for SystemApplication {
         self.automations.as_deref()
     }
 
+    async fn automation_folders(&self) -> Result<Vec<String>, UiApplicationError> {
+        self.automations()
+            .ok_or(UiApplicationError::Unavailable)?
+            .folders()
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn begin_automation_run(
+        &self,
+        id: String,
+    ) -> Result<iws_agent_automations::AutomationRun, UiApplicationError> {
+        self.automations()
+            .ok_or(UiApplicationError::Unavailable)?
+            .begin_run(id)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn finish_automation_run(
+        &self,
+        id: String,
+        run_id: String,
+        status: iws_agent_automations::AutomationRunStatus,
+        session_id: Option<String>,
+        summary: Option<String>,
+    ) -> Result<iws_agent_automations::AutomationRun, UiApplicationError> {
+        self.automations()
+            .ok_or(UiApplicationError::Unavailable)?
+            .finish_run(id, run_id, status, session_id, summary)
+            .await
+            .map_err(Into::into)
+    }
+
     fn backend_settings(&self) -> Result<Vec<serde_json::Value>, UiApplicationError> {
         self.backend_settings
             .as_ref()
