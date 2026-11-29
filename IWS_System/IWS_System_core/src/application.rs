@@ -12,7 +12,9 @@ use iws_agent_history::{
 };
 use iws_ipp_runtime::executor::{ExecuteFault, Executor};
 use iws_ipp_runtime::records::{InputOrigin, InvocationContext, InvocationInput};
-use iws_ui_connection::{PermissionMode, TurnOptions, UiApplication, UiApplicationError, WorkbenchTool};
+use iws_ui_connection::{
+    PermissionMode, TurnOptions, UiApplication, UiApplicationError, WorkbenchTool,
+};
 use serde_json::json;
 use thiserror::Error;
 
@@ -56,7 +58,6 @@ pub struct SystemApplication {
     model: Arc<str>,
     capabilities: Option<Arc<crate::capabilities::Capabilities>>,
     automations: Option<Arc<AutomationStore>>,
-    automation_run: Arc<tokio::sync::Mutex<()>>,
     backend_settings: Option<Arc<crate::backend_settings::BackendSettings>>,
     turn_activities: Arc<crate::turn_activity::TurnActivities>,
     system_settings_path: Option<Arc<std::path::PathBuf>>,
@@ -97,7 +98,6 @@ impl SystemApplication {
             model: Arc::from("offline"),
             capabilities: None,
             automations: None,
-            automation_run: Arc::new(tokio::sync::Mutex::new(())),
             backend_settings: None,
             turn_activities: Arc::default(),
             system_settings_path: None,
@@ -191,15 +191,6 @@ impl SystemApplication {
         );
         Ok(self)
     }
-        self.history
-            .update_session(
-                &session_id,
-                iws_agent_history::SessionUpdate::Rename {
-                    name: task.input.name.clone(),
-                },
-            )
-            .await
-            .map_err(history_error)?;
 
     pub(crate) fn with_model_profile_diagnostics(
         mut self,
@@ -289,13 +280,10 @@ impl UiApplication for SystemApplication {
     async fn run_automation(
         &self,
         id: String,
-        session_id: String, 
-        turn_id: uuid::Uuid, 
+        session_id: String,
+        turn_id: uuid::Uuid,
     ) -> Result<TurnEnvelope, UiApplicationError> {
-        let _run = self
-            .automation_run
-            .lock()
-            .await;
+        let store = self.automations().ok_or(UiApplicationError::Unavailable)?;
         let task = self
             .automations()
             .ok_or(UiApplicationError::Unavailable)?
@@ -304,99 +292,99 @@ impl UiApplication for SystemApplication {
             .into_iter()
             .find(|record| record.id == id)
             .ok_or(UiApplicationError::NotFound)?;
-        let channel_id = task.input
-            .channel_id
-            .as_deref()
-            .unwrap_or(&self.channel_id)
-            .to_owned();
-        let executor = self.selected_executor(
-            task.input.channel_id.as_deref(),
-            task.input.model_profile_id.as_deref(),
-        )?;
-        let session_id = SessionId::parse(session_id).map_err(|_| UiApplicationError::InvalidRequest)?;
-        let projects = self.history.list_projects().await.map_err(history_error)?;
-        let project_id = if let Some(project_id) = task.project_id.as_ref().filter(|project_id| {
-            projects
-                .iter()
-                .any(|project| project.project_id.as_str() == project_id.as_str())
-        }) {
-            project_id.clone()
-        } else {
-            let project = self
-                .history
-                .create_project(task.input.name.clone())
+        let session_id =
+            SessionId::parse(session_id).map_err(|_| UiApplicationError::InvalidRequest)?;
+        let run = store.begin_run(id.clone()).await?;
+        let result = async {
+            let channel_id = task
+                .input
+                .channel_id
+                .as_deref()
+                .unwrap_or(&self.channel_id)
+                .to_owned();
+            let executor = self.selected_executor(
+                task.input.channel_id.as_deref(),
+                task.input.model_profile_id.as_deref(),
+            )?;
+            let projects = self.history.list_projects().await.map_err(history_error)?;
+            let project_id = if let Some(project_id) =
+                task.project_id.as_ref().filter(|project_id| {
+                    projects
+                        .iter()
+                        .any(|project| project.project_id.as_str() == project_id.as_str())
+                }) {
+                project_id.clone()
+            } else {
+                let project = self
+                    .history
+                    .create_project(task.input.name.clone())
+                    .await
+                    .map_err(history_error)?;
+                let project_id = project.project_id.as_str().to_owned();
+                store.set_project_id(id.clone(), project_id.clone()).await?;
+                project_id
+            };
+            let guardrails = self.guardrails()?;
+            let admission = self.admit_task()?;
+            let permission = match task.input.permission_mode {
+                AutomationPermissionMode::Manual => PermissionMode::Manual,
+                AutomationPermissionMode::Assisted => PermissionMode::Assisted,
+                AutomationPermissionMode::AllowAll => PermissionMode::AllowAll,
+            };
+            let turn = self.turn_activities.begin_with_tool_policy(
+                session_id.as_str(),
+                permission,
+                turn_id,
+                guardrails.max_tool_calls,
+                guardrails.max_rounds,
+                task.input.mode != AutomationMode::Plan,
+            )?;
+            self.history
+                .update_session(
+                    &session_id,
+                    iws_agent_history::SessionUpdate::Rename {
+                        name: task.input.name.clone(),
+                    },
+                )
                 .await
                 .map_err(history_error)?;
-            let project_id = project.project_id.as_str().to_owned();
-            self.automations()
-                .ok_or(UiApplicationError::Unavailable)?
-                .set_project_id(id.clone(), project_id.clone())
-                .await?;
-            project_id
-        };
-        let guardrails = self.guardrails()?;
-        let admission = self.admit_task()?;
-        let permission = match task.input.permission_mode {
-            AutomationPermissionMode::Manual => PermissionMode::Manual,
-            AutomationPermissionMode::Assisted => PermissionMode::Assisted,
-            AutomationPermissionMode::AllowAll => PermissionMode::AllowAll,
-        };
-        let turn = self.turn_activities.begin_with_tool_policy(
-            session_id.as_str(),
-            permission,
-            turn_id,
-            guardrails.max_tool_calls,
-            guardrails.max_rounds,
-            task.input.mode != AutomationMode::Plan,
-        )?;
-        self.history
-            .update_session(
-                &session_id,
-                iws_agent_history::SessionUpdate::Rename {
-                    name: task.input.name.clone(),
-                },
-            )
-            .await
-            .map_err(history_error)?;
-        self.history
-            .update_session(
-                &session_id,
-                iws_agent_history::SessionUpdate::Move {
-                    project_id: Some(project_id),
-                },
-            )
-            .await
-            .map_err(history_error)?;
-        let run = self
-            .automations()
-            .ok_or(UiApplicationError::Unavailable)?
-            .begin_run(id.clone())
-            .await?;
-        let prompt = automation_prompt(&task);
-        let result = iws_agent_core::control_loop::TURN_OBSERVER
-            .scope(
-                turn.0.clone(),
-                iws_agent_core::control_loop::BROWSER_TURN_CONTROL.scope(
-                    turn.0.control.clone(),
-                    self.execute_turn(
-                        &session_id,
-                        prompt,
-                        &channel_id,
-                        executor,
-                        None,
-                        turn_id,
-                        admission,
+            self.history
+                .update_session(
+                    &session_id,
+                    iws_agent_history::SessionUpdate::Move {
+                        project_id: Some(project_id),
+                    },
+                )
+                .await
+                .map_err(history_error)?;
+            iws_agent_core::control_loop::TURN_OBSERVER
+                .scope(
+                    turn.0.clone(),
+                    iws_agent_core::control_loop::BROWSER_TURN_CONTROL.scope(
+                        turn.0.control.clone(),
+                        self.execute_turn(
+                            &session_id,
+                            automation_prompt(&task),
+                            &channel_id,
+                            executor,
+                            None,
+                            turn_id,
+                            admission,
+                        ),
                     ),
-                ),
-            )
-            .await;
+                )
+                .await
+        }
+        .await;
         match result {
             Ok(envelope) => {
                 let (status, label) = match envelope.outcome.status {
                     TurnOutcomeStatus::Completed => (AutomationRunStatus::Completed, "Completed"),
                     TurnOutcomeStatus::Cancelled => (AutomationRunStatus::Cancelled, "Cancelled"),
                     TurnOutcomeStatus::Escalated => (AutomationRunStatus::Failed, "Needs input"),
-                    TurnOutcomeStatus::BudgetExhausted => (AutomationRunStatus::Failed, "Budget exhausted"),
+                    TurnOutcomeStatus::BudgetExhausted => {
+                        (AutomationRunStatus::Failed, "Budget exhausted")
+                    }
                     TurnOutcomeStatus::Failed => (AutomationRunStatus::Failed, "Failed"),
                 };
                 let summary = envelope
@@ -404,13 +392,22 @@ impl UiApplication for SystemApplication {
                     .reason_code
                     .as_ref()
                     .map_or_else(|| label.to_owned(), |reason| format!("{label} ({reason})"));
-                self.automations().ok_or(UiApplicationError::Unavailable)?
-                    .finish_run(id, run.id, status, Some(session_id.as_str().to_owned()), Some(summary))
+                self.automations()
+                    .ok_or(UiApplicationError::Unavailable)?
+                    .finish_run(
+                        id,
+                        run.id,
+                        status,
+                        Some(session_id.as_str().to_owned()),
+                        Some(summary),
+                    )
                     .await?;
                 Ok(envelope)
             }
             Err(error) => {
-                let _ = self.automations().ok_or(UiApplicationError::Unavailable)?
+                let _ = self
+                    .automations()
+                    .ok_or(UiApplicationError::Unavailable)?
                     .finish_run(
                         id,
                         run.id,
@@ -741,11 +738,7 @@ impl SystemApplication {
                         }
                     };
                     if let Err(error) = application
-                        .run_automation(
-                            automation.id,
-                            session.session_id,
-                            uuid::Uuid::new_v4(),
-                        )
+                        .run_automation(automation.id, session.session_id, uuid::Uuid::new_v4())
                         .await
                     {
                         eprintln!("iws: daily automation run failed: {error}");
@@ -934,9 +927,7 @@ fn automation_prompt(automation: &Automation) -> String {
         AutomationMode::Interactive => {
             "Work interactively. Request approval for actions according to the selected tool permission mode."
         }
-        AutomationMode::Plan => {
-            "Produce a plan only. Do not invoke tools or make changes."
-        }
+        AutomationMode::Plan => "Produce a plan only. Do not invoke tools or make changes.",
         AutomationMode::Autopilot => {
             "Complete the task end to end using only the tools and deployment permissions available to this agent."
         }

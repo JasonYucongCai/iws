@@ -24,7 +24,8 @@ import {
 import { ApiError, api, tokenFromLaunchValue, tokenFromLocationHash } from "./api";
 import type { Automation, ChatMessage, PermissionMode, Project, ReasoningEffort, RuntimeInfo, SessionSummary, ToolActivity, TurnOutcomeStatus, TurnTrace } from "./api";
 import { chatItem, HistoryActions, HistoryRow, ProjectsView, SessionsView, type HistoryMenu } from "./HistoryViews";
-import { ArsenalRepresentationView, AutomationsView, BackendDialog, capabilityInfo, CapabilityView, CapabilityWorkbench, type CapabilityViewId } from "./WorkspacePanels";
+import { AutomationsPanel } from "./AutomationsPanel";
+import { ArsenalRepresentationView, BackendDialog, capabilityInfo, CapabilityView, CapabilityWorkbench, type CapabilityViewId } from "./WorkspacePanels";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { MarkdownContent } from "./MarkdownContent";
 import { SIWorkbench } from "./SIWorkbench";
@@ -436,6 +437,17 @@ function App() {
     }
   }
 
+  async function openAutomationProject(projectId: string) {
+    try {
+      const loadedProjects = await api.listProjects();
+      setProjects(loadedProjects);
+      setSelectedProject(projectId);
+      navigate("projects");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not open the automation project.");
+    }
+  }
+
   async function sendMessage(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const content = draft.trim();
@@ -608,7 +620,7 @@ function App() {
         {view !== "chat" && error && <p className="error-banner workspace-error" role="alert">{error}</p>}
         {view === "projects" && <ProjectsView projects={projects} selected={selectedProject} choose={setSelectedProject} open={(id) => void selectSession(id)} menu={setHistoryMenu} create={() => setCreateProject(true)} revision={historyRevision} />}
         {view === "sessions" && <SessionsView sessions={sessions} selected={activeSession} open={(id) => void selectSession(id)} menu={setHistoryMenu} />}
-        {view === "automations" && <AutomationsView runtime={runtime} busy={busy} run={runAutomation} openSession={(sessionId) => void selectSession(sessionId)} />}
+        {view === "automations" && <AutomationsPanel runtime={runtime} busy={busy} run={runAutomation} openSession={(sessionId) => void selectSession(sessionId)} openProject={(projectId) => void openAutomationProject(projectId)} />}
         {view === "arsenal" && (arsenalSubview
           ? <section className="workspace-panel" aria-labelledby="arsenal-subview-title">
             <div className="panel-heading"><div><p className="eyebrow">Arsenal representation</p><h1 id="arsenal-subview-title">{arsenalSubview === "arsenal" ? capabilityInfo.arsenal.name : capabilityInfo[arsenalSubview].title}</h1></div><button className="quiet-button" type="button" onClick={() => setArsenalSubview(null)}>Back to IPP capabilities</button></div>

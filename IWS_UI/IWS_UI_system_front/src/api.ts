@@ -131,6 +131,7 @@ export type AutomationRun = {
 };
 export type Automation = AutomationInput & {
   id: string;
+  project_id?: string;
   last_scheduled_date?: string;
   run_history?: AutomationRun[];
 };

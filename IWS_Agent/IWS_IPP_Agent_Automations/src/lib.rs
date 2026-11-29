@@ -89,6 +89,7 @@ pub enum AutomationError {
     Invalid,
     NotFound,
     Unavailable,
+    Conflict,
 }
 
 const RECORD_LIMIT: usize = 100;
@@ -195,6 +196,13 @@ impl AutomationStore {
                     .iter_mut()
                     .find(|record| record.id == automation_id)
                     .ok_or(AutomationError::NotFound)?;
+                if record
+                    .run_history
+                    .iter()
+                    .any(|run| run.status == AutomationRunStatus::Running)
+                {
+                    return Err(AutomationError::Conflict);
+                }
                 let run = AutomationRun {
                     id: uuid::Uuid::new_v4().to_string(),
                     started_at_unix_ms: now_unix_ms(),
