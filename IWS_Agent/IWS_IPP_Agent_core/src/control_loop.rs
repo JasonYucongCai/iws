@@ -33,6 +33,7 @@ use crate::executor_guardrail::{
     collect_model_tool_definitions,
     encode_bounded_json,
     fault,
+    query_tool_descriptors,
     query_tool_enabled,
     reserve_tool_action_batch,
     validate_model_continuation,
@@ -434,7 +435,10 @@ impl AgentRuntime {
         manifest
             .validate()
             .map_err(|error| AgentConfigurationError(error.to_string()))?;
-        validate_tool_bindings(self.tools.as_ref(), manifest)
+        let descriptors = query_tool_descriptors(self.tools.as_ref()).map_err(|_| {
+            AgentConfigurationError("tool provider panicked while reporting descriptors".to_owned())
+        })?;
+        validate_tool_bindings(descriptors, manifest)
     }
 
     pub async fn run(
@@ -571,7 +575,8 @@ impl AgentRuntime {
         if request.response_schema.is_some() && !backend_capabilities.structured_output {
             return Err(fault("LLM_INVALID_REQUEST"));
         }
-        validate_tool_bindings(self.tools.as_ref(), manifest)
+        let descriptors = query_tool_descriptors(self.tools.as_ref())?;
+        validate_tool_bindings(descriptors, manifest)
             .map_err(|_| fault("AGENT_TOOL_BINDING_INVALID"))?;
         if request.messages.len() > crate::MAX_INITIAL_PROMPT_SEGMENTS {
             return Err(fault("AGENT_INPUT_MESSAGE_COUNT_LIMIT"));
@@ -615,14 +620,16 @@ impl AgentRuntime {
         let prompt_input_bound = prompt_input_budget_bound(&request.messages)?;
         let completion_tool_required = self.policy.require_completion_after_tool_use
             && supports_tool_calls
-            && self.tools.descriptors().iter().any(|descriptor| {
-                descriptor.tool_id == "task_complete"
-                    && self.mode.permits(descriptor)
-                    && manifest
-                        .tool_contracts
-                        .iter()
-                        .any(|contract| contract.tool_id == descriptor.tool_id)
-            });
+            && query_tool_descriptors(self.tools.as_ref())?
+                .iter()
+                .any(|descriptor| {
+                    descriptor.tool_id == "task_complete"
+                        && self.mode.permits(descriptor)
+                        && manifest
+                            .tool_contracts
+                            .iter()
+                            .any(|contract| contract.tool_id == descriptor.tool_id)
+                });
         let mut conversation = Vec::new();
         let mut repeats = HashMap::<String, usize>::new();
         let mut call_ids = HashSet::new();
@@ -668,8 +675,9 @@ impl AgentRuntime {
                     conversation.push(TurnMessage::User { content });
                 }
             }
+            let descriptors = query_tool_descriptors(self.tools.as_ref())?;
             let (allowed, tool_definition_bytes) =
-                collect_model_tool_definitions(self.tools.descriptors(), |descriptor| {
+                collect_model_tool_definitions(descriptors, |descriptor| {
                     if !supports_tool_calls
                         || !self.mode.permits(descriptor)
                         || !manifest

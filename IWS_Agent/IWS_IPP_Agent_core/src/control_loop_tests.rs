@@ -435,6 +435,32 @@ impl ToolProvider for PanickingAvailabilityToolProvider {
     }
 }
 
+struct PanickingDescriptorToolProvider {
+    inner: Arc<dyn ToolProvider>,
+    panic_on_query: usize,
+    descriptor_queries: AtomicUsize,
+    invocations: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ToolProvider for PanickingDescriptorToolProvider {
+    fn descriptors(&self) -> &[ToolDescriptor] {
+        if self.descriptor_queries.fetch_add(1, Ordering::Relaxed) + 1 == self.panic_on_query {
+            panic!("{}", PANIC_PAYLOAD_MARKER)
+        }
+        self.inner.descriptors()
+    }
+
+    async fn invoke(
+        &self,
+        _tool_id: &str,
+        _request: Value,
+    ) -> Result<Value, iws_agent_tools::ToolFault> {
+        self.invocations.fetch_add(1, Ordering::Relaxed);
+        Err(iws_agent_tools::ToolFault::PermissionDenied)
+    }
+}
+
 struct PanicAvailabilityAfterAuthorizationObserver {
     panic_enabled: Arc<AtomicBool>,
     authorizations: AtomicUsize,
@@ -2964,6 +2990,51 @@ async fn panicking_tool_availability_during_offer_fails_before_backend_call() {
     assert_eq!(control.state(), WorkflowState::Failed);
     assert_eq!(backend.observed.lock().await.len(), 0);
     assert_eq!(invocations.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn panicking_tool_descriptor_query_fails_before_backend_call() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let invocations = Arc::new(AtomicUsize::new(0));
+    let inner = Arc::clone(&runtime.tools);
+    runtime.tools = Arc::new(PanickingDescriptorToolProvider {
+        inner,
+        panic_on_query: 2,
+        descriptor_queries: AtomicUsize::new(0),
+        invocations: Arc::clone(&invocations),
+    });
+    let control = TurnControl::default();
+
+    let error = runtime
+        .run(request, &manifest, &backend, "session-1", control.clone())
+        .await
+        .expect_err("descriptor-query panics fail the turn");
+
+    assert_eq!(error.code, "AGENT_TOOL_PROVIDER_PANICKED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(backend.observed.lock().await.len(), 0);
+    assert_eq!(invocations.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn agent_runtime_validation_contains_tool_descriptor_panics() {
+    let (mut runtime, manifest, _, _) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let inner = Arc::clone(&runtime.tools);
+    runtime.tools = Arc::new(PanickingDescriptorToolProvider {
+        inner,
+        panic_on_query: 1,
+        descriptor_queries: AtomicUsize::new(0),
+        invocations: Arc::new(AtomicUsize::new(0)),
+    });
+
+    let error = runtime
+        .validate(&manifest)
+        .expect_err("descriptor-query panics make runtime configuration invalid");
+
+    assert!(error.to_string().contains("descriptor"));
+    assert!(!error.to_string().contains(PANIC_PAYLOAD_MARKER));
 }
 
 #[tokio::test]

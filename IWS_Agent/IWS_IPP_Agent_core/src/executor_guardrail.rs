@@ -57,6 +57,13 @@ where
     .await
 }
 
+pub(crate) fn query_tool_descriptors<'a>(
+    tools: &'a dyn ToolProvider,
+) -> Result<&'a [ToolDescriptor], ObjectFault> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools.descriptors()))
+        .map_err(|_| fault("AGENT_TOOL_PROVIDER_PANICKED"))
+}
+
 pub(crate) fn query_tool_enabled(
     tools: &dyn ToolProvider,
     tool_id: &str,
@@ -605,7 +612,7 @@ impl ToolRouting<'_> {
 }
 
 pub(crate) fn validate_tool_bindings(
-    tools: &dyn ToolProvider,
+    descriptors: &[ToolDescriptor],
     manifest: &AgentManifest,
 ) -> Result<(), AgentConfigurationError> {
     if !manifest.tool_contracts.is_empty()
@@ -618,7 +625,6 @@ pub(crate) fn validate_tool_bindings(
             "tool results must be declared untrusted".to_owned(),
         ));
     }
-    let descriptors = tools.descriptors();
     for contract in &manifest.tool_contracts {
         if contract.tool_id.len() > MAX_TOOL_ID_BYTES {
             return Err(AgentConfigurationError(format!(
