@@ -366,6 +366,46 @@ impl ToolProvider for PanickingToolProvider {
     }
 }
 
+struct PanickingModelBackend {
+    inner: Arc<dyn ModelBackend>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ModelBackend for PanickingModelBackend {
+    fn backend_id(&self) -> &str {
+        self.inner.backend_id()
+    }
+
+    fn identity(&self) -> ModelBackendIdentity {
+        self.inner.identity()
+    }
+
+    fn capabilities(&self) -> BackendCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn max_output_tokens(&self) -> Option<u32> {
+        self.inner.max_output_tokens()
+    }
+
+    async fn complete(
+        &self,
+        request: iws_llm::ModelRequest,
+    ) -> Result<iws_llm::ModelResponse, ModelFault> {
+        self.inner.complete(request).await
+    }
+
+    async fn complete_turn(
+        &self,
+        _turn: iws_llm::turns::ModelTurn,
+    ) -> Result<TurnResponse, ModelFault> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        tokio::task::yield_now().await;
+        panic!("{}", PANIC_PAYLOAD_MARKER)
+    }
+}
+
 struct PanickingAvailabilityToolProvider {
     inner: Arc<dyn ToolProvider>,
     panic_enabled: Arc<AtomicBool>,
@@ -2848,6 +2888,58 @@ async fn panicking_tool_provider_records_unknown_outcome_and_returns_typed_fault
         1,
         "a provider panic must fail before another model round"
     );
+}
+
+#[tokio::test]
+async fn panicking_model_backend_is_audited_and_returns_typed_fault() {
+    let (runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
+    let inner: Arc<dyn ModelBackend> = Arc::new(backend);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let backend = Arc::new(PanickingModelBackend {
+        inner,
+        calls: Arc::clone(&calls),
+    });
+    let task_backend = Arc::clone(&backend);
+    let control = TurnControl::default();
+    let task_control = control.clone();
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let task_audit = Arc::clone(&audit);
+    let context = tool_audit_context();
+
+    let outcome = tokio::spawn(async move {
+        runtime
+            .with_audit_store(task_audit)
+            .run_with_context(
+                request,
+                &manifest,
+                task_backend.as_ref(),
+                "session-1",
+                task_control,
+                &context,
+            )
+            .await
+    })
+    .await
+    .expect("model-backend panics should be returned as typed Agent faults");
+    let error = outcome.expect_err("a panicking model backend fails the turn");
+
+    assert_eq!(error.code, "AGENT_MODEL_BACKEND_PANICKED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let events = audit.model_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].outcome, AgentModelRoundOutcome::ProviderFailed);
+    assert_eq!(
+        events[0].usage_provenance,
+        AgentModelUsageProvenance::Unavailable
+    );
+    assert_eq!(
+        events[0].detail_code.as_deref(),
+        Some("AGENT_MODEL_BACKEND_PANICKED")
+    );
+    let serialized_audit = serde_json::to_string(&events).expect("model events are serializable");
+    assert!(!serialized_audit.contains(PANIC_PAYLOAD_MARKER));
 }
 
 #[tokio::test]

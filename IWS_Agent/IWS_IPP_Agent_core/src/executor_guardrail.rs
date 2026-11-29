@@ -38,9 +38,9 @@ pub(crate) const MAX_MODEL_CONTEXT_BYTES: usize = 8 * 1024 * 1024;
 const PROMPT_MESSAGE_OVERHEAD_TOKENS: u64 = 4;
 
 #[derive(Debug)]
-struct FuturePanicked;
+pub(crate) struct FuturePanicked;
 
-async fn catch_unwind_future<F>(future: F) -> Result<F::Output, FuturePanicked>
+pub(crate) async fn catch_unwind_future<F>(future: F) -> Result<F::Output, FuturePanicked>
 where
     F: std::future::Future,
 {

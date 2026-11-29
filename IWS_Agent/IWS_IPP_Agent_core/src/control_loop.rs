@@ -29,6 +29,7 @@ use crate::executor_guardrail::{
     append_model_round_audit_event,
     append_tool_audit_event,
     bounded_round_request_id,
+    catch_unwind_future,
     collect_model_tool_definitions,
     encode_bounded_json,
     fault,
@@ -712,17 +713,21 @@ impl AgentRuntime {
             if let Some(observer) = &observer {
                 observer.model_round(step + 1);
             }
-            let turn = match backend
-                .complete_turn(ModelTurn {
-                    request: sampling.clone(),
-                    tools: tools.clone(),
-                    conversation: conversation.clone(),
-                })
-                .await
+            let backend_result = match catch_unwind_future(backend.complete_turn(ModelTurn {
+                request: sampling.clone(),
+                tools: tools.clone(),
+                conversation: conversation.clone(),
+            }))
+            .await
             {
+                Ok(result) => {
+                    result.map_err(|error| format!("LLM_{}", crate::llm_fault_code(&error)))
+                }
+                Err(_) => Err("AGENT_MODEL_BACKEND_PANICKED".to_owned()),
+            };
+            let turn = match backend_result {
                 Ok(turn) => turn,
-                Err(error) => {
-                    let detail_code = format!("LLM_{}", crate::llm_fault_code(&error));
+                Err(detail_code) => {
                     append_model_round_audit_event(
                         self.audit.as_deref(),
                         audit_context,
