@@ -3,6 +3,7 @@ import {
   Activity,
   Archive,
   ArrowUp,
+  BookOpen,
   ChartNoAxesCombined,
   ChevronRight,
   Command,
@@ -26,11 +27,13 @@ import { chatItem, HistoryActions, HistoryRow, ProjectsView, SessionsView, type 
 import { ArsenalRepresentationView, AutomationsView, BackendDialog, capabilityInfo, CapabilityView, CapabilityWorkbench, type CapabilityViewId } from "./WorkspacePanels";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { MarkdownContent } from "./MarkdownContent";
+import { SIWorkbench } from "./SIWorkbench";
 
 const sidebarViews = [
   { id: "automations", label: "Automations", icon: Workflow },
   { id: "arsenal", label: "Arsenal", icon: Archive },
   { id: "spear", label: "Spear", icon: ChartNoAxesCombined },
+  { id: "iws_si", label: "IWS_SI", icon: BookOpen },
   { id: "projects", label: "Projects", icon: Folder },
   { id: "sessions", label: "Sessions", icon: MessageSquareText },
 ] as const;
@@ -572,6 +575,7 @@ function App() {
           </section>
           : <CapabilityView key="arsenal" view="arsenal" onOpen={(module) => { if (module !== "spear") setArsenalSubview(module); }} attach={(tool, input) => { setAttachment({ view: tool, input }); navigate("chat"); }} />)}
         {view === "spear" && <CapabilityView key="spear" view="spear" attach={(tool, input) => { setAttachment({ view: tool, input }); navigate("chat"); }} />}
+        {view === "iws_si" && <SIWorkbench />}
 
         {view === "chat" && <div className={`conversation-layout${attachment ? " has-tool" : ""}`}>
         <section className="conversation-area" aria-label="Conversation">

@@ -195,6 +195,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .tool-workbench.is-attached { border-left: 0; border-top: 1px solid var(--line); }
 }
 
+@media (max-width: 780px) {
+  .app-shell .si-header-actions { width: 100%; justify-content: space-between; }
+  .app-shell .si-summary-row .si-protocol { margin-left: 0; }
+  .app-shell .si-catalog-layout { grid-template-columns: minmax(0, 1fr); }
+  .app-shell .si-catalog-browser { padding: 14px 0; border-right: 0; border-bottom: 1px solid var(--line); }
+  .app-shell .si-database-list { min-height: 140px; max-height: 250px; }
+  .app-shell .si-database-detail { padding: 16px 0; }
+}
+
 .details-panel { min-width: 0; padding: 20px 16px; border-left: 1px solid var(--line); background: #f7f9f6; }
 .details-heading { display: flex; align-items: center; justify-content: space-between; margin: 0 2px 17px; color: #43524b; font-size: 12px; font-weight: 600; }
 .runtime-card { padding: 13px; border: 1px solid #e1e8e1; border-radius: 8px; background: #fff; box-shadow: 0 5px 17px rgb(29 60 43 / 3%); }
@@ -308,6 +317,42 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .menu-scrim { position: fixed; inset: 0; z-index: 15; }
 .mobile-navigation, .mobile-drawer-backdrop { display: none; }
 .workspace-panel { width: min(100%, 950px); min-height: 0; margin: 0 auto; overflow: auto; padding: 27px clamp(20px, 4vw, 52px); }
+.si-workspace-panel { width: min(100%, 1180px); }
+.si-panel-heading { flex-wrap: wrap; }
+.si-header-actions { display: flex; align-items: center; gap: 12px; }
+.si-summary-row { display: flex; align-items: center; flex-wrap: wrap; gap: 9px 18px; margin: -4px 0 16px; color: #64746a; font-size: 11px; }
+.si-summary-row span { display: inline-flex; align-items: center; gap: 6px; }
+.si-summary-row svg { color: var(--green); }
+.si-summary-row .si-protocol { margin-left: auto; color: #78867d; font: 10px "IBM Plex Mono", monospace; }
+.si-catalog-tabs { margin: 0; }
+.si-catalog-layout { display: grid; grid-template-columns: minmax(230px, 0.78fr) minmax(0, 1.42fr); min-height: 390px; border-bottom: 1px solid var(--line); }
+.si-catalog-layout.is-utilities { display: block; min-height: 0; border-bottom: 0; }
+.si-catalog-browser { display: grid; grid-template-rows: auto minmax(0, 1fr); align-content: start; gap: 10px; min-width: 0; min-height: 0; padding: 16px 15px 16px 0; border-right: 1px solid var(--line); }
+.si-database-list { display: grid; align-content: start; gap: 3px; min-height: 180px; max-height: 52dvh; overflow: auto; }
+.si-database-option { display: grid; gap: 4px; min-width: 0; min-height: 58px; padding: 9px 10px; border: 1px solid transparent; border-radius: 5px; color: var(--ink); background: transparent; text-align: left; cursor: pointer; }
+.si-database-option:hover { background: #f1f5f0; }
+.si-database-option.is-selected { border-color: #c9dbce; background: #edf4ee; }
+.si-database-title { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.si-database-option code, .si-detail-heading code { color: #718078; font: 10px "IBM Plex Mono", monospace; overflow-wrap: anywhere; }
+.si-document-count { color: #87938b; font-size: 10px; }
+.si-database-detail { min-width: 0; padding: 18px 0 18px 20px; }
+.si-detail-heading { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 18px; }
+.si-detail-heading .record-copy { gap: 4px; }
+.si-detail-heading .panel-count { flex: 0 0 auto; }
+.si-operation-tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line); }
+.si-operation-tabs button { padding: 8px 10px; border: 0; border-bottom: 2px solid transparent; color: #52645b; background: transparent; cursor: pointer; font-size: 12px; }
+.si-operation-tabs button[aria-selected="true"] { border-bottom-color: var(--green); color: var(--green-deep); font-weight: 600; }
+.si-operation-form { display: grid; justify-items: start; gap: 12px; margin-top: 16px; }
+.si-operation-form label { display: grid; gap: 6px; width: min(100%, 520px); color: #53635a; font-size: 11px; font-weight: 600; }
+.si-operation-form input { width: 100%; min-height: 36px; padding: 7px 9px; border: 1px solid #dce5de; border-radius: 5px; color: var(--ink); background: #fff; font-size: 12px; }
+.si-action-description { margin: 0; color: #69786f; font-size: 12px; line-height: 1.55; }
+.si-result { min-width: 0; margin-top: 20px; }
+.si-result-heading { margin-bottom: 6px; color: #52645b; font-size: 11px; font-weight: 600; }
+.si-result pre { max-height: 330px; margin: 0; padding: 11px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; color: #35453c; background: #f7f9f6; font: 11px/1.55 "IBM Plex Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.si-utility-list { max-width: 780px; }
+.si-utility-row { display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 8px 2px; border-bottom: 1px solid var(--line); }
+.si-readonly-mark { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; color: #537662; font-size: 10px; }
+.si-utility-note { margin: 15px 0 0; color: #77847c; font-size: 11px; }
 .arsenal-representation { display: grid; gap: 16px; min-width: 0; }
 .arsenal-representation-frame { display: block; width: 100%; height: calc(100dvh - 230px); min-height: 460px; border: 1px solid var(--line); border-radius: 6px; background: white; }
 .arsenal-representation-tools { min-width: 0; border-top: 1px solid var(--line); }
@@ -346,6 +391,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .record-copy { display: grid; gap: 3px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .record-copy strong { font-size: 13px; font-weight: 600; }
 .record-copy span { color: #67786e; font-size: 11px; }
+.record-title-line { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.record-folder { color: #89968e; font: 10px "IBM Plex Mono", monospace; overflow-wrap: anywhere; }
 .record-actions { display: flex; flex-shrink: 0; }
 .capability-switch { display: flex; align-items: center; gap: 6px; color: #52645a; font-size: 11px; cursor: pointer; }
 .capability-switch input { appearance: none; flex: 0 0 34px; width: 34px; height: 20px; margin: 0; border: 1px solid #abb8ad; border-radius: 10px; background: #d9e1da; cursor: pointer; }

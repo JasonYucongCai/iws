@@ -5,6 +5,18 @@ System. The protocol authority is
 [`IWS_Kernel/IPP_specification/IPP_v0.3.0_Specification.md`](IWS_Kernel/IPP_specification/IPP_v0.3.0_Specification.md);
 the previous Python IPP project is a historical example, not the runtime source.
 
+IWS is a local-first agent workspace combining IPP-governed tools, the Agent
+Arsenal, Spear, Scientific Infrastructure (IWS_SI), and a private browser UI.
+The system and IWS_SI screens below are captured from the running offline profile.
+
+![IWS local workspace](IWS_UI/screenshots/iws-workspace.png)
+
+![IWS_SI corpus workbench](IWS_UI/screenshots/iws-si-workbench.png)
+
+For installation, first-run setup, and day-to-day operation, see
+[IWS Setup and Operation](IWS_SETUP_AND_OPERATION.md). The detailed architecture,
+implementation status, and supported boundaries are documented below.
+
 See [IMPLEMENTATION_REPORT 20261021.md](IMPLEMENTATION_REPORT%2020261021.md) for the file-by-file
 architecture, dependency/build record, verification limits, cleanup inventory,
 and debugging history.
@@ -25,10 +37,13 @@ and debugging history.
 - `IWS_System`: local composition, CLI, SQLite audit/history, and OS credential
   store integration.
 - `IWS_UI`: Rust Axum connection layer and React/TypeScript local browser client.
+- `IWS_SI`: routed CFA/CFT and constructed corpora, exposed through bounded
+  read-only IPP tools and the IWS_SI workbench.
 - `IWS_Kernel/Utility_package`: small shared runtime interfaces.
 - `IWS_Kernel/Agentic_package`: reusable agent identity, prompt, and workflow
   contracts.
-- `IWS_SI/SI_Utility_module` remains an independent Cargo workspace.
+- `IWS_SI/SI_Utility_module` remains an independent Cargo workspace and is built
+  with `IWS_SI/build.ps1`.
 
 ## Current implementation status
 
@@ -68,12 +83,14 @@ checks are not a hostile-filesystem sandbox.
 ## Checks
 
 From this directory:
+On a fresh checkout, run `cargo run -p iws-system -- init` once to generate the
+local offline profile and its prompt resources before running these commands.
 
 ```powershell
 cargo test --workspace
 cargo fmt --all -- --check
-cargo run -p iws-system -- --config examples/deployment.offline.toml validate
-cargo run -p iws-system -- --config examples/deployment.offline.toml serve
+cargo run -p iws-system -- --config IWS_System/runtime/profiles/deployment.offline.toml validate
+cargo run -p iws-system -- --config IWS_System/runtime/profiles/deployment.offline.toml serve
 ```
 
 The example offline profile and generated multi-agent profiles store SQLite
@@ -212,6 +229,11 @@ the per-round tool batch limit still apply independently.
   direct workbench use remains available. All capability switches are stored
   per local data directory. The activity feed is in memory, not a persisted
   transcript.
+- **IWS_SI:** The tab below Arsenal and Spear browses the mapped CFA/CFT corpora
+  and databases discovered under `IWS_SI/SI_construct`. The workbench exposes
+  read, search, metadata inspection, and integrity verification through the
+  IPP `iws_si` capability. Agent access is controlled separately; corpus writes
+  and conversion remain operator-managed.
 
 For the Vite development UI, start the API with the development origin explicitly
 allowed:

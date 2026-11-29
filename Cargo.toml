@@ -78,6 +78,7 @@ iws-knowledge-graph = { path = "IWS_Aresenal/knowledge_graph/_tools" }
 iws-si-construct = { path = "IWS_Aresenal/SI_construct/_tools" }
 iws-spear = { path = "IWS_Spear/Spear" }
 si-local-map = { path = "IWS_SI/SI_Utility_module/local_map_tools" }
+iws-si-system-core = { path = "IWS_SI/SI_core/system-core" }
 iws-ipp = { path = "IWS_IPP/IWS_IPP_core" }
 iws-ipp-runtime = { path = "IWS_IPP/IWS_IPP_runtime" }
 iws-llm = { path = "IWS_IPP/IWS_IPP_LLM_backend" }

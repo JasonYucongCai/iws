@@ -22,14 +22,14 @@ import { WorkspaceDialog } from "./WorkspaceDialog";
 import { MarkdownContent } from "./MarkdownContent";
 
 export const capabilityInfo = {
-  arsenal: { id: ocrRepresentation.id, title: "Arsenal", name: ocrRepresentation.title, detail: "RapidOCR · local image text extraction", icon: ScanText, heading: Archive },
-  recursive_improvement: { id: "arsenal_recursive_improvement", title: "Recursive Improvement", name: "Candidate review", detail: "Bounded IPP revision evidence · human review required", icon: Workflow, heading: Workflow },
-  medical_image: { id: "arsenal_medical_image", title: "Medical Image", name: "Analysis graph", detail: "Research-only graph · not a diagnosis", icon: Activity, heading: Activity },
-  multi_agent_construct: { id: "arsenal_multi_agent_construct", title: "Multi-Agent Construct", name: "IPP and workflow validation", detail: "Validation only · no agents are activated", icon: UsersRound, heading: UsersRound },
-  news_monitor: { id: "arsenal_news_monitor", title: "News Monitor", name: "Local news monitor", detail: "Fixed NPR, BBC, and CNN sources · one-shot fetch", icon: Newspaper, heading: Newspaper },
-  knowledge_graph: { id: "arsenal_knowledge_graph", title: "Knowledge Graph", name: "SI corpus graph", detail: "Read-only SL v3.0.9 corpus search and traversal", icon: Network, heading: Network },
-  si_construct: { id: "arsenal_si_construct", title: "SI Construct", name: "Corpus integrity verification", detail: "Read-only checks · conversion remains operator-run", icon: Database, heading: Database },
-  spear: { id: "spear_catalog", title: "Spear", name: "Data source catalog", detail: "Historical and global catalog · fixed public samples can be captured locally", icon: ChartNoAxesCombined, heading: ChartNoAxesCombined },
+  arsenal: { id: ocrRepresentation.id, folder: "IWS_Aresenal/OCR_module_arsenal", title: "Arsenal", name: ocrRepresentation.title, detail: "RapidOCR · local image text extraction", icon: ScanText, heading: Archive },
+  recursive_improvement: { id: "arsenal_recursive_improvement", folder: "IWS_Aresenal/recursive_improvement", title: "Recursive Improvement", name: "Candidate review", detail: "Bounded IPP revision evidence · human review required", icon: Workflow, heading: Workflow },
+  medical_image: { id: "arsenal_medical_image", folder: "IWS_Aresenal/medical_image", title: "Medical Image", name: "Analysis graph", detail: "Research-only graph · not a diagnosis", icon: Activity, heading: Activity },
+  multi_agent_construct: { id: "arsenal_multi_agent_construct", folder: "IWS_Aresenal/multi_agent_constract", title: "Multi-Agent Construct", name: "IPP and workflow validation", detail: "Validation only · no agents are activated", icon: UsersRound, heading: UsersRound },
+  news_monitor: { id: "arsenal_news_monitor", folder: "IWS_Aresenal/news_monitor", title: "News Monitor", name: "Local news monitor", detail: "Fixed NPR, BBC, and CNN sources · one-shot fetch", icon: Newspaper, heading: Newspaper },
+  knowledge_graph: { id: "arsenal_knowledge_graph", folder: "IWS_Aresenal/knowledge_graph", title: "Knowledge Graph", name: "SI corpus graph", detail: "Read-only SL v3.0.9 corpus search and traversal", icon: Network, heading: Network },
+  si_construct: { id: "arsenal_si_construct", folder: "IWS_Aresenal/SI_construct", title: "SI Construct", name: "Corpus integrity verification", detail: "Read-only checks · conversion remains operator-run", icon: Database, heading: Database },
+  spear: { id: "spear_catalog", folder: "IWS_Spear/Spear", title: "Spear", name: "Data source catalog", detail: "Historical and global catalog · fixed public samples can be captured locally", icon: ChartNoAxesCombined, heading: ChartNoAxesCombined },
 } as const;
 export type CapabilityViewId = keyof typeof capabilityInfo;
 
@@ -137,7 +137,7 @@ export function CapabilityView({ view, attach, onOpen }: { view: CapabilityViewI
         const status = capabilities?.find((entry) => entry.id === capability.id);
         const Icon = capability.icon;
         return <Fragment key={capabilityView}>
-          <div className="panel-record"><div className="record-icon"><Icon size={19} /></div><div className="record-copy"><strong>{capability.name}</strong><span>{capability.detail}</span></div>
+          <div className="panel-record"><div className="record-icon"><Icon size={19} /></div><div className="record-copy"><div className="record-title-line"><strong>{capability.name}</strong><code className="record-folder">{capability.folder}</code></div><span>{capability.detail}</span></div>
             <label className="capability-switch" title={status?.available ? `Toggle ${capability.name}` : "Unavailable on this IPP node"}>
               <input role="switch" type="checkbox" aria-label={`Enable ${capability.name}`} checked={Boolean(status?.enabled)} disabled={pending || !status?.available} onChange={(event) => void toggle(capabilityView, event.target.checked)} />
               <span>{status?.available ? (status.enabled ? "On" : "Off") : !capabilities && !error ? "Loading" : "Unavailable"}</span>
@@ -240,12 +240,15 @@ function representationDocument(assets: ArsenalRepresentationAssets, bridgeApi =
   const styles = assets.css
     ? `<style>${assets.css.replace(/<\/style/gi, "<\\/style")}</style>`
     : "";
+  const bridgeStyles = bridgeApi
+    ? "<style>.scope-switch #scope-global{display:none!important}</style>"
+    : "";
   const bridge = bridgeApi ? `<script>${knowledgeGraphFetchBridge()}</script>` : "";
   const script = assets.script.replace(/<\/script/gi, "<\\/script");
   return assets.html
     .replace(/<link\b[^>]*href=["'][^"']*(?:styles|style)\.css["'][^>]*>/gi, "")
     .replace(/<script\b[^>]*\bsrc=["'][^"']+["'][^>]*>\s*<\/script>/gi, "")
-    .replace(/<\/head>/i, `${styles}</head>`)
+    .replace(/<\/head>/i, `${styles}${bridgeStyles}</head>`)
     .replace(/<\/body>/i, `${bridge}<script>${script}</script></body>`);
 }
 
@@ -322,7 +325,7 @@ async function knowledgeGraphRepresentationRequest(path: string, method: string)
     }
     input = `graph:${JSON.stringify({
       anchor,
-      depth: Number(url.searchParams.get("depth") ?? 2),
+      depth: Number(url.searchParams.get("depth") ?? 1),
       direction: url.searchParams.get("direction") ?? "both",
       kind: url.searchParams.get("kind") ?? "all",
     })}`;

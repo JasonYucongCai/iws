@@ -17,6 +17,7 @@ iws-multi-agent-construct.workspace = true
 iws-news-monitor.workspace = true
 iws-knowledge-graph.workspace = true
 iws-si-construct.workspace = true
+iws-si-system-core.workspace = true
 iws-spear.workspace = true
 iws-agent-history.workspace = true
 iws-agent-automations.workspace = true

@@ -1,0 +1,140 @@
+# IWS Setup and Operation
+
+This guide covers a local Windows development setup for the Rust system, the
+IWS_SI utilities, and the React browser client. For project context and
+screenshots, see the [GitHub overview](README.md).
+
+## Requirements
+
+- Rust and Cargo with edition 2024 support.
+- Node.js and npm for the browser client.
+- Windows MSVC build tools and the Windows SDK for the IWS_SI utility build.
+- The local corpus files expected by the SI file map. The map stores paths; it
+  does not copy or migrate corpus databases.
+
+IWS_SI has separate Cargo workspaces for its system core and utility module; the
+main IWS runtime links the router core by path. Core chat does not require Python.
+
+## Build and Check
+
+From the repository root, build and test the standalone SI runtime first. This
+installs its executables under `IWS_SI/runtime/bin` and initializes or updates
+`IWS_SI/runtime/file_map_sql.sqlite` without moving corpus files.
+
+```powershell
+& './IWS_SI/build.ps1'
+cargo test --workspace
+cargo fmt --all -- --check
+npm --prefix IWS_UI/IWS_UI_system_front ci
+npm --prefix IWS_UI/IWS_UI_system_front run build
+```
+
+Initialize local agent and deployment profiles once on a fresh checkout:
+
+```powershell
+cargo run -p iws-system -- init
+cargo run -p iws-system -- --config IWS_System/runtime/profiles/deployment.offline.toml validate
+```
+
+`init` creates new files only and refuses to overwrite existing profiles. The
+default CLI profile is
+`IWS_System/runtime/profiles/deployment.offline.toml`; the checked-in offline
+profile includes the generated prompt resources required to start without
+provider credentials. Prefer it over the resource-light example declaration.
+
+## Start the System
+
+In the first PowerShell terminal, allow the Vite origin and start the local API:
+
+```powershell
+$env:IWS_UI_BROWSER_ORIGIN = "http://127.0.0.1:5173"
+$env:IWS_UI_ALLOWED_ORIGINS = "http://127.0.0.1:5173"
+cargo run -p iws-system -- --config IWS_System/runtime/profiles/deployment.offline.toml serve
+```
+
+The service prints a fresh one-time browser launch link. It is valid for 120
+seconds and one successful sign-in; keep it private.
+
+In a second terminal, start the browser client:
+
+```powershell
+npm --prefix IWS_UI/IWS_UI_system_front run dev -- --host 127.0.0.1
+```
+
+Open the launch link from the API terminal. Vite serves the browser client on
+`http://127.0.0.1:5173`; the Rust API listens on `127.0.0.1:8787` by default.
+If the API port changes, set `VITE_API_PROXY_TARGET` to the new loopback origin
+before starting Vite.
+
+For reusable sign-in, set `token` in
+`IWS_System/IWS_System_settings/system.env.json` to a private 24-256 character
+ASCII value using letters, digits, hyphens, or underscores, then restart the
+service. Set it back to `null` to disable reusable sign-in. Never commit the
+token or paste it into source-controlled files.
+
+## Provider Setup
+
+Provider credentials are resolved by the backend and are never sent to the
+browser. Add or edit a provider in **Local profile settings > LLM backends**.
+The live managed catalog is
+`IWS_IPP/IWS_IPP_LLM_backend/.env.json`; key values in this file are stored as
+plaintext, so keep it private and do not commit it. Changes made in the UI take
+effect immediately. Restart the API after manual file edits.
+
+To store a credential through the operating system credential store instead of
+putting it in a command line or deployment file:
+
+```powershell
+cargo run -p iws-system -- secrets set secret://llm-primary
+```
+
+Live model requests may incur charges. Check the provider's model ID, account
+access, and pricing before using a non-offline profile. Local validation checks
+construction and credential availability, not whether a provider accepts a key.
+
+## Use the Workspace
+
+- **Chat:** choose a constructed agent channel and available model profile. The
+  offline profile is a deterministic fallback. Stop cancels the local turn but
+  does not reverse actions already taken.
+- **Projects and Sessions:** group conversations into projects; rename, move, or
+  delete them from each row's action menu.
+- **Automations:** save prompts and run them on demand. Scheduled or unattended
+  runs are not implemented.
+- **Arsenal:** open connected local tools and representations. Capability
+  switches govern agent access; they do not grant workspace-write or shell
+  permissions.
+- **Spear:** browse fixed data-source catalogs and capture the documented public
+  samples. Fetching uses the normal approval flow.
+- **IWS_SI:** browse mapped CFA/CFT corpora and databases found under
+  `IWS_SI/SI_construct`. Select a corpus to search, read an SI document by ID,
+  inspect metadata, or run integrity verification. The tab's switch controls
+  agent access to the matching IPP tools. The browser does not expose corpus
+  writes, conversions, arbitrary executable paths, or arbitrary shell commands.
+- **Local profile settings:** configure guardrails and managed model backends.
+  Provider keys are never returned to the browser.
+
+The IWS_SI tab requires the file map and the `core_basic` and `core_utility`
+executables under `IWS_SI/runtime`. If the tab reports the router unavailable,
+run `IWS_SI/build.ps1` and check that the mapped corpus/tool paths still exist.
+
+Useful offline CLI checks:
+
+```powershell
+cargo run -p iws-system -- validate
+cargo run -p iws-system -- chat --agent claude "Hello"
+cargo run -p iws-system -- chat --agent codex "Hello"
+cargo run -p iws-system -- chat --agent copilot "Hello"
+cargo run -p iws-system -- chat --agent grok "Hello"
+```
+
+## Boundaries
+
+The browser and API are intended for loopback use. Enabling shell grants host
+process access; it is not an OS sandbox. File checks are not a hostile-filesystem
+sandbox. IWS_SI verification checks database structure and integrity, not the
+semantic correctness of OCR, equations, sources, or summaries. The full legacy
+editor/Jupyter integrations, plugin/skill systems, subagent orchestration,
+schedulers, and distributed settlement are not implemented. See the
+[implementation report](IMPLEMENTATION_REPORT%2020261021.md) for the broader
+status and verification record.

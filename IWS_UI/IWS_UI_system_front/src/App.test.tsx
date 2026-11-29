@@ -122,6 +122,7 @@ beforeEach(() => {
     { id: "arsenal_news_monitor", enabled: false, available: true },
     { id: "arsenal_knowledge_graph", enabled: false, available: true },
     { id: "arsenal_si_construct", enabled: false, available: true },
+    { id: "iws_si", enabled: false, available: true },
   ]);
   vi.mocked(api.setCapability).mockResolvedValue([]);
   vi.mocked(api.runCapability).mockResolvedValue({ markdown: "World Bank catalog" });
@@ -140,6 +141,7 @@ describe("session message requests", () => {
     await screen.findByText(messageA.content);
     fireEvent.click(screen.getByRole("button", { name: "Arsenal" }));
     const workspaceNav = screen.getByRole("navigation", { name: "Workspace" });
+    expect(await screen.findByText("IWS_Aresenal/OCR_module_arsenal")).toBeTruthy();
 
     for (const [navigation, openButton, title, frameTitle] of [
       ["OCR", "Open OCR", "OCR", ""],
@@ -186,6 +188,62 @@ describe("session message requests", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Open Corpus integrity verification" }));
     fireEvent.click(screen.getByRole("button", { name: "Verify corpora" }));
     await waitFor(() => expect(api.runCapability).toHaveBeenCalledWith("arsenal_si_construct", "verify"));
+  });
+
+  it("browses and operates on constructed IWS_SI corpora through read-only utilities", async () => {
+    const catalog = {
+      protocol: "SL_V3.0.9",
+      databases: [
+        { database_key: "SI_CFA/L1_V1", title: "Level I", collection: "SI_CFA", document_count: 84, constructed: false },
+        { database_key: "SI_construct/_calabiyau3fold", title: "CalabiYau3fold", collection: "SI_construct", constructed: true },
+      ],
+      utilities: [
+        { id: "core_basic", name: "Core Basic Reader", operations: ["read", "search"], read_only: true },
+        { id: "core_utility", name: "Core Utility", operations: ["inspect", "verify"], read_only: true },
+      ],
+    };
+    vi.mocked(api.runCapability).mockImplementation(async (id, input) => {
+      if (id !== "iws_si") return { markdown: "World Bank catalog" };
+      const request = JSON.parse(input) as { action: string };
+      return request.action === "catalog"
+        ? { text: JSON.stringify(catalog) }
+        : { text: JSON.stringify({ ok: true, action: request.action }) };
+    });
+    vi.mocked(api.setCapability).mockResolvedValue([{ id: "iws_si", enabled: true, available: true }]);
+
+    render(<App />);
+    await screen.findByText(messageA.content);
+    fireEvent.click(screen.getByRole("button", { name: "IWS_SI" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "SI Construct" }));
+    fireEvent.click(screen.getByRole("button", { name: /SI_construct\/_calabiyau3fold/ }));
+    expect(await screen.findAllByText("CalabiYau3fold")).toHaveLength(2);
+
+    fireEvent.change(screen.getByLabelText("Search terms"), { target: { value: "Calabi-Yau" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search corpus" }));
+    await waitFor(() => expect(api.runCapability).toHaveBeenCalledWith("iws_si", JSON.stringify({
+      action: "search",
+      database_key: "SI_construct/_calabiyau3fold",
+      query: '"Calabi-Yau"',
+    })));
+
+    fireEvent.click(screen.getByRole("tab", { name: "Read" }));
+    fireEvent.change(screen.getByLabelText("SI document ID"), { target: { value: "document-hash" } });
+    fireEvent.click(screen.getByRole("button", { name: "Open document" }));
+    await waitFor(() => expect(api.runCapability).toHaveBeenCalledWith("iws_si", JSON.stringify({
+      action: "read",
+      database_key: "SI_construct/_calabiyau3fold",
+      selector: "document-hash",
+    })));
+
+    fireEvent.click(screen.getByRole("tab", { name: "Verify" }));
+    fireEvent.click(screen.getByRole("button", { name: "Verify corpus" }));
+    await waitFor(() => expect(api.runCapability).toHaveBeenCalledWith("iws_si", JSON.stringify({
+      action: "verify",
+      database_key: "SI_construct/_calabiyau3fold",
+    })));
+
+    fireEvent.click(screen.getByRole("switch", { name: "Enable IWS_SI for agents" }));
+    await waitFor(() => expect(api.setCapability).toHaveBeenCalledWith("iws_si", true));
   });
 
   it("shows the submitted message and diagnostics immediately, then stops the matching turn", async () => {

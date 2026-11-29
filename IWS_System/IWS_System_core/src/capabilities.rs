@@ -6,6 +6,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use crate::si_workbench::IwsSiTools;
 use iws_agent_core::instruction_pointer::AgentKind;
 use iws_agent_tools::{ReplayPolicy, ToolDescriptor, ToolFault, ToolProvider};
 use iws_agentic::manifest::{ToolContract, UntrustedInputKind};
@@ -14,9 +15,8 @@ use iws_multi_agent_construct::provider::IwsMultiAgentTools;
 use iws_news_monitor::{
     AppConfig as NewsAppConfig, AppState as NewsAppState, Database as NewsDatabase,
     config::build_http_client as build_news_http_client,
-    provider::{
-        DASHBOARD_TOOL_ID, NewsMonitorTools, POLL_ONCE_TOOL_ID, SOURCES_TOOL_ID, STATUS_TOOL_ID,
-    },
+    provider::{NewsMonitorTools, POLL_ONCE_TOOL_ID, SOURCES_TOOL_ID, STATUS_TOOL_ID},
+    server::render_dashboard_representation,
 };
 use iws_recursive_improvement::RecursiveImprovementTools;
 use iws_si_construct::{SiConstructTools, VERIFY_TOOL_ID as SI_CONSTRUCT_VERIFY_TOOL_ID};
@@ -35,6 +35,7 @@ const MULTI_AGENT_CONSTRUCT: &str = "arsenal_multi_agent_construct";
 const NEWS_MONITOR: &str = "arsenal_news_monitor";
 const KNOWLEDGE_GRAPH: &str = "arsenal_knowledge_graph";
 const SI_CONSTRUCT: &str = "arsenal_si_construct";
+const IWS_SI: &str = "iws_si";
 const OCR_ROOT: &str = "IWS_Aresenal/OCR_module_arsenal";
 const OCR_RUNNER: &str = "RapidOCR_source_tools/rapidocr_tool.py";
 const OCR_CODE: &str = r#"
@@ -61,6 +62,9 @@ pub(crate) struct Capabilities {
     news_monitor: AtomicBool,
     knowledge_graph: AtomicBool,
     si_construct: AtomicBool,
+    iws_si: AtomicBool,
+    si_workbench: Option<Arc<IwsSiTools>>,
+    news_monitor_state: Option<NewsAppState>,
     updates: tokio::sync::Mutex<()>,
 }
 
@@ -75,10 +79,6 @@ impl Capabilities {
         });
         let mut providers: Vec<(String, Arc<dyn ToolProvider>)> = vec![
             (
-                RECURSIVE_IMPROVEMENT.to_owned(),
-                Arc::new(RecursiveImprovementTools::new()),
-            ),
-            (
                 MEDICAL_IMAGE.to_owned(),
                 Arc::new(MedicalImageGraphTools::new()),
             ),
@@ -87,14 +87,28 @@ impl Capabilities {
                 Arc::new(build_multi_agent_tools()),
             ),
         ];
+        if let Some(provider) = workspace.and_then(|path| {
+            RecursiveImprovementTools::open(path.join("IWS_Aresenal/recursive_improvement")).ok()
+        }) {
+            providers.push((RECURSIVE_IMPROVEMENT.to_owned(), Arc::new(provider)));
+        }
+        let si_workbench = workspace.and_then(|path| IwsSiTools::open(path).map(Arc::new));
+        if let Some(provider) = &si_workbench {
+            providers.push((IWS_SI.to_owned(), provider.clone()));
+        }
+        let mut news_monitor_state = None;
         if let Some(workspace) = workspace {
             if let Some(provider) = open_spear(workspace) {
                 providers.push((SPEAR.to_owned(), provider));
             }
-            if let Some(provider) = open_news_monitor(workspace).await {
-                providers.push((NEWS_MONITOR.to_owned(), provider));
+            if let Some(state) = open_news_monitor(workspace).await {
+                providers.push((
+                    NEWS_MONITOR.to_owned(),
+                    Arc::new(NewsMonitorTools::new(state.clone())),
+                ));
+                news_monitor_state = Some(state);
             }
-            if let Some(provider) = open_knowledge_graph(workspace) {
+            if let Some(provider) = si_workbench.as_deref().and_then(open_knowledge_graph) {
                 providers.push((KNOWLEDGE_GRAPH.to_owned(), provider));
             }
             if let Some(provider) = open_si_construct(workspace) {
@@ -114,6 +128,9 @@ impl Capabilities {
             news_monitor: AtomicBool::new(store.local_preference(NEWS_MONITOR.into()).await?),
             knowledge_graph: AtomicBool::new(store.local_preference(KNOWLEDGE_GRAPH.into()).await?),
             si_construct: AtomicBool::new(store.local_preference(SI_CONSTRUCT.into()).await?),
+            iws_si: AtomicBool::new(store.local_preference(IWS_SI.into()).await?),
+            si_workbench,
+            news_monitor_state,
             store,
             ocr_root,
             providers,
@@ -130,7 +147,8 @@ impl Capabilities {
             | MULTI_AGENT_CONSTRUCT
             | NEWS_MONITOR
             | KNOWLEDGE_GRAPH
-            | SI_CONSTRUCT => self.provider_for_capability(id).is_some(),
+            | SI_CONSTRUCT
+            | IWS_SI => self.provider_for_capability(id).is_some(),
             _ => false,
         }
     }
@@ -145,6 +163,7 @@ impl Capabilities {
             NEWS_MONITOR => Some(&self.news_monitor),
             KNOWLEDGE_GRAPH => Some(&self.knowledge_graph),
             SI_CONSTRUCT => Some(&self.si_construct),
+            IWS_SI => Some(&self.iws_si),
             _ => None,
         }
     }
@@ -166,7 +185,8 @@ impl Capabilities {
                 MULTI_AGENT_CONSTRUCT,
                 NEWS_MONITOR,
                 KNOWLEDGE_GRAPH,
-                SI_CONSTRUCT
+                SI_CONSTRUCT,
+                IWS_SI
             ]
             .map(
                 |id| json!({"id": id, "available": self.available(id), "enabled": self.enabled(id)})
@@ -200,6 +220,7 @@ impl Capabilities {
             NEWS_MONITOR => self.run_news_monitor(input).await,
             KNOWLEDGE_GRAPH => self.run_knowledge_graph(input).await,
             SI_CONSTRUCT => self.run_si_construct(input).await,
+            IWS_SI => self.run_iws_si(input).await,
             _ => return Err(UiApplicationError::NotFound),
         };
         Ok(result.unwrap_or_else(|error| json!({"error": error.to_string()})))
@@ -225,8 +246,17 @@ impl Capabilities {
     }
 
     async fn run_news_monitor(&self, action: &str) -> Result<Value, ToolFault> {
+        if action == "dashboard" {
+            let state = self
+                .news_monitor_state
+                .as_ref()
+                .ok_or(ToolFault::NotFound)?;
+            let html = render_dashboard_representation(state)
+                .await
+                .map_err(|_| ToolFault::ExecutionFailed)?;
+            return Ok(json!({"text":html}));
+        }
         let tool_id = match action {
-            "dashboard" => DASHBOARD_TOOL_ID,
             "status" => STATUS_TOOL_ID,
             "sources" => SOURCES_TOOL_ID,
             "fetch" => POLL_ONCE_TOOL_ID,
@@ -289,7 +319,7 @@ impl Capabilities {
                 ),
                 "view" if !selector.trim().is_empty() => (
                     iws_knowledge_graph::provider::VIEW_TOOL_ID,
-                    json!({"anchor":selector.trim(),"depth":2,"direction":"both","kind":"all"}),
+                    json!({"anchor":selector.trim(),"depth":1,"direction":"both","kind":"all"}),
                 ),
                 "graph" if !selector.trim().is_empty() => (
                     iws_knowledge_graph::provider::VIEW_TOOL_ID,
@@ -316,6 +346,14 @@ impl Capabilities {
         Ok(
             json!({"text":serde_json::to_string_pretty(&result).map_err(|_| ToolFault::InvalidResult)?}),
         )
+    }
+
+    async fn run_iws_si(&self, input: &str) -> Result<Value, ToolFault> {
+        self.si_workbench
+            .as_ref()
+            .ok_or(ToolFault::NotFound)?
+            .run_ui(input)
+            .await
     }
 }
 
@@ -406,7 +444,7 @@ fn open_spear(workspace: &Path) -> Option<Arc<dyn ToolProvider>> {
     Some(Arc::new(SpearTools::new(spear_root).ok()?))
 }
 
-async fn open_news_monitor(workspace: &Path) -> Option<Arc<dyn ToolProvider>> {
+async fn open_news_monitor(workspace: &Path) -> Option<NewsAppState> {
     let root = workspace.join("IWS_Aresenal").join("news_monitor");
     if !root.join("_tools").join("Cargo.toml").is_file() {
         return None;
@@ -416,17 +454,11 @@ async fn open_news_monitor(workspace: &Path) -> Option<Arc<dyn ToolProvider>> {
     let database = NewsDatabase::new(config.database_path.clone());
     database.initialize().await.ok()?;
     let client = build_news_http_client().ok()?;
-    let app = NewsAppState::new(config, database, client);
-    Some(Arc::new(NewsMonitorTools::new(app)))
+    Some(NewsAppState::new(config, database, client))
 }
 
-fn open_knowledge_graph(workspace: &Path) -> Option<Arc<dyn ToolProvider>> {
-    let database_path = workspace
-        .join("IWS_SI")
-        .join("SI_database_sqlite_corpus_version")
-        .join("SI_CFA")
-        .join("L1_V1")
-        .join("corpus.sqlite");
+fn open_knowledge_graph(si: &IwsSiTools) -> Option<Arc<dyn ToolProvider>> {
+    let database_path = si.database_path("SI_construct/_CFA/L1_V1").ok()?;
     if knowledge_graph_database::open_database(&database_path, false).is_err() {
         return None;
     }
@@ -709,12 +741,18 @@ mod tests {
     #[tokio::test]
     async fn ready_arsenal_providers_are_registered_and_capability_gated() {
         let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(directory.path().join("IWS_Aresenal/recursive_improvement"))
+            .unwrap();
         let store = Arc::new(
             SqliteAuditStore::open(directory.path().join("profile.sqlite3"))
                 .await
                 .unwrap(),
         );
-        let state = Arc::new(Capabilities::open(store, None).await.unwrap());
+        let state = Arc::new(
+            Capabilities::open(store, Some(directory.path()))
+                .await
+                .unwrap(),
+        );
         let inner = Arc::new(iws_agent_tools::ReadOnlySiTools::open(directory.path()).unwrap());
         let mut manifest =
             serde_json::from_str(include_str!("../../../examples/agent.offline.json")).unwrap();
@@ -723,7 +761,7 @@ mod tests {
         for (capability, tool_id) in [
             (
                 RECURSIVE_IMPROVEMENT,
-                iws_recursive_improvement::INSPECT_TOOL_ID,
+                "recursive_improvement.agent_evaluate",
             ),
             (MEDICAL_IMAGE, medical_image_graph::TOOL_ID),
             (
@@ -758,5 +796,4 @@ mod tests {
             state.set(capability.to_owned(), false).await.unwrap();
         }
     }
-
 }

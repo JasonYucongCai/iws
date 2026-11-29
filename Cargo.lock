@@ -2078,6 +2078,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "iws-si-system-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
 name = "iws-spear"
 version = "0.1.0"
 dependencies = [
@@ -2115,6 +2127,7 @@ dependencies = [
  "iws-recursive-improvement",
  "iws-settings",
  "iws-si-construct",
+ "iws-si-system-core",
  "iws-spear",
  "iws-system-settings",
  "iws-system-utility",
