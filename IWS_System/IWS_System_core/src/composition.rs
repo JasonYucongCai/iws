@@ -202,6 +202,13 @@ async fn prepare_with_fallback(
     )
     .await
     .map_err(SystemError::LocalWorkspace)?;
+    let automation_workspace = settings
+        .agents
+        .iter()
+        .find(|agent| agent.kind == channel_id)
+        .map(|agent| resolve_path(config_directory, &agent.workspace_root))
+        .or_else(|| workspace_root.clone())
+        .unwrap_or_else(|| config_directory.to_path_buf());
     let mut application = SystemApplication::new(audit, executor, node_id, channel_id.clone())
         .map_err(SystemError::ApplicationConfiguration)?
         .with_max_concurrent_tasks(settings.limits.max_concurrent_tasks)
@@ -213,11 +220,7 @@ async fn prepare_with_fallback(
             iws_agent_automations::AutomationStore::new(
                 database_directory.join("automations.json"),
             )
-            .with_workspace_root(
-                workspace_root
-                    .clone()
-                    .unwrap_or_else(|| config_directory.to_path_buf()),
-            ),
+            .with_workspace_root(automation_workspace),
         )
         .with_backend_settings(backend_settings)
         .with_system_settings(system_settings_directory.join("system.env.json"));
