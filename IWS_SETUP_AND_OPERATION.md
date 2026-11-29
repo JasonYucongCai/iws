@@ -95,13 +95,16 @@ construction and credential availability, not whether a provider accepts a key.
 ## Use the Workspace
 
 The standard workspace keeps sessions and transcripts in
-`IWS_Agent/IWS_IPP_Agent_chat_history/sessions_history/sessions.db` and projects
-and automation history in
-`IWS_Agent/IWS_IPP_Agent_chat_history/projects_and_automations_history/projects_and_automations.db`.
-First startup imports the legacy workspace history and automation JSON without
-deleting those source files. Audit records and capability preferences stay in
-`IWS_System/runtime/data/iws-profile.sqlite3`. Alternate data directories stay
-isolated; start the standard profile to see the workspace's recovered history.
+`IWS_Agent/IWS_IPP_Agent_chat_history/sessions_history/sessions.db`. In
+`IWS_Agent/IWS_IPP_Agent_chat_history/projects_and_automations_history`, each
+`project-<id>.db` stores one project's name and session membership, and each
+`automation-<id>.db` stores one automation's settings, schedule state, and run
+history. Automation runs link to their project and session by ID.
+First startup imports the former shared database or legacy data without removing
+the source files. The former shared database is retained for migration metadata
+and recovery, not live project or automation records. Audit records and capability
+preferences stay in `IWS_System/runtime/data/iws-profile.sqlite3`. Alternate data
+directories stay isolated.
 
 - **Chat:** choose a constructed agent channel and available model profile. The
   offline profile is a deterministic fallback. Stop cancels the local turn but

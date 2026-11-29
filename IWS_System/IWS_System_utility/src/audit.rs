@@ -59,6 +59,7 @@ impl Write for CappedJsonWriter {
 #[derive(Clone)]
 pub struct SqliteAuditStore {
     sender: mpsc::Sender<WorkerMessage>,
+    projects: Option<sqlite::ProjectFiles>,
 }
 
 impl SqliteAuditStore {
@@ -116,6 +117,14 @@ impl SqliteAuditStore {
         receiver.await.map_err(|_| HistoryError::Unavailable)?
     }
 
+    async fn project_job<Output: Send + 'static>(
+        &self,
+        job: impl FnOnce(&Connection, Option<&sqlite::ProjectFiles>) -> Result<Output, HistoryError> + Send + 'static,
+    ) -> Result<Output, HistoryError> {
+        let projects = self.projects.clone();
+        self.history_job(move |connection| job(connection, projects.as_ref())).await
+    }
+
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, AuditStoreOpenError> {
         Self::open_with_capacity(path, DEFAULT_QUEUE_CAPACITY).await
     }
@@ -144,6 +153,8 @@ impl SqliteAuditStore {
             return Err(AuditStoreOpenError::ZeroCapacity);
         }
         let path = path.to_path_buf();
+        let projects = history.as_ref().and_then(|(_, path)| path.parent())
+            .map(|path| sqlite::ProjectFiles::new(path.to_path_buf()));
         let (sender, receiver) = mpsc::channel(capacity);
         let (startup_sender, startup_receiver) = oneshot::channel();
         thread::Builder::new()
@@ -153,7 +164,7 @@ impl SqliteAuditStore {
         startup_receiver
             .await
             .map_err(|_| AuditStoreOpenError::WorkerStopped)??;
-        Ok(Self { sender })
+        Ok(Self { sender, projects })
     }
 
     pub async fn verify_chain(&self) -> Result<AuditChainHead, AuditStoreError> {
@@ -449,7 +460,18 @@ fn open_split_history(legacy: &Path, sessions: &Path, projects: &Path) -> Result
             INSERT INTO projects.agent_project_sessions SELECT * FROM legacy.agent_project_sessions;
             INSERT INTO projects.history_migrations VALUES ('workspace-profile-v1');").map_err(migrate)?;
     }
-    connection.execute_batch("COMMIT; DETACH DATABASE legacy;").map_err(migrate)?;
+    connection.execute_batch("COMMIT; DETACH DATABASE legacy; BEGIN IMMEDIATE;").map_err(migrate)?;
+    let imported: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects.history_migrations WHERE migration = 'project-files-v1')",
+        [], |row| row.get(0),
+    ).map_err(migrate)?;
+    if !imported {
+        let directory = projects.parent().ok_or_else(|| AuditStoreOpenError::Migration("missing projects directory".to_owned()))?;
+        sqlite::ProjectFiles::new(directory.to_path_buf()).import(&connection)
+            .map_err(|error| AuditStoreOpenError::Migration(format!("project file import failed: {error}")))?;
+        connection.execute("INSERT INTO projects.history_migrations VALUES ('project-files-v1')", []).map_err(migrate)?;
+    }
+    connection.execute_batch("COMMIT; DETACH DATABASE projects;").map_err(migrate)?;
     Ok(connection)
 }
 
@@ -616,7 +638,10 @@ pub enum AuditStoreOpenError {
 impl ChatHistoryStore for SqliteAuditStore {
     async fn delete_session(&self, session_id: &SessionId) -> Result<(), HistoryError> {
         let id = session_id.clone();
-        self.history_job(move |connection| sqlite::delete_session(connection, &id))
+        self.project_job(move |connection, projects| match projects {
+            Some(projects) => projects.delete_session(connection, &id),
+            None => sqlite::delete_session(connection, &id),
+        })
             .await
     }
 
@@ -626,16 +651,25 @@ impl ChatHistoryStore for SqliteAuditStore {
         update: SessionUpdate,
     ) -> Result<(), HistoryError> {
         let id = session_id.clone();
-        self.history_job(move |connection| sqlite::update_session(connection, &id, update))
+        self.project_job(move |connection, projects| match projects {
+            Some(projects) => projects.update_session(connection, &id, update),
+            None => sqlite::update_session(connection, &id, update),
+        })
             .await
     }
 
     async fn list_projects(&self) -> Result<Vec<Project>, HistoryError> {
-        self.history_job(sqlite::list_projects).await
+        self.project_job(|connection, projects| match projects {
+            Some(projects) => projects.list(),
+            None => sqlite::list_projects(connection),
+        }).await
     }
 
     async fn create_project(&self, name: String) -> Result<Project, HistoryError> {
-        self.history_job(move |connection| sqlite::create_project(connection, name))
+        self.project_job(move |connection, projects| match projects {
+            Some(projects) => projects.create(name),
+            None => sqlite::create_project(connection, name),
+        })
             .await
     }
 
@@ -645,13 +679,19 @@ impl ChatHistoryStore for SqliteAuditStore {
         name: String,
     ) -> Result<(), HistoryError> {
         let id = project_id.clone();
-        self.history_job(move |connection| sqlite::rename_project(connection, &id, name))
+        self.project_job(move |connection, projects| match projects {
+            Some(projects) => projects.rename(&id, name),
+            None => sqlite::rename_project(connection, &id, name),
+        })
             .await
     }
 
     async fn delete_project(&self, project_id: &SessionId) -> Result<(), HistoryError> {
         let id = project_id.clone();
-        self.history_job(move |connection| sqlite::delete_project(connection, &id))
+        self.project_job(move |connection, projects| match projects {
+            Some(projects) => projects.delete(&id),
+            None => sqlite::delete_project(connection, &id),
+        })
             .await
     }
 
@@ -661,7 +701,10 @@ impl ChatHistoryStore for SqliteAuditStore {
         limit: u32,
     ) -> Result<Vec<SessionSummary>, HistoryError> {
         let id = project_id.clone();
-        self.history_job(move |connection| sqlite::list_sessions(connection, limit, Some(&id)))
+        self.project_job(move |connection, projects| match projects {
+            Some(projects) => projects.sessions(connection, &id, limit),
+            None => sqlite::list_sessions(connection, limit, Some(&id)),
+        })
             .await
     }
 
@@ -1734,13 +1777,31 @@ mod tests {
         }).await.unwrap();
         legacy.set_local_preference("example".into(), true).await.unwrap();
         let history = SqliteAuditStore::open_with_history(&source, sessions.clone(), projects.clone()).await.unwrap();
+        let project_path = |id: &SessionId| projects.parent().unwrap().join(format!("project-{}.db", id.as_str()));
+        let first = project_path(&project.project_id);
+        assert!(first.is_file());
         assert!(history.local_preference("example".into()).await.unwrap());
         assert_eq!(history.project_sessions(&project.project_id, 10).await.unwrap().len(), 1);
         assert_eq!(history.get_messages(&session.session_id, 10).await.unwrap().len(), 1);
+        let second = history.create_project("Second".into()).await.unwrap();
+        let second_path = project_path(&second.project_id);
+        assert_ne!(first, second_path);
+        assert!(second_path.is_file());
+        history.update_session(&session.session_id, iws_agent_history::SessionUpdate::Move {
+            project_id: Some(second.project_id.as_str().into()),
+        }).await.unwrap();
+        assert!(history.project_sessions(&project.project_id, 10).await.unwrap().is_empty());
+        assert_eq!(history.project_sessions(&second.project_id, 10).await.unwrap().len(), 1);
+        history.rename_project(&second.project_id, "Renamed".into()).await.unwrap();
+        assert!(second_path.is_file());
+        history.delete_project(&project.project_id).await.unwrap();
+        assert!(!first.exists());
         history.delete_session(&session.session_id).await.unwrap();
         drop(history);
         let history = SqliteAuditStore::open_with_history(&source, sessions, projects).await.unwrap();
-        assert!(history.project_sessions(&project.project_id, 10).await.unwrap().is_empty());
+        assert_eq!(history.list_projects().await.unwrap()[0].name, "Renamed");
+        assert!(history.project_sessions(&second.project_id, 10).await.unwrap().is_empty());
+        assert!(!first.exists());
         assert!(history.list_sessions(10).await.unwrap().is_empty());
         assert_eq!(legacy.get_messages(&session.session_id, 10).await.unwrap().len(), 1);
     }

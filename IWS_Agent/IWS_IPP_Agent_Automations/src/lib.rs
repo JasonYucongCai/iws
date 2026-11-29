@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -103,41 +103,66 @@ const BLOCKED_FOLDER_NAMES: [&str; 5] = [".git", ".ssh", "target", "node_modules
 
 pub struct AutomationStore {
     path: PathBuf,
-    sqlite: bool,
+    individual_files: bool,
     workspace_root: Option<PathBuf>,
-    lock: tokio::sync::Mutex<()>,
+    lock: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl AutomationStore {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            sqlite: false,
+            individual_files: false,
             workspace_root: None,
-            lock: tokio::sync::Mutex::new(()),
+            lock: Default::default(),
         }
     }
 
     pub async fn open_sqlite(path: PathBuf, legacy: PathBuf) -> Result<Self, AutomationError> {
-        let database = path.clone();
+        let directory = path.parent().ok_or(AutomationError::Unavailable)?.to_path_buf();
+        let database_directory = directory.clone();
         tokio::task::spawn_blocking(move || {
-            let mut connection = automation_connection(&database)?;
+            std::fs::create_dir_all(&database_directory).map_err(storage_error)?;
+            let mut connection = automation_connection(&path)?;
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| AutomationError::Unavailable)?;
-            transaction.execute_batch("CREATE TABLE IF NOT EXISTS automation_state (
-                singleton INTEGER PRIMARY KEY CHECK (singleton = 1), records_json BLOB NOT NULL
-            );").map_err(|_| AutomationError::Unavailable)?;
+                .map_err(storage_error)?;
+            transaction.execute_batch("CREATE TABLE IF NOT EXISTS history_migrations (migration TEXT PRIMARY KEY);").map_err(storage_error)?;
             let initialized: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM automation_state WHERE singleton = 1)", [], |row| row.get(0),
-            ).map_err(|_| AutomationError::Unavailable)?;
+                "SELECT EXISTS(SELECT 1 FROM history_migrations WHERE migration = 'automation-files-v1')", [], |row| row.get(0),
+            ).map_err(storage_error)?;
             if !initialized {
-                let bytes = automation_bytes(&read(&legacy)?)?;
-                transaction.execute("INSERT INTO automation_state VALUES (1, ?1)", [bytes])
-                    .map_err(|_| AutomationError::Unavailable)?;
+                let has_sqlite_source: bool = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'automation_state' AND type = 'table')", [], |row| row.get(0),
+                ).map_err(storage_error)?;
+                let records = if has_sqlite_source {
+                    let bytes: Option<Vec<u8>> = transaction.query_row(
+                        "SELECT records_json FROM automation_state WHERE singleton = 1", [], |row| row.get(0),
+                    ).optional().map_err(storage_error)?;
+                    match bytes {
+                        Some(bytes) => serde_json::from_slice::<Vec<Automation>>(&bytes).map_err(storage_error)?,
+                        None => read(&legacy)?,
+                    }
+                } else {
+                    read(&legacy)?
+                };
+                for (rank, record) in records.iter().enumerate() {
+                    let file = automation_path(&database_directory, &record.id)?;
+                    let content = automation_bytes(std::slice::from_ref(record))?;
+                    let rank = rank as i64;
+                    if file.exists() {
+                        let (existing_rank, existing) = read_automation_file(&file)?;
+                        if existing_rank != rank || automation_bytes(&[existing])? != content {
+                            return Err(AutomationError::Conflict);
+                        }
+                    } else {
+                        write_new_automation(&database_directory, &file, rank, &content)?;
+                    }
+                }
+                transaction.execute("INSERT INTO history_migrations VALUES ('automation-files-v1')", []).map_err(storage_error)?;
             }
-            transaction.commit().map_err(|_| AutomationError::Unavailable)
+            transaction.commit().map_err(storage_error)
         }).await.map_err(|_| AutomationError::Unavailable)??;
-        Ok(Self { sqlite: true, ..Self::new(path) })
+        Ok(Self { individual_files: true, ..Self::new(directory) })
     }
 
     pub fn with_workspace_root(mut self, root: PathBuf) -> Self {
@@ -381,26 +406,13 @@ impl AutomationStore {
         operation: impl FnOnce(&mut Vec<Automation>) -> Result<Output, AutomationError> + Send + 'static,
         write: bool,
     ) -> Result<Output, AutomationError> {
-        let _lock = self.lock.lock().await;
+        let lock = self.lock.clone();
         let path = self.path.clone();
-        let sqlite = self.sqlite;
+        let individual_files = self.individual_files;
         tokio::task::spawn_blocking(move || {
-            if sqlite {
-                let mut connection = automation_connection(&path)?;
-                let mode = if write { TransactionBehavior::Immediate } else { TransactionBehavior::Deferred };
-                let transaction = connection.transaction_with_behavior(mode)
-                    .map_err(|_| AutomationError::Unavailable)?;
-                let bytes: Vec<u8> = transaction.query_row(
-                    "SELECT records_json FROM automation_state WHERE singleton = 1", [], |row| row.get(0),
-                ).map_err(|_| AutomationError::Unavailable)?;
-                let mut records = serde_json::from_slice(&bytes).map_err(|_| AutomationError::Unavailable)?;
-                let output = operation(&mut records)?;
-                if write {
-                    transaction.execute("UPDATE automation_state SET records_json = ?1 WHERE singleton = 1", [automation_bytes(&records)?])
-                        .map_err(|_| AutomationError::Unavailable)?;
-                }
-                transaction.commit().map_err(|_| AutomationError::Unavailable)?;
-                return Ok(output);
+            let _guard = lock.lock().map_err(storage_error)?;
+            if individual_files {
+                return access_automation_files(&path, operation, write);
             }
             let mut records = read(&path)?;
             let output = operation(&mut records)?;
@@ -426,6 +438,85 @@ fn automation_connection(path: &Path) -> Result<Connection, AutomationError> {
     let connection = Connection::open(path).map_err(|_| AutomationError::Unavailable)?;
     connection.busy_timeout(std::time::Duration::from_secs(5)).map_err(|_| AutomationError::Unavailable)?;
     Ok(connection)
+}
+
+fn storage_error<Error>(_: Error) -> AutomationError {
+    AutomationError::Unavailable
+}
+
+fn automation_path(directory: &Path, id: &str) -> Result<PathBuf, AutomationError> {
+    if id.is_empty() || id.len() > 128 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+        return Err(AutomationError::Invalid);
+    }
+    Ok(directory.join(format!("automation-{id}.db")))
+}
+
+fn read_automation_file(path: &Path) -> Result<(i64, Automation), AutomationError> {
+    if !path.symlink_metadata().map_err(storage_error)?.is_file() {
+        return Err(AutomationError::Unavailable);
+    }
+    let database = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage_error)?;
+    let (rank, bytes): (i64, Vec<u8>) = database.query_row(
+        "SELECT sort_order, record_json FROM automation WHERE singleton = 1 AND length(record_json) <= ?1",
+        [SIZE_LIMIT as i64], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(storage_error)?;
+    let mut records = serde_json::from_slice::<Vec<Automation>>(&bytes).map_err(storage_error)?;
+    match records.len() {
+        1 => Ok((rank, records.remove(0))),
+        _ => Err(AutomationError::Unavailable),
+    }
+}
+
+fn write_new_automation(directory: &Path, path: &Path, rank: i64, content: &[u8]) -> Result<(), AutomationError> {
+    let temporary = tempfile::NamedTempFile::new_in(directory).map_err(storage_error)?;
+    let mut database = automation_connection(temporary.path())?;
+    let transaction = database.transaction().map_err(storage_error)?;
+    transaction.execute_batch("CREATE TABLE automation (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1), sort_order INTEGER NOT NULL, record_json BLOB NOT NULL
+    );").map_err(storage_error)?;
+    transaction.execute("INSERT INTO automation VALUES (1, ?1, ?2)", params![rank, content]).map_err(storage_error)?;
+    transaction.commit().map_err(storage_error)?;
+    drop(database);
+    temporary.persist_noclobber(path).map_err(storage_error)?;
+    Ok(())
+}
+
+fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut Vec<Automation>) -> Result<Output, AutomationError>, write: bool) -> Result<Output, AutomationError> {
+    let mut stored = Vec::new();
+    for entry in directory.read_dir().map_err(storage_error)? {
+        let path = entry.map_err(storage_error)?.path();
+        let Some(id) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("automation-")).and_then(|name| name.strip_suffix(".db")) else { continue };
+        let (rank, record) = read_automation_file(&path)?;
+        if record.id != id || automation_path(directory, id)? != path {
+            return Err(AutomationError::Unavailable);
+        }
+        stored.push((rank, record));
+    }
+    stored.sort_by(|left, right| (left.0, left.1.id.as_str()).cmp(&(right.0, right.1.id.as_str())));
+    let mut records = stored.iter().map(|(_, record)| record.clone()).collect::<Vec<_>>();
+    let output = operation(&mut records)?;
+    if write {
+        let mut next_rank = stored.first().map_or(0, |(rank, _)| *rank);
+        for record in &records {
+            let content = automation_bytes(std::slice::from_ref(record))?;
+            let path = automation_path(directory, &record.id)?;
+            if let Some((_, previous)) = stored.iter().find(|(_, previous)| previous.id == record.id) {
+                if content != automation_bytes(std::slice::from_ref(previous))? {
+                    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(storage_error)?;
+                    connection.execute("UPDATE automation SET record_json = ?1 WHERE singleton = 1", [content]).map_err(storage_error)?;
+                }
+            } else {
+                next_rank = next_rank.checked_sub(1).ok_or(AutomationError::Unavailable)?;
+                write_new_automation(directory, &path, next_rank, &content)?;
+            }
+        }
+        for (_, previous) in stored {
+            if !records.iter().any(|record| record.id == previous.id) {
+                std::fs::remove_file(automation_path(directory, &previous.id)?).map_err(storage_error)?;
+            }
+        }
+    }
+    Ok(output)
 }
 
 fn automation_bytes(records: &[Automation]) -> Result<Vec<u8>, AutomationError> {
@@ -713,6 +804,39 @@ mod tests {
             store.save(None, invalid).await,
             Err(AutomationError::Invalid)
         ));
+    }
+
+    #[tokio::test]
+    async fn shared_sqlite_records_move_to_independent_automation_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let legacy_path = directory.path().join("automations.json");
+        let shared_path = directory.path().join("projects_and_automations.db");
+        let legacy = AutomationStore::new(legacy_path.clone())
+            .with_workspace_root(directory.path().to_path_buf());
+        let first = legacy.save(None, input("First")).await.unwrap();
+        let second = legacy.save(None, input("Second")).await.unwrap();
+        let (_, run) = legacy.begin_run(first.id.clone()).await.unwrap();
+        legacy.finish_run(first.id.clone(), run.id, AutomationRunStatus::Completed,
+            Some("session-1".into()), None).await.unwrap();
+        let shared = Connection::open(&shared_path).unwrap();
+        shared.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap();
+        shared.execute("INSERT INTO automation_state VALUES (1, ?1)", [automation_bytes(&legacy.list().await.unwrap()).unwrap()]).unwrap();
+        drop(shared);
+
+        let migrated = AutomationStore::open_sqlite(shared_path.clone(), legacy_path.clone()).await.unwrap();
+        let first_file = automation_path(directory.path(), &first.id).unwrap();
+        let second_file = automation_path(directory.path(), &second.id).unwrap();
+        assert_ne!(first_file, second_file);
+        let previous_second = std::fs::read(&second_file).unwrap();
+        assert_eq!(read_automation_file(&first_file).unwrap().1.run_history[0].session_id.as_deref(), Some("session-1"));
+        migrated.set_project_id(first.id.clone(), "project-1".into()).await.unwrap();
+        assert_eq!(read_automation_file(&first_file).unwrap().1.project_id.as_deref(), Some("project-1"));
+        assert_eq!(std::fs::read(&second_file).unwrap(), previous_second);
+        migrated.delete(first.id).await.unwrap();
+        assert!(!first_file.exists());
+        let reopened = AutomationStore::open_sqlite(shared_path, legacy_path).await.unwrap();
+        assert_eq!(reopened.list().await.unwrap()[0].id, second.id);
+        assert!(!first_file.exists());
     }
 
     #[tokio::test]
