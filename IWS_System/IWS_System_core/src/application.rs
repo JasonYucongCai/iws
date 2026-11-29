@@ -435,7 +435,6 @@ impl UiApplication for SystemApplication {
                     continue;
                 }
                 let entry = json!({
-                        && let Err(error) = store.recover_interrupted_runs().await
                     "id": profile["id"],
                     "name": profile["name"],
                     "provider": profile["provider"],
@@ -738,7 +737,11 @@ impl SystemApplication {
                         }
                     };
                     if let Err(error) = application
-                        .run_automation(automation.id, session.session_id, uuid::Uuid::new_v4())
+                        .run_automation(
+                            automation.id,
+                            session.session_id.as_str().to_owned(),
+                            uuid::Uuid::new_v4(),
+                        )
                         .await
                     {
                         eprintln!("iws: daily automation run failed: {error}");
@@ -1072,6 +1075,7 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
+    use iws_agent_automations::{AutomationInput, AutomationRunStatus, AutomationStore};
     use iws_agent_core::AgentObject;
     use iws_agent_history::{ChatHistoryStore, MessageRole, TurnOutcomeStatus};
     use iws_agentic::manifest::{
@@ -1292,6 +1296,67 @@ mod tests {
             audit,
             Arc::new(DeterministicBackend::echo_user("Offline response: ")),
         )
+    }
+
+    #[tokio::test]
+    async fn saved_automation_runs_without_arsenal_capabilities() {
+        let directory = tempfile::tempdir().unwrap();
+        let audit = Arc::new(
+            SqliteAuditStore::open(directory.path().join("profile.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let store = AutomationStore::new(directory.path().join("automations.json"));
+        let task = store
+            .save(
+                None,
+                AutomationInput {
+                    name: "Offline automation".to_owned(),
+                    prompt: "Summarize the test notes.".to_owned(),
+                    ..AutomationInput::default()
+                },
+            )
+            .await
+            .unwrap();
+        let mut manifest = agent_manifest();
+        manifest.execution_budget.max_tokens = Some(1024);
+        let executor = executor_with_manifest(
+            audit.clone(),
+            Arc::new(DeterministicBackend::echo_user("Offline response: ")),
+            manifest,
+        );
+        let application = SystemApplication::new(audit, executor, "node", "assistant")
+            .unwrap()
+            .with_automations(store);
+        let session = application.create_session().await.unwrap();
+        let result = application
+            .run_automation(
+                task.id,
+                session.session_id.as_str().to_owned(),
+                uuid::Uuid::new_v4(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            result.outcome.status,
+            TurnOutcomeStatus::Completed,
+            "automation outcome: {:?}",
+            result.outcome
+        );
+        let record = application
+            .automations()
+            .unwrap()
+            .list()
+            .await
+            .unwrap()
+            .remove(0);
+        assert!(record.project_id.is_some());
+        let [run] = record.run_history.as_slice() else {
+            panic!("expected one recorded automation run");
+        };
+        assert_eq!(run.status, AutomationRunStatus::Completed);
+        assert_eq!(run.session_id.as_deref(), Some(session.session_id.as_str()));
     }
 
     fn executor_with_backend(

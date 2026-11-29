@@ -659,6 +659,10 @@ mod tests {
         let store = AutomationStore::new(path.clone()).with_workspace_root(directory.path().into());
         let task = store.save(None, input("Run history")).await.unwrap();
         let completed = store.begin_run(task.id.clone()).await.unwrap();
+        assert!(matches!(
+            store.begin_run(task.id.clone()).await,
+            Err(AutomationError::Conflict)
+        ));
         store
             .finish_run(
                 task.id.clone(),

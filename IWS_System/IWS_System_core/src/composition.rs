@@ -266,7 +266,7 @@ async fn prepare_with_fallback(
     allowed_origins.sort();
     let bootstrap_token = issue_bootstrap_token();
     let api = router_with_sign_in_token(
-        Arc::clone(&application),
+        application.clone(),
         ui_config,
         &bootstrap_token,
         system_environment.sign_in_token(),

@@ -1014,6 +1014,7 @@ impl From<AutomationError> for UiApplicationError {
         match error {
             AutomationError::Invalid => Self::InvalidRequest,
             AutomationError::NotFound => Self::NotFound,
+            AutomationError::Conflict => Self::Conflict,
             AutomationError::Unavailable => Self::Unavailable,
         }
     }
@@ -1218,6 +1219,7 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use axum::http::header::{CONTENT_TYPE, COOKIE, HOST, ORIGIN};
     use axum::http::{Request, StatusCode};
+    use iws_agent_automations::AutomationError;
     use iws_agent_history::{
         ChatMessage, SessionId, SessionSummary, TurnEnvelope, TurnOutcome, TurnOutcomeStatus,
     };
@@ -1238,6 +1240,13 @@ mod tests {
             error.message,
             "task capacity is full; retry when an active task completes"
         );
+    }
+
+    #[test]
+    fn automation_run_conflicts_are_reported_as_conflict() {
+        let error = ApiResponseError::from(UiApplicationError::from(AutomationError::Conflict));
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert_eq!(error.code, "UI_CONFLICT");
     }
 
     struct TestApplication;

@@ -194,7 +194,7 @@ export function AutomationsPanel({ runtime, busy, run, openSession, openProject 
         {item.run_history?.length ? <div className="automation-run-list">{[...item.run_history].reverse().map((entry) => <div className={`automation-run ${entry.status}`} key={entry.id}>
           <span className="automation-run-status">{automationStatusLabels[entry.status]}</span>
           <time>{automationRunTime(entry)}</time>
-          {entry.summary && <span className="automation-run-summary">{entry.summary}</span>}
+          {entry.summary && entry.summary !== automationStatusLabels[entry.status] && <span className="automation-run-summary">{entry.summary}</span>}
           {entry.session_id && <button className="quiet-button" type="button" onClick={() => openSession(entry.session_id!)}>Open chat</button>}
         </div>)}</div> : <p className="automation-no-runs">No runs recorded.</p>}
       </details>
