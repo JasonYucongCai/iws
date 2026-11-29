@@ -41,7 +41,7 @@ impl SiConstructTools {
                     "properties":{},
                     "additionalProperties":false
                 }),
-                result_schema: serde_json::json!({"type":"object","required":["format","protocol","verified_corpus_count","corpora"]}),
+                result_schema: serde_json::json!({"type":"object","required":["format","protocol","verified_corpus_count","corpora","failed_corpora"]}),
                 authority_scope: "si_construct:verify".to_owned(),
                 replay_policy: ReplayPolicy::Idempotent,
             }],
@@ -72,7 +72,7 @@ impl ToolProvider for SiConstructTools {
         }
 
         let workspace_root = self.workspace_root.clone();
-        let report = tokio::task::spawn_blocking(move || verify_all(Some(&workspace_root)))
+        let report = tokio::task::spawn_blocking(move || verify_corpora(Some(&workspace_root), true))
             .await
             .map_err(|_| ToolFault::ExecutionFailed)?
             .map_err(|_| ToolFault::ReadFailed)?;
@@ -154,6 +154,13 @@ pub struct VerificationReport {
     pub protocol: String,
     pub verified_corpus_count: usize,
     pub corpora: Vec<CorpusVerification>,
+    pub failed_corpora: Vec<CorpusVerificationFailure>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CorpusVerificationFailure {
+    pub corpus_folder: String,
+    pub error: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -437,6 +444,10 @@ pub fn build_all(
 }
 
 pub fn verify_all(workspace_root: Option<&Path>) -> Result<VerificationReport> {
+    verify_corpora(workspace_root, false)
+}
+
+fn verify_corpora(workspace_root: Option<&Path>, collect_failures: bool) -> Result<VerificationReport> {
     let workspace_root = canonical_existing(workspace_root.unwrap_or(&default_workspace_root()?))?;
     let manifest_path = workspace_root
         .join("IWS_SI")
@@ -460,14 +471,24 @@ pub fn verify_all(workspace_root: Option<&Path>) -> Result<VerificationReport> {
     );
 
     let mut corpora = Vec::with_capacity(manifest.corpora.len());
+    let mut failed_corpora = Vec::new();
+    let root_label = workspace_root.to_string_lossy();
     for corpus in &manifest.corpora {
-        corpora.push(verify_one(&workspace_root, corpus)?);
+        match verify_one(&workspace_root, corpus) {
+            Ok(report) => corpora.push(report),
+            Err(error) if collect_failures => failed_corpora.push(CorpusVerificationFailure {
+                corpus_folder: corpus.corpus_folder.clone(),
+                error: error.to_string().replace(root_label.as_ref(), "<workspace>"),
+            }),
+            Err(error) => return Err(error),
+        }
     }
     Ok(VerificationReport {
         format: MANIFEST_FORMAT.into(),
         protocol: PROTOCOL_VERSION.into(),
         verified_corpus_count: corpora.len(),
         corpora,
+        failed_corpora,
     })
 }
 
