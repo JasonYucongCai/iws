@@ -293,37 +293,19 @@ impl UiApplication for SystemApplication {
             .await
     }
 
-    async fn runtime_info(&self) -> serde_json::Value {
-        let mut profiles = self
-            .model_profiles
-            .iter()
-            .map(|(id, profile)| {
-                json!({"id": id, "provider": profile.provider, "model": profile.model})
-            })
-            .collect::<Vec<_>>();
-        if let Ok(managed) = self.backend_settings() {
-            for profile in managed {
-                if profile["provider"] != "offline" && profile["key_configured"] != true {
-                    continue;
-                }
-                let entry = json!({
-                    "id": profile["id"],
-                    "name": profile["name"],
-                    "provider": profile["provider"],
-                    "model": profile["model"],
-                    "model_name": profile["backend"]["model_name"],
-                    "api_type": profile["backend"]["api_type"],
-                    "supports_reasoning_effort": profile["backend"]["supports_reasoning_effort"],
-                    "default_reasoning_effort": profile["backend"]["default_reasoning_effort"]
-                });
-                if !profiles
-                    .iter()
-                    .any(|existing| existing["id"] == entry["id"])
-                {
-                    profiles.push(entry);
-                }
-            }
-        }
+}
+
+impl SystemApplication {
+    async fn execute_automation(
+        &self,
+        store: &AutomationStore,
+        task: Automation,
+        run: AutomationRun,
+        mut session_id: Option<SessionId>,
+        turn_id: uuid::Uuid,
+        admission: tokio::sync::OwnedSemaphorePermit,
+    ) -> Result<TurnEnvelope, UiApplicationError> {
+        let id = task.id.clone();
         let result = async {
             let channel_id = task
                 .input
@@ -335,6 +317,10 @@ impl UiApplication for SystemApplication {
                 task.input.channel_id.as_deref(),
                 task.input.model_profile_id.as_deref(),
             )?;
+            let session_id = match &mut session_id {
+                Some(session_id) => session_id,
+                missing => missing.insert(self.create_session().await?.session_id),
+            };
             let projects = self.history.list_projects().await.map_err(history_error)?;
             let project_id = if let Some(project_id) =
                 task.project_id.as_ref().filter(|project_id| {
@@ -354,7 +340,6 @@ impl UiApplication for SystemApplication {
                 project_id
             };
             let guardrails = self.guardrails()?;
-            let admission = self.admit_task()?;
             let permission = match task.input.permission_mode {
                 AutomationPermissionMode::Manual => PermissionMode::Manual,
                 AutomationPermissionMode::Assisted => PermissionMode::Assisted,
@@ -370,7 +355,7 @@ impl UiApplication for SystemApplication {
             )?;
             self.history
                 .update_session(
-                    &session_id,
+                    session_id,
                     iws_agent_history::SessionUpdate::Rename {
                         name: task.input.name.clone(),
                     },
@@ -379,7 +364,7 @@ impl UiApplication for SystemApplication {
                 .map_err(history_error)?;
             self.history
                 .update_session(
-                    &session_id,
+                    session_id,
                     iws_agent_history::SessionUpdate::Move {
                         project_id: Some(project_id),
                     },
@@ -392,7 +377,7 @@ impl UiApplication for SystemApplication {
                     iws_agent_core::control_loop::BROWSER_TURN_CONTROL.scope(
                         turn.0.control.clone(),
                         self.execute_turn(
-                            &session_id,
+                            session_id,
                             automation_prompt(&task),
                             &channel_id,
                             executor,
@@ -405,6 +390,7 @@ impl UiApplication for SystemApplication {
                 .await
         }
         .await;
+        let session_id = session_id.map(|session| session.as_str().to_owned());
         match result {
             Ok(envelope) => {
                 let (status, label) = match envelope.outcome.status {
@@ -421,27 +407,17 @@ impl UiApplication for SystemApplication {
                     .reason_code
                     .as_ref()
                     .map_or_else(|| label.to_owned(), |reason| format!("{label} ({reason})"));
-                self.automations()
-                    .ok_or(UiApplicationError::Unavailable)?
-                    .finish_run(
-                        id,
-                        run.id,
-                        status,
-                        Some(session_id.as_str().to_owned()),
-                        Some(summary),
-                    )
+                store.finish_run(id, run.id, status, session_id, Some(summary))
                     .await?;
                 Ok(envelope)
             }
             Err(error) => {
-                let _ = self
-                    .automations()
-                    .ok_or(UiApplicationError::Unavailable)?
+                let _ = store
                     .finish_run(
                         id,
                         run.id,
                         AutomationRunStatus::Failed,
-                        Some(session_id.as_str().to_owned()),
+                        session_id,
                         Some("The automation could not complete its run.".to_owned()),
                     )
                     .await;
@@ -449,6 +425,11 @@ impl UiApplication for SystemApplication {
             }
         }
     }
+
+    async fn automation_runtime_info(&self) -> serde_json::Value {
+        self.runtime_info_payload().await
+    }
+}
 
     async fn runtime_info(&self) -> serde_json::Value {
         let mut profiles = self
