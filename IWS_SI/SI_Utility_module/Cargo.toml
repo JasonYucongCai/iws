@@ -1,0 +1,20 @@
+[workspace]
+members = ["local_map_tools", "source_image_tools", "core_basic_tools", "core_utility_tools", "extraction_tools", "ai_adjustment_write_tools"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+pulldown-cmark = "0.13"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+walkdir = "2"
+tempfile = "3"
+rusqlite = { version = "0.38", features = ["bundled"] }
+sha2 = "0.10"
+zip = { version = "2", default-features = false }

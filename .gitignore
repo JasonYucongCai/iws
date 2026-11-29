@@ -58,13 +58,20 @@ desktop.ini
 # Ignore these project trees while retaining their directory placeholders.
 /IWS_Aresenal/**
 !/IWS_Aresenal/.gitkeep
-/IWS_SI/**
-!/IWS_SI/.gitkeep
-!/IWS_SI/SI_construct_construction_tools/
-!/IWS_SI/SI_construct_construction_tools/**
-/IWS_SI/SI_construct_construction_tools/_tools/target/
 /IWS_Kernel/**
 !/IWS_Kernel/.gitkeep
+
+# SI local data, reference files, and build output.
+/IWS_SI/runtime/
+/IWS_SI/Assets/*
+!/IWS_SI/Assets/.gitkeep
+/IWS_SI/SI_construct/*
+!/IWS_SI/SI_construct/.gitkeep
+/IWS_SI/SI_database_md_version/
+/IWS_SI/Markdown_Examples.ipynb
+/IWS_SI/New Text Document.txt
+/IWS_SI/20261028 Instruction on SI.md
+/IWS_SI/SI_construct_construction_tools/_tools/target/
 
 # Generated implementation report.
 /IMPLEMENTATION_REPORT 20261021.md

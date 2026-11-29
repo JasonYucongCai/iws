@@ -1,0 +1,23 @@
+[package]
+name = "iws-si-ai-adjustment-write"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "iws_si_ai_adjustment_write"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap = { workspace = true, features = ["derive"] }
+iws-si-core-basic = { path = "../core_basic_tools" }
+iws-si = { path = "../../SI_core" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

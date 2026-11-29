@@ -1,0 +1,22 @@
+[package]
+name = "iws-si-extraction"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "iws_si_extraction"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap = { workspace = true, features = ["derive"] }
+iws-si = { path = "../../SI_core" }
+pulldown-cmark.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
