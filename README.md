@@ -7,11 +7,19 @@ the previous Python IPP project is a historical example, not the runtime source.
 
 IWS is a local-first agent workspace combining IPP-governed tools, the Agent
 Arsenal, Spear, Scientific Infrastructure (IWS_SI), and a private browser UI.
-The system and IWS_SI screens below are captured from the running offline profile.
+The screenshots show the running local UI with demo chat, automation, and SI
+reader data. They do not include private workspace history or credentials.
 
-![IWS local workspace](IWS_UI/screenshots/iws-workspace.png)
+![IWS chat workspace with an offline agent conversation](IWS_UI/screenshots/iws-workspace.png)
 
-![IWS_SI corpus workbench](IWS_UI/screenshots/iws-si-workbench.png)
+![IWS Automations panel with saved tasks and run history](IWS_UI/screenshots/iws-automations.png)
+
+![IWS_SI reader with a corpus index and document navigation](IWS_UI/screenshots/iws-si-workbench.png)
+
+More views: [Arsenal](IWS_UI/screenshots/iws-arsenal.png),
+[Knowledge Graph](IWS_UI/screenshots/iws-knowledge-graph.png),
+[Spear](IWS_UI/screenshots/iws-spear.png), and
+[IWS_SI Utilities](IWS_UI/screenshots/iws-si-utilities.png).
 
 For installation, first-run setup, and day-to-day operation, see
 [IWS Setup and Operation](IWS_SETUP_AND_OPERATION.md). The detailed architecture,
@@ -74,7 +82,7 @@ model provider are independent: all four can use DeepSeek.
 
 This is **not full parity with the older Python engines or complete IPP v0.3.0
 conformance**. Legacy editor/Jupyter integrations, full plugin/skill systems,
-subagent orchestration, schedulers, monitors, media/deployment services, external
+subagent orchestration, general-purpose scheduling and monitoring, media/deployment services, external
 registry resolution, durable distributed settlement, scoped recall, and full
 policy enforcement remain unimplemented. Unsupported tools are not advertised.
 Enabling shell grants host-process access, not an OS sandbox; canonicalized file
@@ -93,8 +101,11 @@ cargo run -p iws-system -- --config IWS_System/runtime/profiles/deployment.offli
 cargo run -p iws-system -- --config IWS_System/runtime/profiles/deployment.offline.toml serve
 ```
 
-The example offline profile and generated multi-agent profiles store SQLite
-under `IWS_System/runtime/data/`. Both use `127.0.0.1:8787` by default.
+The default API address is `127.0.0.1:8787`. In the standard workspace, audit
+and capability preferences remain under `IWS_System/runtime/data/`. Transcripts
+live in `IWS_Agent/IWS_IPP_Agent_chat_history/sessions_history/sessions.db`.
+Each project and automation has its own SQLite file under
+`IWS_Agent/IWS_IPP_Agent_chat_history/projects_and_automations_history/`.
 
 ## Four-Agent Runtime
 
@@ -198,8 +209,9 @@ the per-round tool batch limit still apply independently.
   action menu or right-click to rename, move, or delete. Deleting a project
   keeps its chats in Sessions. Deleting a conversation removes its transcript.
 - **Automations:** Save instructions, a workspace-relative folder context, agent,
-  model, mode, permissions, and Manual or Daily trigger. Runs create chat
-  sessions and retain the latest 50 outcomes. Daily runs use local time and
+  model, mode, permissions, and Manual or Daily trigger. Each run creates a
+  separate chat in the automation's project; the automation retains its latest
+  50 run records. Daily runs use local time and
   require the IWS server to be running, Autopilot mode, and Approve all; the
   agent remains limited by deployment permissions. Folder selection is task
   context, not a permission boundary.
@@ -234,10 +246,11 @@ the per-round tool batch limit still apply independently.
   per local data directory. The activity feed is in memory, not a persisted
   transcript.
 - **IWS_SI:** The tab below Arsenal and Spear browses the mapped CFA/CFT corpora
-  and databases discovered under `IWS_SI/SI_construct`. The workbench exposes
-  read, search, metadata inspection, and integrity verification through the
-  IPP `iws_si` capability. Agent access is controlled separately; corpus writes
-  and conversion remain operator-managed.
+  and databases discovered under `IWS_SI/SI_construct`. Open a search result or
+  the book index, follow local document links, and turn pages in index order.
+  The workbench also inspects and verifies corpora through `iws_si`; Utilities
+  includes the verifier for existing conversions. Agent access is controlled
+  separately; corpus writes and conversion remain operator-managed.
 
 For the Vite development UI, start the API with the development origin explicitly
 allowed:
