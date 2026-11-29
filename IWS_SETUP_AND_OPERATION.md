@@ -99,8 +99,14 @@ construction and credential availability, not whether a provider accepts a key.
   does not reverse actions already taken.
 - **Projects and Sessions:** group conversations into projects; rename, move, or
   delete them from each row's action menu.
-- **Automations:** save prompts and run them on demand. Scheduled or unattended
-  runs are not implemented.
+- **Automations:** save instructions, a workspace-relative folder context, agent,
+  model, Interactive/Plan/Autopilot mode, and Always ask/Assisted/Approve all
+  tool permissions. Manual runs open a guarded chat session with activity and
+  approval controls. Daily triggers use the computer's local time and only run
+  while the IWS server is running; they require Autopilot plus Approve all.
+  Recent outcomes and linked sessions appear in each automation's run history.
+  Folder selection supplies working context but does not expand deployment
+  permissions.
 - **Arsenal:** open connected local tools and representations. Capability
   switches govern agent access; they do not grant workspace-write or shell
   permissions.

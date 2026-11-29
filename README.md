@@ -197,8 +197,12 @@ the per-round tool batch limit still apply independently.
 - **Projects and Sessions:** Projects group saved conversations. Use the row's
   action menu or right-click to rename, move, or delete. Deleting a project
   keeps its chats in Sessions. Deleting a conversation removes its transcript.
-- **Automations:** Save a prompt and optional agent and backend. Run it on demand;
-  each run gets a conversation in Sessions. Scheduled and unattended runs are not implemented.
+- **Automations:** Save instructions, a workspace-relative folder context, agent,
+  model, mode, permissions, and Manual or Daily trigger. Runs create chat
+  sessions and retain the latest 50 outcomes. Daily runs use local time and
+  require the IWS server to be running, Autopilot mode, and Approve all; the
+  agent remains limited by deployment permissions. Folder selection is task
+  context, not a permission boundary.
 - **Local profile settings:** Add, edit, or remove provider/model entries with the
   gear beside Local profile. Configure API URL/type, model capabilities, and
   a default reasoning effort. The system derives supported choices from the

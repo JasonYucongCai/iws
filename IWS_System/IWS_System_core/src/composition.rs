@@ -31,6 +31,7 @@ pub struct RunningSystem {
     pub router: axum::Router,
     pub launch_url: String,
     pub node: RuntimeNode,
+    pub automation_scheduler: Option<tokio::task::JoinHandle<()>>,
 }
 
 pub async fn prepare(config_path: impl AsRef<Path>) -> Result<RunningSystem, SystemError> {
@@ -265,7 +266,7 @@ async fn prepare_with_fallback(
     allowed_origins.sort();
     let bootstrap_token = issue_bootstrap_token();
     let api = router_with_sign_in_token(
-        application,
+        Arc::clone(&application),
         ui_config,
         &bootstrap_token,
         system_environment.sign_in_token(),
@@ -293,12 +294,18 @@ async fn prepare_with_fallback(
             allowed_origins: &allowed_origins,
         })?;
     }
+    let automation_scheduler = if allow_offline {
+        Some(SystemApplication::start_automation_scheduler(application).await)
+    } else {
+        None
+    };
 
     Ok(RunningSystem {
         listener,
         router: api,
         launch_url,
         node,
+        automation_scheduler,
     })
 }
 

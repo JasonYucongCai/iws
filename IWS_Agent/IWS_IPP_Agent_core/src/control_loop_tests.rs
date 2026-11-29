@@ -335,6 +335,25 @@ impl ToolProvider for CancelDuringToolProvider {
     }
 }
 
+struct PanickingToolProvider {
+    inner: Arc<dyn ToolProvider>,
+}
+
+#[async_trait]
+impl ToolProvider for PanickingToolProvider {
+    fn descriptors(&self) -> &[ToolDescriptor] {
+        self.inner.descriptors()
+    }
+
+    async fn invoke(
+        &self,
+        _tool_id: &str,
+        _request: Value,
+    ) -> Result<Value, iws_agent_tools::ToolFault> {
+        panic!("simulated tool provider panic")
+    }
+}
+
 struct MalformedResultProvider {
     inner: Arc<dyn ToolProvider>,
     tool_id: String,
@@ -2693,6 +2712,56 @@ async fn cancelled_tool_action_records_an_unknown_outcome() {
             AgentToolAuditStatus::Started,
             AgentToolAuditStatus::OutcomeUnknown,
         ]
+    );
+}
+
+#[tokio::test]
+async fn panicking_tool_provider_records_unknown_outcome_and_returns_typed_fault() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
+    runtime.tools = Arc::new(PanickingToolProvider {
+        inner: Arc::clone(&runtime.tools),
+    });
+    let control = TurnControl::default();
+    let task_control = control.clone();
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let task_audit = Arc::clone(&audit);
+    let context = tool_audit_context();
+
+    let outcome = tokio::spawn(async move {
+        runtime
+            .with_audit_store(task_audit)
+            .run_with_context(
+                request,
+                &manifest,
+                &backend,
+                "session-1",
+                task_control,
+                &context,
+            )
+            .await
+    })
+    .await
+    .expect("tool-provider panics should be returned as typed Agent faults");
+    let error = outcome.expect_err("a panicking tool provider fails the turn");
+
+    assert_eq!(error.code, "AGENT_TOOL_PROVIDER_PANICKED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    let events = audit.events();
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event.status)
+            .collect::<Vec<_>>(),
+        vec![
+            AgentToolAuditStatus::AuthorizationAllowed,
+            AgentToolAuditStatus::Started,
+            AgentToolAuditStatus::OutcomeUnknown,
+        ]
+    );
+    assert_eq!(
+        events[2].detail_code.as_deref(),
+        Some("AGENT_TOOL_PROVIDER_PANICKED")
     );
 }
 

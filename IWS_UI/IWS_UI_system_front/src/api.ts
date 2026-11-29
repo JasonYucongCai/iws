@@ -132,7 +132,7 @@ export type AutomationRun = {
 export type Automation = AutomationInput & {
   id: string;
   last_scheduled_date?: string;
-  run_history: AutomationRun[];
+  run_history?: AutomationRun[];
 };
 export type ReasoningEffort = "minimal" | "low" | "medium" | "high" | "max";
 export type ApiType = "responses" | "chat-completions";
@@ -376,12 +376,6 @@ export const api = {
     `/api/v1/automations/${encodeURIComponent(id)}/run`,
     "POST",
     { session_id: sessionId, turn_id: turnId },
-  ),
-  beginAutomationRun: (id: string) => write<AutomationRun>(`/api/v1/automations/${encodeURIComponent(id)}/runs`, "POST", {}),
-  finishAutomationRun: (id: string, runId: string, status: AutomationRunStatus, sessionId?: string, summary?: string) => write<AutomationRun>(
-    `/api/v1/automations/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`,
-    "PATCH",
-    { status, session_id: sessionId, summary },
   ),
   backends: () => request<ManagedBackend[]>("/api/v1/settings/backends"),
   saveBackend: (backend: BackendSpec, apiKey: string, id?: string, name?: string, clearApiKey = false) => {

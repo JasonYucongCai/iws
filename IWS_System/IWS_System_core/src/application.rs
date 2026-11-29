@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use iws_agent_automations::{
@@ -191,6 +191,15 @@ impl SystemApplication {
         );
         Ok(self)
     }
+        self.history
+            .update_session(
+                &session_id,
+                iws_agent_history::SessionUpdate::Rename {
+                    name: task.input.name.clone(),
+                },
+            )
+            .await
+            .map_err(history_error)?;
 
     pub(crate) fn with_model_profile_diagnostics(
         mut self,
@@ -250,32 +259,6 @@ impl UiApplication for SystemApplication {
             .map_err(Into::into)
     }
 
-    async fn begin_automation_run(
-        &self,
-        id: String,
-    ) -> Result<iws_agent_automations::AutomationRun, UiApplicationError> {
-        self.automations()
-            .ok_or(UiApplicationError::Unavailable)?
-            .begin_run(id)
-            .await
-            .map_err(Into::into)
-    }
-
-    async fn finish_automation_run(
-        &self,
-        id: String,
-        run_id: String,
-        status: iws_agent_automations::AutomationRunStatus,
-        session_id: Option<String>,
-        summary: Option<String>,
-    ) -> Result<iws_agent_automations::AutomationRun, UiApplicationError> {
-        self.automations()
-            .ok_or(UiApplicationError::Unavailable)?
-            .finish_run(id, run_id, status, session_id, summary)
-            .await
-            .map_err(Into::into)
-    }
-
     fn backend_settings(&self) -> Result<Vec<serde_json::Value>, UiApplicationError> {
         self.backend_settings
             .as_ref()
@@ -306,8 +289,8 @@ impl UiApplication for SystemApplication {
     async fn run_automation(
         &self,
         id: String,
-        session_id: String,
-        turn_id: uuid::Uuid,
+        session_id: String, 
+        turn_id: uuid::Uuid, 
     ) -> Result<TurnEnvelope, UiApplicationError> {
         let _run = self
             .automation_run
@@ -346,8 +329,6 @@ impl UiApplication for SystemApplication {
             guardrails.max_rounds,
             task.input.mode != AutomationMode::Plan,
         )?;
-        let run = self.automations().ok_or(UiApplicationError::Unavailable)?
-            .begin_run(id.clone()).await?;
         self.history
             .update_session(
                 &session_id,
@@ -357,6 +338,11 @@ impl UiApplication for SystemApplication {
             )
             .await
             .map_err(history_error)?;
+        let run = self
+            .automations()
+            .ok_or(UiApplicationError::Unavailable)?
+            .begin_run(id.clone())
+            .await?;
         let prompt = automation_prompt(&task);
         let result = iws_agent_core::control_loop::TURN_OBSERVER
             .scope(
@@ -423,6 +409,7 @@ impl UiApplication for SystemApplication {
                     continue;
                 }
                 let entry = json!({
+                        && let Err(error) = store.recover_interrupted_runs().await
                     "id": profile["id"],
                     "name": profile["name"],
                     "provider": profile["provider"],
@@ -687,6 +674,58 @@ impl UiApplication for SystemApplication {
 }
 
 impl SystemApplication {
+    pub(crate) async fn start_automation_scheduler(
+        application: Arc<Self>,
+    ) -> tokio::task::JoinHandle<()> {
+        if let Some(store) = application.automations.as_ref()
+            && let Err(error) = store.recover_interrupted_runs().await
+        {
+            eprintln!("iws: automation run recovery failed: {error:?}");
+        }
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                interval.tick().await;
+                let Some(store) = application.automations.as_ref() else {
+                    return;
+                };
+                let now = chrono::Local::now();
+                let due = store
+                    .claim_daily_due(
+                        now.format("%Y-%m-%d").to_string(),
+                        now.format("%H:%M").to_string(),
+                    )
+                    .await;
+                let due = match due {
+                    Ok(due) => due,
+                    Err(error) => {
+                        eprintln!("iws: daily automation scan failed: {error:?}");
+                        continue;
+                    }
+                };
+                for automation in due {
+                    let session = match application.create_session().await {
+                        Ok(session) => session,
+                        Err(error) => {
+                            eprintln!("iws: daily automation session creation failed: {error}");
+                            continue;
+                        }
+                    };
+                    if let Err(error) = application
+                        .run_automation(
+                            automation.id,
+                            session.session_id,
+                            uuid::Uuid::new_v4(),
+                        )
+                        .await
+                    {
+                        eprintln!("iws: daily automation run failed: {error}");
+                    }
+                }
+            }
+        })
+    }
+
     async fn send_message_admitted(
         &self,
         session_id: &SessionId,

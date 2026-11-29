@@ -2628,6 +2628,23 @@ need a separate contract decision.
   neither the model backend nor a tool provider is invoked. Runtime behavior
   and kernel specifications are unchanged.
 
+### AX. Contain tool-provider panics at the Agent boundary
+
+- [ ] **IWS-172 | P1 | Settle unwinding tool-provider panics as unknown.** Depends: IWS-017. Owner: [tool routing](../IWS_Agent/IWS_IPP_Agent_core/src/executor_guardrail.rs).
+  `ToolProvider::invoke_in` may unwind after `Started` is durably recorded;
+  unwinding the Agent loop skips pending-outcome finalization and returns no
+  typed Agent fault. Contain only unwinding panics from the provider invocation
+  future, append `OutcomeUnknown` without propagating the panic payload, notify
+  the observer with a bounded error-code result, and fail the turn.
+  Done: a scripted provider panic returns `AGENT_TOOL_PROVIDER_PANICKED`,
+  settles `Failed`, and appends exactly one `OutcomeUnknown` after `Started`;
+  no panic payload reaches the model or audit. Existing cancellation, timeout,
+  and ordinary provider-error behavior remain unchanged; no claim that an
+  accepted side effect stopped.
+  **In progress (2026-11-28):** A deterministic provider-panic fixture will
+  verify the missing typed-failure and unknown-settlement behavior before the
+  implementation change.
+
 ### Integration Checkpoints
 
 | Checkpoint | Evidence required before advancing |

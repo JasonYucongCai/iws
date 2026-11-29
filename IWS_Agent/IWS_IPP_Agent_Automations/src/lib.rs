@@ -58,6 +58,8 @@ pub struct Automation {
     #[serde(flatten)]
     pub input: AutomationInput,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_scheduled_date: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_history: Vec<AutomationRun>,
@@ -119,6 +121,28 @@ impl AutomationStore {
 
     pub async fn list(&self) -> Result<Vec<Automation>, AutomationError> {
         self.access(|records| Ok(records.clone()), false).await
+    }
+
+    pub async fn set_project_id(
+        &self,
+        automation_id: String,
+        project_id: String,
+    ) -> Result<Automation, AutomationError> {
+        if project_id.is_empty() || project_id.len() > 128 {
+            return Err(AutomationError::Invalid);
+        }
+        self.access(
+            move |records| {
+                let record = records
+                    .iter_mut()
+                    .find(|record| record.id == automation_id)
+                    .ok_or(AutomationError::NotFound)?;
+                record.project_id = Some(project_id);
+                Ok(record.clone())
+            },
+            true,
+        )
+        .await
     }
 
     pub async fn folders(&self) -> Result<Vec<String>, AutomationError> {
@@ -301,6 +325,7 @@ impl AutomationStore {
                     let record = Automation {
                         id: uuid::Uuid::new_v4().to_string(),
                         input,
+                        project_id: None,
                         last_scheduled_date: None,
                         run_history: Vec::new(),
                     };
@@ -552,10 +577,19 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = AutomationStore::new(directory.path().join("automations.json"))
             .with_workspace_root(directory.path().into());
+        let mut unsafe_daily = input("Unsafe daily review");
+        unsafe_daily.trigger = AutomationTrigger::Daily;
+        unsafe_daily.schedule_time = Some("09:00".into());
+        assert!(matches!(
+            store.save(None, unsafe_daily).await,
+            Err(AutomationError::Invalid)
+        ));
+
         let mut task = input("Daily folder review");
         task.enabled = true;
         task.trigger = AutomationTrigger::Daily;
         task.schedule_time = Some("09:00".into());
+        task.mode = AutomationMode::Autopilot;
         task.permission_mode = AutomationPermissionMode::AllowAll;
         let record = store.save(None, task).await.unwrap();
 

@@ -118,15 +118,24 @@ async fn run(cli: Cli) -> Result<(), SystemError> {
             let prepared = iws_system::composition::prepare_browser(&cli.config).await?;
             println!("IWS local interface: {}", prepared.launch_url);
             println!("Press Ctrl+C to stop.");
-            axum::serve(prepared.listener, prepared.router)
+            let iws_system::composition::RunningSystem {
+                listener,
+                router,
+                node,
+                automation_scheduler,
+                ..
+            } = prepared;
+            let server_result = axum::serve(listener, router)
                 .with_graceful_shutdown(async {
                     let _ = signal::ctrl_c().await;
                 })
-                .await
-                .map_err(SystemError::Listener)?;
-            prepared
-                .node
-                .drain()
+                .await;
+            if let Some(scheduler) = automation_scheduler {
+                scheduler.abort();
+                let _ = scheduler.await;
+            }
+            server_result.map_err(SystemError::Listener)?;
+            node.drain()
                 .await
                 .map_err(|error| SystemError::AgentBinding(error.to_string()))
         }

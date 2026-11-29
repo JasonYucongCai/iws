@@ -391,6 +391,41 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .record-copy { display: grid; gap: 3px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .record-copy strong { font-size: 13px; font-weight: 600; }
 .record-copy span { color: #67786e; font-size: 11px; }
+.automation-workspace { width: min(100%, 1120px); }
+.automation-heading-actions { display: flex; align-items: center; gap: 8px; }
+.automation-list { display: grid; min-width: 0; }
+.automation-entry { min-width: 0; border-bottom: 1px solid var(--line); }
+.automation-record { border-bottom: 0; }
+.automation-title { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.automation-folder { display: inline-flex; align-items: center; gap: 5px; color: #89968e; font: 10px "IBM Plex Mono", monospace; overflow-wrap: anywhere; }
+.automation-enabled { flex: 0 0 auto; }
+.automation-history { margin: 0 0 8px 45px; color: #53635a; font-size: 11px; }
+.automation-history summary { display: inline-flex; align-items: center; gap: 6px; padding: 5px 0; cursor: pointer; list-style: none; }
+.automation-history summary::-webkit-details-marker { display: none; }
+.automation-run-list { display: grid; gap: 0; padding: 0 0 6px; }
+.automation-run { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-height: 34px; padding: 6px 0; border-top: 1px solid #edf1ed; }
+.automation-run-status { min-width: 68px; color: #52645b; font-weight: 600; }
+.automation-run.completed .automation-run-status { color: #35784d; }
+.automation-run.failed .automation-run-status, .automation-run.cancelled .automation-run-status { color: #a14536; }
+.automation-run time { color: #89958e; font: 10px "IBM Plex Mono", monospace; }
+.automation-run-summary { flex: 1 1 180px; min-width: 0; color: #66756d; overflow-wrap: anywhere; }
+.automation-no-runs { margin: 2px 0 8px; color: #89958e; font-size: 11px; }
+.automation-form { max-height: min(72dvh, 760px); overflow: auto; padding-right: 4px; }
+.automation-choice-group { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.automation-choice-group legend { margin-bottom: 8px; color: #53635a; font-size: 11px; font-weight: 600; }
+.automation-choice-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.automation-choice { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 9px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+.automation-choice:has(input:checked) { border-color: #8db69c; background: #eff6f0; }
+.automation-choice input { flex: 0 0 auto; margin: 3px 0 0; accent-color: var(--green); }
+.automation-choice span { display: grid; gap: 3px; min-width: 0; }
+.automation-choice strong { color: var(--ink); font-size: 11px; }
+.automation-choice small { color: #748179; font-size: 10px; line-height: 1.4; }
+.automation-trigger-note, .automation-schedule-note { display: flex; align-items: center; gap: 7px; color: #718078; font-size: 11px; }
+.automation-schedule-note { margin: 0; line-height: 1.5; }
+.automation-scheduler-note, .automation-folder-note { display: flex; align-items: center; gap: 7px; margin: -4px 0 15px; color: #718078; font-size: 11px; line-height: 1.45; }
+.automation-folder-note { display: block; margin: -5px 0 0; }
+.automation-enabled-form { display: flex; align-items: center; gap: 8px; }
+.automation-enabled-form input { accent-color: var(--green); }
 .record-title-line { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
 .record-folder { color: #89968e; font: 10px "IBM Plex Mono", monospace; overflow-wrap: anywhere; }
 .record-actions { display: flex; flex-shrink: 0; }
@@ -420,6 +455,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 @media (max-width: 720px) {
   .mobile-navigation { display: inline-grid; }
+  .automation-choice-grid { grid-template-columns: minmax(0, 1fr); }
+  .automation-record { align-items: flex-start; flex-wrap: wrap; }
+  .automation-record .record-copy { flex-basis: calc(100% - 48px); }
+  .automation-enabled { margin-left: 43px; }
+  .automation-history { margin-left: 43px; }
   .topbar { justify-content: space-between; gap: 4px; }
   .topbar-actions { min-width: 0; }
   .topbar-actions .avatar-small { display: none; }

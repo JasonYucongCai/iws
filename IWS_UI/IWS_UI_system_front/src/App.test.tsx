@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ChatMessage, RuntimeInfo, SessionSummary, TurnEnvelope } from "./api";
+import type { Automation, AutomationRun, ChatMessage, RuntimeInfo, SessionSummary, TurnEnvelope } from "./api";
 import { api } from "./api";
 import App from "./App";
 
@@ -25,6 +25,11 @@ vi.mock("./api", async (importOriginal) => {
       turnDiagnostics: vi.fn(),
       cancelTurn: vi.fn(),
       decideTool: vi.fn(),
+      automations: vi.fn(),
+      automationFolders: vi.fn(),
+      saveAutomation: vi.fn(),
+      deleteAutomation: vi.fn(),
+      runAutomation: vi.fn(),
       capabilities: vi.fn(),
       setCapability: vi.fn(),
       runCapability: vi.fn(),
@@ -80,6 +85,29 @@ const runtime: RuntimeInfo = {
   default_model_profile_id: "",
 };
 
+const automationRun: AutomationRun = {
+  id: "run-1",
+  started_at_unix_ms: 10,
+  finished_at_unix_ms: 20,
+  status: "completed",
+  session_id: sessionA.session_id,
+  summary: "Completed",
+};
+
+const automationA: Automation = {
+  id: "automation-a",
+  name: "Weekly notes",
+  prompt: "Summarize the selected folder",
+  channel_id: "copilot",
+  model_profile_id: "",
+  enabled: true,
+  trigger: "manual",
+  folder_path: "src",
+  mode: "interactive",
+  permission_mode: "assisted",
+  run_history: [automationRun],
+};
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -113,6 +141,11 @@ beforeEach(() => {
   vi.mocked(api.turnDiagnostics).mockResolvedValue([]);
   vi.mocked(api.cancelTurn).mockResolvedValue(undefined);
   vi.mocked(api.decideTool).mockResolvedValue(undefined);
+  vi.mocked(api.automations).mockResolvedValue([automationA]);
+  vi.mocked(api.automationFolders).mockResolvedValue([".", "docs", "src"]);
+  vi.mocked(api.saveAutomation).mockImplementation(async (input, id) => ({ ...input, id: id ?? "automation-new", run_history: [] }));
+  vi.mocked(api.deleteAutomation).mockResolvedValue(undefined);
+  vi.mocked(api.runAutomation).mockResolvedValue(completedTurn(messageA));
   vi.mocked(api.capabilities).mockResolvedValue([
     { id: "arsenal_ocr", enabled: false, available: true },
     { id: "spear_catalog", enabled: false, available: true },
@@ -135,6 +168,55 @@ afterEach(() => {
 });
 
 describe("session message requests", () => {
+  it("edits automation trigger, folder, permissions, model mode, enable state, and run history", async () => {
+    render(<App />);
+    await screen.findByText(messageA.content);
+    fireEvent.click(screen.getByRole("button", { name: "Automations" }));
+
+    expect(await screen.findByText("Weekly notes")).toBeTruthy();
+    expect(screen.getByText("src", { selector: ".automation-folder" })).toBeTruthy();
+    fireEvent.click(screen.getByText("Run history · 1"));
+    expect(await screen.findByText("Completed")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Enable Weekly notes" }));
+    await waitFor(() => expect(api.saveAutomation).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: false }),
+      "automation-a",
+    ));
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Weekly notes" }));
+    fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "daily" } });
+    fireEvent.change(screen.getByLabelText("Run at local time"), { target: { value: "08:30" } });
+    fireEvent.change(screen.getByLabelText("Working folder"), { target: { value: "docs" } });
+    fireEvent.click(screen.getByRole("radio", { name: /Autopilot/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /Approve all/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save automation" }));
+
+    await waitFor(() => expect(api.saveAutomation).toHaveBeenCalledWith(expect.objectContaining({
+      enabled: false,
+      trigger: "daily",
+      schedule_time: "08:30",
+      folder_path: "docs",
+      mode: "autopilot",
+      permission_mode: "allow_all",
+    }), "automation-a"));
+  });
+
+  it("runs an automation in a guarded conversation session", async () => {
+    render(<App />);
+    await screen.findByText(messageA.content);
+    fireEvent.click(screen.getByRole("button", { name: "Automations" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run Weekly notes" }));
+
+    await waitFor(() => expect(api.runAutomation).toHaveBeenCalledWith(
+      "automation-a",
+      sessionA.session_id,
+      expect.any(String),
+    ));
+    expect(await screen.findByRole("region", { name: "Conversation" })).toBeTruthy();
+    expect(await screen.findByText(messageA.content)).toBeTruthy();
+  });
+
   it("opens each newly connected ready arsenal capability", async () => {
     vi.mocked(api.runCapability).mockResolvedValue({ text: "<!doctype html><html><body>News Monitor representation</body></html>" });
     render(<App />);
