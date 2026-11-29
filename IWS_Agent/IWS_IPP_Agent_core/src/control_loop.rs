@@ -32,6 +32,7 @@ use crate::executor_guardrail::{
     collect_model_tool_definitions,
     encode_bounded_json,
     fault,
+    query_tool_enabled,
     reserve_tool_action_batch,
     validate_model_continuation,
     validate_model_id,
@@ -668,13 +669,16 @@ impl AgentRuntime {
             }
             let (allowed, tool_definition_bytes) =
                 collect_model_tool_definitions(self.tools.descriptors(), |descriptor| {
-                    supports_tool_calls
-                        && self.mode.permits(descriptor)
-                        && self.tools.is_enabled(&descriptor.tool_id)
-                        && manifest
+                    if !supports_tool_calls
+                        || !self.mode.permits(descriptor)
+                        || !manifest
                             .tool_contracts
                             .iter()
                             .any(|contract| contract.tool_id == descriptor.tool_id)
+                    {
+                        return Ok(false);
+                    }
+                    query_tool_enabled(self.tools.as_ref(), &descriptor.tool_id)
                 })?;
             let tools: Vec<_> = allowed
                 .iter()

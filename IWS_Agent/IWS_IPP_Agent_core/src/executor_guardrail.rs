@@ -57,6 +57,14 @@ where
     .await
 }
 
+pub(crate) fn query_tool_enabled(
+    tools: &dyn ToolProvider,
+    tool_id: &str,
+) -> Result<bool, ObjectFault> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools.is_enabled(tool_id)))
+        .map_err(|_| fault("AGENT_TOOL_PROVIDER_PANICKED"))
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentMode {
@@ -466,6 +474,26 @@ impl ToolRouting<'_> {
             .await
     }
 
+    async fn require_enabled(&self, call: &ToolCall) -> Result<(), ObjectFault> {
+        match query_tool_enabled(self.tools, &call.tool_id) {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                self.record_audit(
+                    call,
+                    AgentToolAuditStatus::AuthorizationDenied,
+                    Some("AGENT_TOOL_NOT_AUTHORIZED"),
+                )
+                .await?;
+                Err(fault("AGENT_TOOL_NOT_AUTHORIZED"))
+            }
+            Err(error) => {
+                self.record_audit(call, AgentToolAuditStatus::Rejected, Some(&error.code))
+                    .await?;
+                Err(error)
+            }
+        }
+    }
+
     pub async fn invoke(&self, call: ToolCall) -> Result<(Value, String, bool), ObjectFault> {
         self.control.set_state(WorkflowState::AwaitingAuthorization);
         let Some(descriptor) = self
@@ -481,15 +509,7 @@ impl ToolRouting<'_> {
             .await?;
             return Err(fault("AGENT_TOOL_NOT_AUTHORIZED"));
         };
-        if !self.tools.is_enabled(&call.tool_id) {
-            self.record_audit(
-                &call,
-                AgentToolAuditStatus::AuthorizationDenied,
-                Some("AGENT_TOOL_NOT_AUTHORIZED"),
-            )
-            .await?;
-            return Err(fault("AGENT_TOOL_NOT_AUTHORIZED"));
-        }
+        self.require_enabled(&call).await?;
         if let Err(error) = self.hooks.before_tool(self.scope, &call).await {
             self.record_audit(
                 &call,
@@ -515,15 +535,7 @@ impl ToolRouting<'_> {
                 return Err(error);
             }
         }
-        if !self.tools.is_enabled(&call.tool_id) {
-            self.record_audit(
-                &call,
-                AgentToolAuditStatus::AuthorizationDenied,
-                Some("AGENT_TOOL_NOT_AUTHORIZED"),
-            )
-            .await?;
-            return Err(fault("AGENT_TOOL_NOT_AUTHORIZED"));
-        }
+        self.require_enabled(&call).await?;
         self.record_audit(&call, AgentToolAuditStatus::AuthorizationAllowed, None)
             .await?;
         if let Err(error) = self.control.admit_action() {
@@ -870,7 +882,7 @@ pub(crate) fn encode_bounded_json(
 
 pub(crate) fn collect_model_tool_definitions<'a>(
     descriptors: &'a [ToolDescriptor],
-    mut is_allowed: impl FnMut(&ToolDescriptor) -> bool,
+    mut is_allowed: impl FnMut(&ToolDescriptor) -> Result<bool, ObjectFault>,
 ) -> Result<(Vec<&'a ToolDescriptor>, u64), ObjectFault> {
     const LIMIT_FAULT: &str = "AGENT_MODEL_CONTEXT_LIMIT";
 
@@ -880,7 +892,7 @@ pub(crate) fn collect_model_tool_definitions<'a>(
         .map_err(|_| bounded_json_fault(&writer, LIMIT_FAULT))?;
     let mut allowed = Vec::new();
     for descriptor in descriptors {
-        if !is_allowed(descriptor) {
+        if !is_allowed(descriptor)? {
             continue;
         }
         if !allowed.is_empty() {

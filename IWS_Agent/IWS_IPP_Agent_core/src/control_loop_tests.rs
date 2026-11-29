@@ -366,6 +366,58 @@ impl ToolProvider for PanickingToolProvider {
     }
 }
 
+struct PanickingAvailabilityToolProvider {
+    inner: Arc<dyn ToolProvider>,
+    panic_enabled: Arc<AtomicBool>,
+    invocations: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ToolProvider for PanickingAvailabilityToolProvider {
+    fn descriptors(&self) -> &[ToolDescriptor] {
+        self.inner.descriptors()
+    }
+
+    fn is_enabled(&self, tool_id: &str) -> bool {
+        if self.panic_enabled.load(Ordering::Relaxed) {
+            panic!("{}", PANIC_PAYLOAD_MARKER);
+        }
+        self.inner.is_enabled(tool_id)
+    }
+
+    async fn invoke(
+        &self,
+        tool_id: &str,
+        request: Value,
+    ) -> Result<Value, iws_agent_tools::ToolFault> {
+        self.invocations.fetch_add(1, Ordering::Relaxed);
+        self.inner.invoke(tool_id, request).await
+    }
+}
+
+struct PanicAvailabilityAfterAuthorizationObserver {
+    panic_enabled: Arc<AtomicBool>,
+    authorizations: AtomicUsize,
+}
+
+#[async_trait]
+impl TurnObserver for PanicAvailabilityAfterAuthorizationObserver {
+    async fn authorize(
+        &self,
+        _call: &ToolCall,
+        _authority: &str,
+        _read_only: bool,
+    ) -> Result<(), ObjectFault> {
+        self.authorizations.fetch_add(1, Ordering::Relaxed);
+        self.panic_enabled.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn started(&self, _call: &ToolCall) {}
+
+    fn finished(&self, _call_id: &str, _tool_id: &str, _result: &Value, _failed: bool) {}
+}
+
 struct MalformedResultProvider {
     inner: Arc<dyn ToolProvider>,
     tool_id: String,
@@ -2119,12 +2171,12 @@ fn model_tool_definition_serialization_enforces_context_limit() {
         authority_scope: "read-only".to_owned(),
         replay_policy: ReplayPolicy::Idempotent,
     };
-    let overhead = collect_model_tool_definitions(std::slice::from_ref(&descriptor), |_| true)
+    let overhead = collect_model_tool_definitions(std::slice::from_ref(&descriptor), |_| Ok(true))
         .expect("a small tool definition fits")
         .1 as usize;
     descriptor.description = "x".repeat(MAX_MODEL_TOOL_DEFINITION_BYTES - overhead);
     assert_eq!(
-        collect_model_tool_definitions(std::slice::from_ref(&descriptor), |_| true)
+        collect_model_tool_definitions(std::slice::from_ref(&descriptor), |_| Ok(true))
             .expect("an exactly bounded tool definition remains valid")
             .1 as usize,
         MAX_MODEL_TOOL_DEFINITION_BYTES
@@ -2132,7 +2184,7 @@ fn model_tool_definition_serialization_enforces_context_limit() {
 
     descriptor.description.push('x');
     assert_eq!(
-        collect_model_tool_definitions(std::slice::from_ref(&descriptor), |_| true)
+        collect_model_tool_definitions(std::slice::from_ref(&descriptor), |_| Ok(true))
             .expect_err("an oversized tool definition is rejected")
             .code,
         "AGENT_MODEL_CONTEXT_LIMIT"
@@ -2796,6 +2848,94 @@ async fn panicking_tool_provider_records_unknown_outcome_and_returns_typed_fault
         1,
         "a provider panic must fail before another model round"
     );
+}
+
+#[tokio::test]
+async fn panicking_tool_availability_during_offer_fails_before_backend_call() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let panic_enabled = Arc::new(AtomicBool::new(true));
+    let invocations = Arc::new(AtomicUsize::new(0));
+    runtime.tools = Arc::new(PanickingAvailabilityToolProvider {
+        inner: Arc::clone(&runtime.tools),
+        panic_enabled,
+        invocations: Arc::clone(&invocations),
+    });
+    let control = TurnControl::default();
+
+    let error = runtime
+        .run(request, &manifest, &backend, "session-1", control.clone())
+        .await
+        .expect_err("availability-query panics fail the turn");
+
+    assert_eq!(error.code, "AGENT_TOOL_PROVIDER_PANICKED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(backend.observed.lock().await.len(), 0);
+    assert_eq!(invocations.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn panicking_tool_availability_after_authorization_is_audited_before_dispatch() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
+    let panic_enabled = Arc::new(AtomicBool::new(false));
+    let invocations = Arc::new(AtomicUsize::new(0));
+    runtime.tools = Arc::new(PanickingAvailabilityToolProvider {
+        inner: Arc::clone(&runtime.tools),
+        panic_enabled: Arc::clone(&panic_enabled),
+        invocations: Arc::clone(&invocations),
+    });
+    let backend = Arc::new(backend);
+    let task_backend = Arc::clone(&backend);
+    let control = TurnControl::default();
+    let task_control = control.clone();
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let task_audit = Arc::clone(&audit);
+    let observer = Arc::new(PanicAvailabilityAfterAuthorizationObserver {
+        panic_enabled,
+        authorizations: AtomicUsize::new(0),
+    });
+    let task_observer: Arc<dyn TurnObserver> = observer.clone();
+    let context = tool_audit_context();
+
+    let outcome = tokio::spawn(async move {
+        TURN_OBSERVER
+            .scope(
+                task_observer,
+                runtime.with_audit_store(task_audit).run_with_context(
+                    request,
+                    &manifest,
+                    task_backend.as_ref(),
+                    "session-1",
+                    task_control,
+                    &context,
+                ),
+            )
+            .await
+    })
+    .await
+    .expect("availability-query panics should be returned as typed Agent faults");
+    let error = outcome.expect_err("the dispatch check fails closed");
+
+    assert_eq!(error.code, "AGENT_TOOL_PROVIDER_PANICKED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(observer.authorizations.load(Ordering::Relaxed), 1);
+    assert_eq!(invocations.load(Ordering::Relaxed), 0);
+    let events = audit.events();
+    assert_eq!(
+        events.iter().map(|event| event.status).collect::<Vec<_>>(),
+        vec![AgentToolAuditStatus::Rejected]
+    );
+    assert_eq!(
+        events[0].detail_code.as_deref(),
+        Some("AGENT_TOOL_PROVIDER_PANICKED")
+    );
+    assert!(
+        !serde_json::to_string(&events)
+            .expect("tool audit events are serializable")
+            .contains(PANIC_PAYLOAD_MARKER)
+    );
+    assert_eq!(backend.observed.lock().await.len(), 1);
 }
 
 #[tokio::test]
@@ -3995,13 +4135,16 @@ async fn direct_runtime_counts_prompt_source_metadata_in_token_budget() {
     };
     let (_, tool_definition_bytes) =
         collect_model_tool_definitions(runtime.tools.descriptors(), |descriptor| {
-            backend.capabilities().tool_calls
-                && runtime.mode.permits(descriptor)
-                && runtime.tools.is_enabled(&descriptor.tool_id)
-                && manifest
+            if !backend.capabilities().tool_calls
+                || !runtime.mode.permits(descriptor)
+                || !manifest
                     .tool_contracts
                     .iter()
                     .any(|contract| contract.tool_id == descriptor.tool_id)
+            {
+                return Ok(false);
+            }
+            query_tool_enabled(runtime.tools.as_ref(), &descriptor.tool_id)
         })
         .expect("fixture tool definitions fit their configured bound");
     let metadata_len =
@@ -4071,7 +4214,7 @@ async fn direct_runtime_counts_response_schema_in_token_budget() {
     .expect("empty conversation serializes")
     .len() as u64;
     let tool_definition_bytes =
-        collect_model_tool_definitions(runtime.tools.descriptors(), |_| false)
+        collect_model_tool_definitions(runtime.tools.descriptors(), |_| Ok(false))
             .expect("no tools produce an empty definition list")
             .1;
     manifest.execution_budget.max_tokens =
