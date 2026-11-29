@@ -4,7 +4,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use iws_agent_automations::{
-    Automation, AutomationMode, AutomationPermissionMode, AutomationRunStatus, AutomationStore,
+    Automation, AutomationMode, AutomationPermissionMode, AutomationRun, AutomationRunStatus,
+    AutomationStore,
 };
 use iws_agent_history::{
     ChatHistoryStore, ChatMessage, HistoryError, MessageRole, SessionId, SessionSummary,
@@ -284,17 +285,45 @@ impl UiApplication for SystemApplication {
         turn_id: uuid::Uuid,
     ) -> Result<TurnEnvelope, UiApplicationError> {
         let store = self.automations().ok_or(UiApplicationError::Unavailable)?;
-        let task = self
-            .automations()
-            .ok_or(UiApplicationError::Unavailable)?
-            .list()
-            .await?
-            .into_iter()
-            .find(|record| record.id == id)
-            .ok_or(UiApplicationError::NotFound)?;
         let session_id =
             SessionId::parse(session_id).map_err(|_| UiApplicationError::InvalidRequest)?;
-        let run = store.begin_run(id.clone()).await?;
+        let admission = self.admit_task()?;
+        let (task, run) = store.begin_run(id).await?;
+        self.execute_automation(store, task, run, Some(session_id), turn_id, admission)
+            .await
+    }
+
+    async fn runtime_info(&self) -> serde_json::Value {
+        let mut profiles = self
+            .model_profiles
+            .iter()
+            .map(|(id, profile)| {
+                json!({"id": id, "provider": profile.provider, "model": profile.model})
+            })
+            .collect::<Vec<_>>();
+        if let Ok(managed) = self.backend_settings() {
+            for profile in managed {
+                if profile["provider"] != "offline" && profile["key_configured"] != true {
+                    continue;
+                }
+                let entry = json!({
+                    "id": profile["id"],
+                    "name": profile["name"],
+                    "provider": profile["provider"],
+                    "model": profile["model"],
+                    "model_name": profile["backend"]["model_name"],
+                    "api_type": profile["backend"]["api_type"],
+                    "supports_reasoning_effort": profile["backend"]["supports_reasoning_effort"],
+                    "default_reasoning_effort": profile["backend"]["default_reasoning_effort"]
+                });
+                if !profiles
+                    .iter()
+                    .any(|existing| existing["id"] == entry["id"])
+                {
+                    profiles.push(entry);
+                }
+            }
+        }
         let result = async {
             let channel_id = task
                 .input

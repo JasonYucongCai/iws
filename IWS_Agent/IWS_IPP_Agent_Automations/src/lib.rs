@@ -156,67 +156,54 @@ impl AutomationStore {
             .map_err(|_| AutomationError::Unavailable)?
     }
 
-    pub async fn claim_daily_due(
+    pub async fn claim_next_daily_due(
         &self,
         local_date: String,
         local_time: String,
-    ) -> Result<Vec<Automation>, AutomationError> {
+    ) -> Result<Option<(Automation, AutomationRun)>, AutomationError> {
         if !valid_local_date(&local_date) || !valid_local_time(&local_time) {
             return Err(AutomationError::Invalid);
         }
         self.access(
             move |records| {
-                let mut due = Vec::new();
-                for record in records.iter_mut() {
-                    let Some(schedule_time) = record.input.schedule_time.as_deref() else {
-                        continue;
-                    };
-                    if !record.input.enabled
-                        || record.input.trigger != AutomationTrigger::Daily
-                        || record.input.permission_mode != AutomationPermissionMode::AllowAll
-                        || schedule_time > local_time.as_str()
-                        || record.last_scheduled_date.as_deref() == Some(local_date.as_str())
-                    {
-                        continue;
-                    }
-                    record.last_scheduled_date = Some(local_date.clone());
-                    due.push(record.clone());
-                }
-                Ok(due)
+                let due = records
+                    .iter_mut()
+                    .filter(|record| {
+                        record.input.enabled
+                            && record.input.trigger == AutomationTrigger::Daily
+                            && record.input.mode == AutomationMode::Autopilot
+                            && record.input.permission_mode == AutomationPermissionMode::AllowAll
+                            && record.input.schedule_time.as_deref().is_some_and(|time| {
+                                valid_local_time(time) && time <= local_time.as_str()
+                            })
+                            && record.last_scheduled_date.as_deref() != Some(local_date.as_str())
+                            && !has_running_run(record)
+                    })
+                    .min_by(|left, right| left.input.schedule_time.cmp(&right.input.schedule_time));
+                Ok(due.map(|record| {
+                    record.last_scheduled_date = Some(local_date);
+                    reserve_run(record)
+                }))
             },
             true,
         )
         .await
     }
 
-    pub async fn begin_run(&self, automation_id: String) -> Result<AutomationRun, AutomationError> {
+    pub async fn begin_run(
+        &self,
+        automation_id: String,
+    ) -> Result<(Automation, AutomationRun), AutomationError> {
         self.access(
             move |records| {
                 let record = records
                     .iter_mut()
                     .find(|record| record.id == automation_id)
                     .ok_or(AutomationError::NotFound)?;
-                if record
-                    .run_history
-                    .iter()
-                    .any(|run| run.status == AutomationRunStatus::Running)
-                {
+                if has_running_run(record) {
                     return Err(AutomationError::Conflict);
                 }
-                let run = AutomationRun {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    started_at_unix_ms: now_unix_ms(),
-                    finished_at_unix_ms: None,
-                    status: AutomationRunStatus::Running,
-                    session_id: None,
-                    summary: None,
-                };
-                record.run_history.push(run.clone());
-                if record.run_history.len() > RUN_HISTORY_LIMIT {
-                    let remove = record.run_history.len() - RUN_HISTORY_LIMIT;
-                    record.run_history.drain(..remove);
-                }
-                Ok(run)
+                Ok(reserve_run(record))
             },
             true,
         )
@@ -353,6 +340,9 @@ impl AutomationStore {
                     .iter()
                     .position(|record| record.id == id)
                     .ok_or(AutomationError::NotFound)?;
+                if has_running_run(&records[index]) {
+                    return Err(AutomationError::Conflict);
+                }
                 records.remove(index);
                 Ok(())
             },
@@ -391,6 +381,26 @@ impl AutomationStore {
         .await
         .map_err(|_| AutomationError::Unavailable)?
     }
+}
+
+fn has_running_run(record: &Automation) -> bool {
+    record.run_history.iter().any(|run| run.status == AutomationRunStatus::Running)
+}
+
+fn reserve_run(record: &mut Automation) -> (Automation, AutomationRun) {
+    let run = AutomationRun {
+        id: uuid::Uuid::new_v4().to_string(),
+        started_at_unix_ms: now_unix_ms(),
+        finished_at_unix_ms: None,
+        status: AutomationRunStatus::Running,
+        session_id: None,
+        summary: None,
+    };
+    record.run_history.push(run.clone());
+    if record.run_history.len() > RUN_HISTORY_LIMIT {
+        record.run_history.drain(..record.run_history.len() - RUN_HISTORY_LIMIT);
+    }
+    (record.clone(), run)
 }
 
 fn valid_local_time(value: &str) -> bool {
@@ -602,25 +612,33 @@ mod tests {
         let record = store.save(None, task).await.unwrap();
 
         assert!(store
-            .claim_daily_due("2026-11-28".into(), "08:59".into())
+            .claim_next_daily_due("2026-11-28".into(), "08:59".into())
             .await
             .unwrap()
-            .is_empty());
-        assert_eq!(
-            store
-                .claim_daily_due("2026-11-28".into(), "09:00".into())
-                .await
-                .unwrap()
-                .iter()
-                .map(|task| task.id.as_str())
-                .collect::<Vec<_>>(),
-            [record.id.as_str()]
-        );
+            .is_none());
+        let (_, manual_run) = store.begin_run(record.id.clone()).await.unwrap();
         assert!(store
-            .claim_daily_due("2026-11-28".into(), "23:59".into())
+            .claim_next_daily_due("2026-11-28".into(), "09:00".into())
             .await
             .unwrap()
-            .is_empty());
+            .is_none());
+        store.finish_run(record.id.clone(), manual_run.id, AutomationRunStatus::Completed, None, None)
+            .await.unwrap();
+        let (claimed, run) = store
+            .claim_next_daily_due("2026-11-28".into(), "09:01".into())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.id, record.id);
+        assert_eq!(run.status, AutomationRunStatus::Running);
+        assert_eq!(store.delete(record.id.clone()).await, Err(AutomationError::Conflict));
+        store.finish_run(record.id, run.id, AutomationRunStatus::Completed, None, None)
+            .await.unwrap();
+        assert!(store
+            .claim_next_daily_due("2026-11-28".into(), "23:59".into())
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -658,7 +676,7 @@ mod tests {
         let path = directory.path().join("automations.json");
         let store = AutomationStore::new(path.clone()).with_workspace_root(directory.path().into());
         let task = store.save(None, input("Run history")).await.unwrap();
-        let completed = store.begin_run(task.id.clone()).await.unwrap();
+        let (_, completed) = store.begin_run(task.id.clone()).await.unwrap();
         assert!(matches!(
             store.begin_run(task.id.clone()).await,
             Err(AutomationError::Conflict)
@@ -673,7 +691,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let interrupted = store.begin_run(task.id.clone()).await.unwrap();
+        let (_, interrupted) = store.begin_run(task.id.clone()).await.unwrap();
 
         let reopened = AutomationStore::new(path).with_workspace_root(directory.path().into());
         reopened.recover_interrupted_runs().await.unwrap();
