@@ -335,6 +335,8 @@ impl ToolProvider for CancelDuringToolProvider {
     }
 }
 
+const PANIC_PAYLOAD_MARKER: &str = "simulated provider panic payload";
+
 struct PanickingToolProvider {
     inner: Arc<dyn ToolProvider>,
 }
@@ -350,7 +352,17 @@ impl ToolProvider for PanickingToolProvider {
         _tool_id: &str,
         _request: Value,
     ) -> Result<Value, iws_agent_tools::ToolFault> {
-        panic!("simulated tool provider panic")
+        Err(iws_agent_tools::ToolFault::PermissionDenied)
+    }
+
+    async fn invoke_in(
+        &self,
+        _scope: &str,
+        _tool_id: &str,
+        _request: Value,
+    ) -> Result<Value, iws_agent_tools::ToolFault> {
+        tokio::task::yield_now().await;
+        panic!("{}", PANIC_PAYLOAD_MARKER)
     }
 }
 
@@ -2719,6 +2731,8 @@ async fn cancelled_tool_action_records_an_unknown_outcome() {
 async fn panicking_tool_provider_records_unknown_outcome_and_returns_typed_fault() {
     let (mut runtime, manifest, backend, request) =
         fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
+    let backend = Arc::new(backend);
+    let task_backend = Arc::clone(&backend);
     runtime.tools = Arc::new(PanickingToolProvider {
         inner: Arc::clone(&runtime.tools),
     });
@@ -2734,16 +2748,14 @@ async fn panicking_tool_provider_records_unknown_outcome_and_returns_typed_fault
         TURN_OBSERVER
             .scope(
                 task_observer,
-                runtime
-                    .with_audit_store(task_audit)
-                    .run_with_context(
-                        request,
-                        &manifest,
-                        &backend,
-                        "session-1",
-                        task_control,
-                        &context,
-                    ),
+                runtime.with_audit_store(task_audit).run_with_context(
+                    request,
+                    &manifest,
+                    task_backend.as_ref(),
+                    "session-1",
+                    task_control,
+                    &context,
+                ),
             )
             .await
     })
@@ -2755,10 +2767,7 @@ async fn panicking_tool_provider_records_unknown_outcome_and_returns_typed_fault
     assert_eq!(control.state(), WorkflowState::Failed);
     let events = audit.events();
     assert_eq!(
-        events
-            .iter()
-            .map(|event| event.status)
-            .collect::<Vec<_>>(),
+        events.iter().map(|event| event.status).collect::<Vec<_>>(),
         vec![
             AgentToolAuditStatus::AuthorizationAllowed,
             AgentToolAuditStatus::Started,
@@ -2773,8 +2782,19 @@ async fn panicking_tool_provider_records_unknown_outcome_and_returns_typed_fault
     assert_eq!(observer.finished.load(Ordering::Relaxed), 1);
     assert_eq!(observer.failed.load(Ordering::Relaxed), 1);
     assert_eq!(
-        *observer.failure_results.lock().expect("observer result lock"),
+        *observer
+            .failure_results
+            .lock()
+            .expect("observer result lock"),
         vec![json!({"error": "AGENT_TOOL_PROVIDER_PANICKED"})]
+    );
+    let serialized_audit =
+        serde_json::to_string(&events).expect("tool audit events are serializable");
+    assert!(!serialized_audit.contains(PANIC_PAYLOAD_MARKER));
+    assert_eq!(
+        backend.observed.lock().await.len(),
+        1,
+        "a provider panic must fail before another model round"
     );
 }
 

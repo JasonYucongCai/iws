@@ -552,10 +552,9 @@ impl ToolRouting<'_> {
         let scope = self.scope;
         let tool_id = call.tool_id.clone();
         let arguments = call.arguments;
-        let provider_result = catch_unwind_future(async move {
-            tools.invoke_in(scope, &tool_id, arguments).await
-        })
-        .await;
+        let provider_result =
+            catch_unwind_future(async move { tools.invoke_in(scope, &tool_id, arguments).await })
+                .await;
         let (result, is_error) = match provider_result {
             Ok(Ok(result)) => (result, false),
             Ok(Err(error)) => (json!({"error": error.to_string()}), true),
