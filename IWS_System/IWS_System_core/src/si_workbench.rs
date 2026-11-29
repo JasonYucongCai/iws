@@ -7,6 +7,7 @@ use std::process::Command;
 use async_trait::async_trait;
 use iws_agent_tools::{ReplayPolicy, ToolDescriptor, ToolFault, ToolProvider};
 use iws_si_system_core::FileMap;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -62,6 +63,17 @@ impl IwsSiTools {
         let action: WorkbenchAction =
             serde_json::from_str(input).map_err(|_| ToolFault::InvalidRequest)?;
         let (tool_id, request) = match action {
+            WorkbenchAction::Reader { database_key, selector } => {
+                let path = self.database_path(&bounded_text(database_key, 512)?)?;
+                let selector = selector.map(|value| bounded_text(value, MAX_SELECTOR_CHARS)).transpose()?;
+                let record = tokio::task::spawn_blocking(move || read_corpus_page(&path, selector.as_deref()))
+                    .await.map_err(|_| ToolFault::ExecutionFailed)??;
+                let text = serde_json::to_string(&record).map_err(|_| ToolFault::InvalidResult)?;
+                if text.len() > MAX_TOOL_OUTPUT_BYTES {
+                    return Err(ToolFault::LimitExceeded);
+                }
+                return Ok(json!({"text": text}));
+            }
             WorkbenchAction::Catalog => (CATALOG_TOOL, json!({})),
             WorkbenchAction::Search {
                 database_key,
@@ -271,6 +283,10 @@ impl ToolProvider for IwsSiTools {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum WorkbenchAction {
     Catalog,
+    Reader {
+        database_key: String,
+        selector: Option<String>,
+    },
     Search {
         database_key: String,
         query: String,
@@ -285,6 +301,114 @@ enum WorkbenchAction {
     Verify {
         database_key: String,
     },
+}
+
+#[derive(Clone, Serialize)]
+struct ReaderEntry {
+    id: String,
+    title: String,
+}
+
+#[derive(Serialize)]
+struct ReaderLink {
+    href: String,
+    label: String,
+    direction: si_local_map::Direction,
+    target: ReaderEntry,
+}
+
+fn read_corpus_page(path: &Path, selector: Option<&str>) -> Result<Value, ToolFault> {
+    let failed = |_| ToolFault::ReadFailed;
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(failed)?;
+    let index: Option<String> = connection.query_row(
+        "SELECT SI_ID FROM documents WHERE is_book_index = 1 ORDER BY id_i LIMIT 1",
+        [], |row| row.get(0),
+    ).optional().map_err(failed)?;
+    let selector = selector.or(index.as_deref());
+    let mut statement = connection.prepare(
+        "SELECT SI_ID, SI_Section_1_1, source_path,
+            CASE WHEN length(CAST(original_markdown AS BLOB)) <= ?2 THEN original_markdown END,
+                SI_Section_1_5, SI_Section_1_6
+         FROM documents WHERE ?1 IS NULL OR SI_ID = ?1 OR substr(SI_ID, 1, length(?1)) = ?1
+         ORDER BY SI_ID = ?1 DESC, SI_Section_1_1 COLLATE NOCASE, SI_ID LIMIT 2",
+    ).map_err(failed)?;
+    let mut rows = statement.query(params![selector, MAX_TOOL_OUTPUT_BYTES as i64 / 2]).map_err(failed)?;
+    let row = rows.next().map_err(failed)?.ok_or(ToolFault::NotFound)?;
+    let id: String = row.get(0).map_err(failed)?;
+    let title: String = row.get(1).map_err(failed)?;
+    let source: String = row.get(2).map_err(failed)?;
+    let markdown: Option<String> = row.get(3).map_err(failed)?;
+    let outgoing: String = row.get(4).map_err(failed)?;
+    let incoming: String = row.get(5).map_err(failed)?;
+    if selector.is_some_and(|value| value != id) && rows.next().map_err(failed)?.is_some() {
+        return Err(ToolFault::InvalidRequest);
+    }
+    let markdown = markdown.ok_or(ToolFault::LimitExceeded)?;
+    let links = reader_links(&connection, &source, &outgoing, &incoming)?;
+    let contents = if let Some(index_id) = &index {
+        let (source, outgoing): (String, String) = connection.query_row(
+            "SELECT source_path, SI_Section_1_5 FROM documents WHERE SI_ID = ?1", [index_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(failed)?;
+        let mut seen = std::collections::BTreeSet::from([index_id.clone()]);
+        reader_links(&connection, &source, &outgoing, "")?.into_iter()
+            .filter_map(|entry| seen.insert(entry.target.id.clone()).then_some(entry.target))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let (previous, next) = if index.as_deref() == Some(&id) && !contents.is_empty() {
+        (None, contents.first().cloned())
+    } else if let Some(position) = contents.iter().position(|entry| entry.id == id) {
+        let previous = if position == 0 {
+            index.as_ref().map(|id| ReaderEntry { id: id.clone(), title: "Book index".to_owned() })
+        } else {
+            contents.get(position - 1).cloned()
+        };
+        (previous, contents.get(position + 1).cloned())
+    } else {
+        let neighbor = |sql: &str| connection.query_row(sql, params![title, id], |row| {
+            Ok(ReaderEntry { id: row.get(0)?, title: row.get(1)? })
+        }).optional().map_err(failed);
+        (
+            neighbor("SELECT SI_ID, SI_Section_1_1 FROM documents
+                WHERE (SI_Section_1_1 COLLATE NOCASE, SI_ID) < (?1, ?2)
+                ORDER BY SI_Section_1_1 COLLATE NOCASE DESC, SI_ID DESC LIMIT 1")?,
+            neighbor("SELECT SI_ID, SI_Section_1_1 FROM documents
+                WHERE (SI_Section_1_1 COLLATE NOCASE, SI_ID) > (?1, ?2)
+                ORDER BY SI_Section_1_1 COLLATE NOCASE, SI_ID LIMIT 1")?,
+        )
+    };
+    Ok(json!({"id":id, "title":title, "markdown":markdown, "index":index,
+        "previous":previous, "next":next, "links":links}))
+}
+
+fn reader_links(connection: &Connection, source: &str, outgoing: &str, incoming: &str) -> Result<Vec<ReaderLink>, ToolFault> {
+    let parsed = si_local_map::parse_markdown(source.to_owned(), &format!(
+        "## 1.4. Outgoing Local Map\n\n{outgoing}\n\n## 1.5. Incoming Local Map\n\n{incoming}"
+    ));
+    let mut lookup = connection.prepare_cached(
+        "SELECT SI_ID, SI_Section_1_1 FROM documents WHERE source_path = ?1 OR SI_ID = ?2
+         ORDER BY source_path = ?1 DESC LIMIT 1",
+    ).map_err(|_| ToolFault::ReadFailed)?;
+    let mut links = Vec::new();
+    for entry in parsed.maps.into_iter().take(2048) {
+        let href = entry.href.split(['#', '?']).next().unwrap_or_default();
+        let href = href.trim_start_matches("./");
+        if href.is_empty() || href.contains([':', '\\']) || href.starts_with('/') || href.split('/').any(|part| part == "..") {
+            continue;
+        }
+        let folder = source.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let relative = if folder.is_empty() { href.to_owned() } else { format!("{folder}/{href}") };
+        let target = lookup.query_row(params![relative, href.strip_suffix(".md").unwrap_or(href)], |row| {
+            Ok(ReaderEntry { id: row.get(0)?, title: row.get(1)? })
+        }).optional().map_err(|_| ToolFault::ReadFailed)?;
+        if let Some(target) = target {
+            links.push(ReaderLink { href: entry.href, label: entry.label, direction: entry.direction, target });
+        }
+    }
+    Ok(links)
 }
 
 #[derive(Deserialize)]
@@ -444,6 +568,34 @@ fn descriptor(id: &str, description: &str, request_schema: Value) -> ToolDescrip
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reader_uses_index_order_and_only_resolves_corpus_documents() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("corpus.sqlite");
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("CREATE TABLE documents (
+            id_i INTEGER PRIMARY KEY, SI_ID TEXT UNIQUE, SI_Section_1_1 TEXT,
+            source_path TEXT UNIQUE, original_markdown TEXT, SI_Section_1_5 TEXT,
+            SI_Section_1_6 TEXT, is_book_index INTEGER);").unwrap();
+        for (id, title, source, links, index) in [
+            ("index", "Contents", "index.md", "- [Zebra](zebra.md)\n- [Apple](apple.md)\n- [Missing](absent.md)", true),
+            ("apple", "Apple", "apple.md", "", false),
+            ("zebra", "Zebra", "zebra.md", "", false),
+        ] {
+            connection.execute("INSERT INTO documents VALUES (NULL, ?1, ?2, ?3, 'Document body', ?4, '', ?5)",
+                params![id, title, source, links, index]).unwrap();
+        }
+        let index = read_corpus_page(&path, None).unwrap();
+        assert_eq!(index["id"], "index");
+        assert_eq!(index["links"].as_array().unwrap().len(), 2);
+        assert_eq!(index["next"]["id"], "zebra");
+        let chapter = read_corpus_page(&path, Some("zeb")).unwrap();
+        assert_eq!(chapter["previous"]["id"], "index");
+        assert_eq!(chapter["next"]["id"], "apple");
+        assert_eq!(chapter["markdown"], "Document body");
+        assert_eq!(read_corpus_page(&path, Some("absent")), Err(ToolFault::NotFound));
+    }
 
     #[test]
     fn construct_discovery_is_recursive_and_uses_relative_database_keys() {

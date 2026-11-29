@@ -122,8 +122,11 @@ isolated; start the standard profile to see the workspace's recovered history.
 - **Spear:** browse fixed data-source catalogs and capture the documented public
   samples. Fetching uses the normal approval flow.
 - **IWS_SI:** browse mapped CFA/CFT corpora and databases found under
-  `IWS_SI/SI_construct`. Select a corpus to search, read an SI document by ID,
-  inspect metadata, or run integrity verification. The tab's switch controls
+  `IWS_SI/SI_construct`. Open a search result or use **Read > Open index** to
+  follow local map links and turn pages. You can also enter a document ID,
+  inspect metadata, or verify corpus integrity. **Utilities > Construction tools**
+  verifies all converted corpora using `IWS_SI/SI_construct_construction_tools`.
+  The tab's switch controls
   agent access to the matching IPP tools. The browser does not expose corpus
   writes, conversions, arbitrary executable paths, or arbitrary shell commands.
 - **Local profile settings:** configure guardrails and managed model backends.

@@ -244,7 +244,6 @@ describe("session message requests", () => {
       ["Multi-Agent Construct", "Open IPP and workflow validation", "Multi-Agent Construct", "Multi-Agent Construct representation"],
       ["News Monitor", "Open Local news monitor", "News Monitor", "News Monitor representation"],
       ["Knowledge Graph", "Open SI corpus graph", "Knowledge Graph", "Knowledge Graph representation"],
-      ["SI Construct", "Open Corpus integrity verification", "SI Construct", "SI Construct representation"],
     ]) {
       expect(within(workspaceNav).queryByRole("button", { name: navigation })).toBeNull();
       const open = await screen.findByRole("button", { name: openButton });
@@ -261,7 +260,8 @@ describe("session message requests", () => {
   });
 
   it("runs bounded News Monitor, Knowledge Graph, and SI verification actions", async () => {
-    vi.mocked(api.runCapability).mockResolvedValue({ text: "bounded report" });
+    vi.mocked(api.runCapability).mockImplementation(async (id, input) => ({ text: id === "iws_si" && input.includes('"catalog"')
+      ? JSON.stringify({ protocol: "SL_V3.0.9", databases: [], utilities: [] }) : "bounded report" }));
     render(<App />);
     await screen.findByText(messageA.content);
 
@@ -278,8 +278,8 @@ describe("session message requests", () => {
     fireEvent.click(screen.getByRole("button", { name: "Search corpus" }));
     await waitFor(() => expect(api.runCapability).toHaveBeenCalledWith("arsenal_knowledge_graph", "search:growth"));
 
-    fireEvent.click(screen.getByRole("button", { name: "Arsenal" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Open Corpus integrity verification" }));
+    fireEvent.click(screen.getByRole("button", { name: "IWS_SI" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Utilities" }));
     fireEvent.click(screen.getByRole("button", { name: "Verify corpora" }));
     await waitFor(() => expect(api.runCapability).toHaveBeenCalledWith("arsenal_si_construct", "verify"));
   });
@@ -298,7 +298,16 @@ describe("session message requests", () => {
     };
     vi.mocked(api.runCapability).mockImplementation(async (id, input) => {
       if (id !== "iws_si") return { markdown: "World Bank catalog" };
-      const request = JSON.parse(input) as { action: string };
+      const request = JSON.parse(input) as { action: string; selector?: string };
+      if (request.action === "reader") {
+        const index = { id: "index", title: "Book index" };
+        const chapter = { id: "document-hash", title: "A chapter" };
+        return { text: JSON.stringify(request.selector && request.selector !== index.id
+          ? { ...chapter, markdown: "Chapter contents", index: index.id, previous: index, next: null, links: [] }
+          : { ...index, markdown: "[Open the chapter](chapter.md)", index: index.id, previous: null, next: chapter,
+            links: [{ href: "chapter.md", label: "Open the chapter", direction: "outgoing", target: chapter }] }) };
+      }
+      if (request.action === "search") return { text: JSON.stringify({ ok: true, result: [{ si_id: "document-hash", title: "A search hit", excerpt: "Result excerpt" }] }) };
       return request.action === "catalog"
         ? { text: JSON.stringify(catalog) }
         : { text: JSON.stringify({ ok: true, action: request.action }) };
@@ -321,10 +330,21 @@ describe("session message requests", () => {
     })));
 
     fireEvent.click(screen.getByRole("tab", { name: "Read" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open index" }));
+    const document = await screen.findByRole("article", { name: "Corpus document" });
+    const inlineLink = document.querySelector(".markdown-content button");
+    expect(inlineLink).toBeTruthy();
+    fireEvent.click(inlineLink!);
+    expect(await screen.findByText("Chapter contents")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    expect(await screen.findByRole("heading", { name: "Book index" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Search" }));
+    fireEvent.click(screen.getByRole("button", { name: "A search hit" }));
+    expect(await screen.findByText("Chapter contents")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("SI document ID"), { target: { value: "document-hash" } });
     fireEvent.click(screen.getByRole("button", { name: "Open document" }));
     await waitFor(() => expect(api.runCapability).toHaveBeenCalledWith("iws_si", JSON.stringify({
-      action: "read",
+      action: "reader",
       database_key: "SI_construct/_calabiyau3fold",
       selector: "document-hash",
     })));

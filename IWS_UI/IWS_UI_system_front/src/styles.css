@@ -348,6 +348,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .si-action-description { margin: 0; color: #69786f; font-size: 12px; line-height: 1.55; }
 .si-result { min-width: 0; margin-top: 20px; }
 .si-result-heading { margin-bottom: 6px; color: #52645b; font-size: 11px; font-weight: 600; }
+.si-reader { min-width: 0; margin-top: 20px; padding: 14px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.si-reader h2 { font-size: 17px; line-height: 1.4; }
+.si-reader-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.si-document-link { border: 0; padding: 0; color: var(--green-deep); background: transparent; font: inherit; text-align: left; text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; }
+.si-reader-map { margin-top: 16px; }
+.si-reader-map summary { cursor: pointer; }
+.si-search-results article { padding: 10px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.si-search-results p { margin: 4px 0; }
 .si-result pre { max-height: 330px; margin: 0; padding: 11px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; color: #35453c; background: #f7f9f6; font: 11px/1.55 "IBM Plex Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .si-utility-list { max-width: 780px; }
 .si-utility-row { display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 8px 2px; border-bottom: 1px solid var(--line); }

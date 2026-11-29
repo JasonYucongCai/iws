@@ -972,7 +972,8 @@ async fn run_capability(
     Path(id): Path<String>,
     Json(request): Json<CapabilityInput>,
 ) -> Result<Json<serde_json::Value>, ApiResponseError> {
-    if request.input.is_empty() || request.input.len() > 200 {
+    let max_input_bytes = if id == "iws_si" { 8192 } else { 200 };
+    if request.input.is_empty() || request.input.len() > max_input_bytes {
         return Err(UiApplicationError::InvalidRequest.into());
     }
     Ok(Json(

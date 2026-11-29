@@ -471,8 +471,8 @@ fn open_knowledge_graph(workspace: &Path) -> Option<Arc<dyn ToolProvider>> {
 
 fn open_si_construct(workspace: &Path) -> Option<Arc<dyn ToolProvider>> {
     let manifest = workspace
-        .join("IWS_Aresenal")
-        .join("SI_construct")
+        .join("IWS_SI")
+        .join("SI_construct_construction_tools")
         .join("conversion_manifest.json");
     manifest
         .is_file()

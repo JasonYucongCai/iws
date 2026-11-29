@@ -26,7 +26,7 @@ exclude = [
 	"IWS_Aresenal/news_monitor/_tools",
 	"IWS_Aresenal/news_monitor/_representations",
 	"IWS_Aresenal/knowledge_graph/_tools",
-	"IWS_Aresenal/SI_construct/_tools",
+	"IWS_SI/SI_construct_construction_tools/_tools",
 	"IWS_Spear/Spear",
 ]
 resolver = "2"
@@ -76,7 +76,7 @@ medical-image-graph = { path = "IWS_Aresenal/medical_image/_tools" }
 iws-multi-agent-construct = { path = "IWS_Aresenal/multi_agent_constract/multi_agent_construct_tools", features = ["iws-agent"] }
 iws-news-monitor = { path = "IWS_Aresenal/news_monitor/_tools" }
 iws-knowledge-graph = { path = "IWS_Aresenal/knowledge_graph/_tools" }
-iws-si-construct = { path = "IWS_Aresenal/SI_construct/_tools" }
+iws-si-construct = { path = "IWS_SI/SI_construct_construction_tools/_tools" }
 iws-spear = { path = "IWS_Spear/Spear" }
 si-local-map = { path = "IWS_SI/SI_Utility_module/local_map_tools" }
 iws-si-system-core = { path = "IWS_SI/SI_core/system-core" }

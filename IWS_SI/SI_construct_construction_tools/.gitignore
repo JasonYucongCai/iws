@@ -1,0 +1,14 @@
+# Rust build artifacts
+/_tools/target/
+
+# Editor temporary and backup files
+*.swp
+*.swo
+*~
+.#*
+\#*\#
+
+# Operating-system metadata
+.DS_Store
+Thumbs.db
+Desktop.ini

@@ -22,7 +22,6 @@ export default defineConfig(({ mode }) => {
           fileURLToPath(new URL("../../IWS_Aresenal/medical_image/_representations", import.meta.url)),
           fileURLToPath(new URL("../../IWS_Aresenal/multi_agent_constract/multi_agent_construct_representations", import.meta.url)),
           fileURLToPath(new URL("../../IWS_Aresenal/knowledge_graph/_representations", import.meta.url)),
-          fileURLToPath(new URL("../../IWS_Aresenal/SI_construct/_representations", import.meta.url)),
         ],
       },
       host: "127.0.0.1",

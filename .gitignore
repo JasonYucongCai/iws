@@ -60,6 +60,9 @@ desktop.ini
 !/IWS_Aresenal/.gitkeep
 /IWS_SI/**
 !/IWS_SI/.gitkeep
+!/IWS_SI/SI_construct_construction_tools/
+!/IWS_SI/SI_construct_construction_tools/**
+/IWS_SI/SI_construct_construction_tools/_tools/target/
 /IWS_Kernel/**
 !/IWS_Kernel/.gitkeep
 

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>IWS · SI Construct</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="IWS Scientific Infrastructure">
+      <span class="brand-mark">SI</span>
+      <span class="brand-copy">
+        <strong>IWS</strong>
+        <span>Scientific Infrastructure</span>
+      </span>
+    </a>
+    <div class="topbar-meta">
+      <span class="protocol-badge">SL_V3.0.9</span>
+      <span id="status" class="status">No manifest loaded</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="intro panel">
+      <div>
+        <span class="eyebrow">IWS_SI / CONSTRUCTION TOOLS</span>
+        <h1>GraphRAG corpus constructions</h1>
+        <p class="lead">
+          Inspect the six independent SI corpus builds, their source snapshots,
+          graph coverage, and verification counts.
+        </p>
+      </div>
+      <form id="manifest-form" class="manifest-form">
+        <label for="manifest-input">Load conversion manifest</label>
+        <input id="manifest-input" type="file" accept="application/json,.json" multiple>
+        <p class="hint">
+          Select <code>conversion_manifest.json</code> from
+          <code>IWS_SI\SI_construct_construction_tools</code>. This local viewer reads the
+          manifest only; it does not open or modify SQLite databases.
+        </p>
+      </form>
+    </section>
+
+    <section id="notice" class="notice" role="status" aria-live="polite" hidden></section>
+
+    <section class="summary-grid" aria-label="Conversion totals">
+      <article class="metric panel">
+        <span class="metric-label">CORPORA</span>
+        <strong id="summary-corpora">—</strong>
+        <span class="metric-note">Independent output folders</span>
+      </article>
+      <article class="metric panel">
+        <span class="metric-label">SI DOCUMENTS</span>
+        <strong id="summary-documents">—</strong>
+        <span class="metric-note">Graph nodes plus note-only records</span>
+      </article>
+      <article class="metric panel">
+        <span class="metric-label">RESOLVED EDGES</span>
+        <strong id="summary-edges">—</strong>
+        <span class="metric-note">Declared in both local-map directions</span>
+      </article>
+      <article class="metric panel">
+        <span class="metric-label">SOURCE FILES</span>
+        <strong id="summary-files">—</strong>
+        <span class="metric-note">SHA-256 inventoried in each corpus</span>
+      </article>
+    </section>
+
+    <section class="corpora-panel panel">
+      <div class="panel-heading">
+        <div>
+          <span class="eyebrow">CONVERSION INVENTORY</span>
+          <h2>Independent SI corpora</h2>
+        </div>
+        <label class="filter-label" for="filter">Filter projects</label>
+        <input id="filter" type="search" placeholder="Name, source, or folder" autocomplete="off">
+      </div>
+      <div id="empty-state" class="empty-state">
+        <span class="empty-mark">SI</span>
+        <strong>Load a conversion manifest</strong>
+        <span>The generated manifest summarizes output paths, source counts, and verified data.</span>
+      </div>
+      <div id="corpora-list" class="corpora-list" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Offline manifest view · Source content remains in IWS_SI Assets</span>
+    <span>SI schema is the source of truth</span>
+  </footer>
+</body>
+</html>

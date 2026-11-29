@@ -1,7 +1,18 @@
-import { useEffect, useState } from "react";
-import { BookOpen, Check, Database, FileSearch, RefreshCw, Search, ShieldCheck, Wrench } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { BookOpen, Check, ChevronLeft, ChevronRight, Database, FileSearch, RefreshCw, Search, ShieldCheck, Wrench } from "lucide-react";
 
 import { api, type Capability, type CapabilityOutput } from "./api";
+import { MarkdownContent } from "./MarkdownContent";
+
+type ReaderEntry = { id: string; title: string };
+type ReaderPage = ReaderEntry & {
+  markdown: string;
+  index: string | null;
+  previous: ReaderEntry | null;
+  next: ReaderEntry | null;
+  links: { href: string; label: string; direction: "outgoing" | "incoming"; target: ReaderEntry }[];
+};
+type SearchHit = { si_id: string; title: string; excerpt: string };
 
 type DatabaseEntry = {
   database_key: string;
@@ -74,6 +85,20 @@ function showOutput(output: CapabilityOutput) {
   return output.text ?? output.markdown ?? JSON.stringify(output, null, 2);
 }
 
+function parseReader(output: CapabilityOutput): ReaderPage {
+  if (output.error) throw new Error(output.error);
+  const value: unknown = JSON.parse(output.text ?? "null");
+  const entry = (item: unknown) => isRecord(item) && typeof item.id === "string" && typeof item.title === "string";
+  if (!isRecord(value) || !entry(value) || typeof value.markdown !== "string"
+    || (value.index !== null && typeof value.index !== "string")
+    || (value.previous !== null && !entry(value.previous)) || (value.next !== null && !entry(value.next))
+    || !Array.isArray(value.links) || !value.links.every(link => isRecord(link) && typeof link.href === "string"
+      && typeof link.label === "string" && ["outgoing", "incoming"].includes(String(link.direction)) && entry(link.target))) {
+    throw new Error("The SI reader returned an invalid document.");
+  }
+  return value as unknown as ReaderPage;
+}
+
 function literalSearchQuery(query: string) {
   const trimmed = query.trim();
   if (trimmed.startsWith('"') && trimmed.endsWith('"')) return trimmed;
@@ -90,6 +115,8 @@ export function SIWorkbench() {
   const [query, setQuery] = useState("");
   const [selector, setSelector] = useState("");
   const [result, setResult] = useState("");
+  const [reader, setReader] = useState<{ corpus: string; page: ReaderPage } | null>(null);
+  const [hits, setHits] = useState<{ corpus: string; entries: SearchHit[] } | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
@@ -119,6 +146,7 @@ export function SIWorkbench() {
   }, [refreshVersion]);
 
   const capability = capabilities?.find((entry) => entry.id === "iws_si");
+  const construction = capabilities?.find((entry) => entry.id === "arsenal_si_construct");
   const visibleDatabases = (catalog?.databases ?? []).filter((entry) => {
     const matchesTab = catalogTab === "constructs" ? entry.constructed : !entry.constructed;
     const needle = filter.trim().toLocaleLowerCase();
@@ -127,6 +155,13 @@ export function SIWorkbench() {
   });
   const selectedDatabase = visibleDatabases.find((entry) => entry.database_key === selectedDatabaseKey)
     ?? visibleDatabases[0];
+  const page = reader?.corpus === selectedDatabase?.database_key ? reader?.page : undefined;
+  const searchHits = hits?.corpus === selectedDatabase?.database_key ? hits?.entries : undefined;
+  const documentRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (operation === "read" && page) documentRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [operation, page]);
 
   async function toggleAgentAccess(enabled: boolean) {
     setSavingCapability(true);
@@ -139,19 +174,53 @@ export function SIWorkbench() {
   async function runOperation(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedDatabase || pending) return;
+    if (operation === "read") {
+      await openPage(selector.trim());
+      return;
+    }
     const action = operation === "search"
       ? { action: operation, database_key: selectedDatabase.database_key, query: literalSearchQuery(query) }
-      : operation === "read"
-        ? { action: operation, database_key: selectedDatabase.database_key, selector: selector.trim() }
-        : { action: operation, database_key: selectedDatabase.database_key };
+      : { action: operation, database_key: selectedDatabase.database_key };
     setPending(true);
     setResult("");
+    setHits(null);
     setError("");
     try {
-      setResult(showOutput(await api.runCapability("iws_si", JSON.stringify(action))));
+      const output = await api.runCapability("iws_si", JSON.stringify(action));
+      const value: unknown = operation === "search" && output.text ? JSON.parse(output.text) : null;
+      if (isRecord(value) && value.ok === true && Array.isArray(value.result)
+        && value.result.every(hit => isRecord(hit) && typeof hit.si_id === "string" && typeof hit.title === "string" && typeof hit.excerpt === "string")) {
+        setHits({ corpus: selectedDatabase.database_key, entries: value.result as SearchHit[] });
+      } else {
+        setResult(showOutput(output));
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "The SI utility did not complete.");
     } finally { setPending(false); }
+  }
+
+  async function openPage(id?: string) {
+    if (!selectedDatabase || pending) return;
+    const corpus = selectedDatabase.database_key;
+    setOperation("read");
+    setPending(true);
+    setError("");
+    try {
+      const output = await api.runCapability("iws_si", JSON.stringify({ action: "reader", database_key: corpus, selector: id || undefined }));
+      setReader({ corpus, page: parseReader(output) });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not open this document.");
+    } finally { setPending(false); }
+  }
+
+  async function verifyConstructs() {
+    if (pending) return;
+    setPending(true);
+    setResult("");
+    setError("");
+    try { setResult(showOutput(await api.runCapability("arsenal_si_construct", "verify"))); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : "Could not verify constructed corpora."); }
+    finally { setPending(false); }
   }
 
   return <section className="workspace-panel si-workspace-panel" aria-labelledby="si-title">
@@ -208,6 +277,12 @@ export function SIWorkbench() {
             <div className="record-copy"><strong>{utility.name}</strong><span>{utility.operations.map((entry) => entry[0]?.toUpperCase() + entry.slice(1)).join(" · ")}</span></div>
             {utility.read_only && <span className="si-readonly-mark"><ShieldCheck size={14} />Read only</span>}
           </article>)}
+          <article className="si-utility-row">
+            <div className="record-icon"><Check size={17} /></div>
+            <div className="record-copy"><strong>Construction tools</strong><span>Verify converted corpora</span></div>
+            <button type="button" className="panel-button" disabled={pending || !construction?.available} onClick={() => void verifyConstructs()}>Verify corpora</button>
+          </article>
+          {result && <div className="si-result" aria-live="polite"><div className="si-result-heading">Verification result</div><pre>{result}</pre></div>}
           <p className="si-utility-note">Corpus writing and conversion remain operator-managed.</p>
         </div> : <>
           <aside className="si-catalog-browser" aria-label={catalogTab === "constructs" ? "SI Construct corpora" : "Mapped SI corpora"}>
@@ -243,12 +318,33 @@ export function SIWorkbench() {
                 {operation === "read" && <label>SI document ID<input value={selector} maxLength={256} onChange={(event) => setSelector(event.target.value)} required placeholder="Paste an SI_ID or unique selector" /></label>}
                 {operation === "inspect" && <p className="si-action-description">Read corpus metadata from the selected database.</p>}
                 {operation === "verify" && <p className="si-action-description">Check SQLite integrity, schema, foreign keys, and full-text coverage.</p>}
-                <button className="panel-button primary-panel-button" type="submit" disabled={pending || !capability?.available || (operation === "search" && !query.trim()) || (operation === "read" && !selector.trim())}>
-                  {operation === "search" ? <Search size={14} /> : operation === "read" ? <FileSearch size={14} /> : operation === "inspect" ? <Database size={14} /> : <Check size={14} />}
-                  {pending ? "Running..." : operation === "search" ? "Search corpus" : operation === "read" ? "Open document" : operation === "inspect" ? "Inspect corpus" : "Verify corpus"}
-                </button>
+                <div className="si-reader-actions">
+                  {operation === "read" && <button className="panel-button" type="button" disabled={pending || !capability?.available} onClick={() => void openPage()}><BookOpen size={14} />{page && !page.index ? "First document" : "Open index"}</button>}
+                  <button className="panel-button primary-panel-button" type="submit" disabled={pending || !capability?.available || (operation === "search" && !query.trim()) || (operation === "read" && !selector.trim())}>
+                    {operation === "search" ? <Search size={14} /> : operation === "read" ? <FileSearch size={14} /> : operation === "inspect" ? <Database size={14} /> : <Check size={14} />}
+                    {pending ? "Running..." : operation === "search" ? "Search corpus" : operation === "read" ? "Open document" : operation === "inspect" ? "Inspect corpus" : "Verify corpus"}
+                  </button>
+                </div>
               </form>
-              {result && <div className="si-result" aria-live="polite"><div className="si-result-heading">Utility result</div><pre>{result}</pre></div>}
+              {operation === "search" && searchHits && <div className="si-search-results" aria-live="polite">
+                {!searchHits.length && <p>No matching documents.</p>}
+                {searchHits.map(hit => <article key={hit.si_id}><button className="si-document-link" type="button" disabled={pending} onClick={() => void openPage(hit.si_id)}>{hit.title || hit.si_id}</button><p>{hit.excerpt}</p></article>)}
+              </div>}
+              {operation === "read" && page && <article ref={documentRef} className="si-reader" aria-label="Corpus document" aria-busy={pending}>
+                <nav className="si-reader-actions" aria-label="Document navigation">
+                  <button className="panel-button" type="button" title={page.previous?.title} disabled={pending || !page.previous} onClick={() => void openPage(page.previous?.id)}><ChevronLeft size={14} /> Previous</button>
+                  <button className="panel-button" type="button" title={page.next?.title} disabled={pending || !page.next} onClick={() => void openPage(page.next?.id)}>Next <ChevronRight size={14} /></button>
+                </nav>
+                <h2>{page.title || page.id}</h2>
+                <MarkdownContent key={page.id} text={page.markdown} localLinks={new Map(page.links.map(link => [link.href, () => void openPage(link.target.id)]))} />
+                {page.links.length > 0 && <details className="si-reader-map"><summary>Linked documents ({page.links.length})</summary>
+                  {(["outgoing", "incoming"] as const).map(direction => {
+                    const links = page.links.filter(link => link.direction === direction);
+                    return links.length > 0 && <div key={direction}><h3>{direction === "outgoing" ? "Outgoing" : "Incoming"}</h3><ul>{links.map((link, index) => <li key={`${link.href}-${index}`}><button className="si-document-link" type="button" disabled={pending} onClick={() => void openPage(link.target.id)}>{link.label || link.target.title || link.target.id}</button></li>)}</ul></div>;
+                  })}
+                </details>}
+              </article>}
+              {operation !== "read" && result && <div className="si-result" aria-live="polite"><div className="si-result-heading">Utility result</div><pre>{result}</pre></div>}
             </> : <p className="panel-empty">Select a corpus to open its SI utilities.</p>}
           </div>
         </>}

@@ -212,10 +212,10 @@ the per-round tool batch limit still apply independently.
   the backend without its key. Remove backend deletes the entry and its key.
   Changes are written to the live `.env.json`, not SQLite.
 - **Arsenal:** See the [Agent Arsenal inventory](IWS_Aresenal/20261125%20README.md)
-  for source and runtime boundaries. The seven ready Arsenals are connected to
-  IWS: Cyber Security, Recursive Improvement, News Monitor, Knowledge Graph,
-  Medical Image, Multi-Agent Construct, and SI Construct. OCR remains available
-  separately. Agent capability switches default off; they do not grant
+  for source and runtime boundaries. The workspace exposes OCR, Recursive
+  Improvement, News Monitor, Knowledge Graph, Medical Image, and Multi-Agent
+  Construct in Arsenal. SI construction tools are under IWS_SI Utilities.
+  Agent capability switches default off; they do not grant
   workspace-write or shell permissions. News fetching and Spear sample capture
   are network/write operations and use the normal approval flow.
   Put raster images in `IWS_Aresenal/OCR_module_arsenal/runtime/inbox/`.
