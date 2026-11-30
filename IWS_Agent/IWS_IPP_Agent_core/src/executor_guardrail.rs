@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::{self, Write};
@@ -43,8 +44,21 @@ const PROMPT_MESSAGE_OVERHEAD_TOKENS: u64 = 4;
 #[derive(Debug)]
 pub(crate) struct UnwindCaught;
 
+fn discard_panic_payload(payload: Box<dyn Any + Send>) {
+    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload))) {
+        // Avoid recursively invoking another potentially panicking payload destructor.
+        std::mem::forget(payload);
+    }
+}
+
 pub(crate) fn catch_unwind_call<T>(call: impl FnOnce() -> T) -> Result<T, UnwindCaught> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).map_err(|_| UnwindCaught)
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)) {
+        Ok(value) => Ok(value),
+        Err(payload) => {
+            discard_panic_payload(payload);
+            Err(UnwindCaught)
+        }
+    }
 }
 
 struct FutureDropGuard<F> {
@@ -105,15 +119,14 @@ where
 pub(crate) fn query_tool_descriptors<'a>(
     tools: &'a dyn ToolProvider,
 ) -> Result<&'a [ToolDescriptor], ObjectFault> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools.descriptors()))
-        .map_err(|_| fault("AGENT_TOOL_PROVIDER_PANICKED"))
+    catch_unwind_call(|| tools.descriptors()).map_err(|_| fault("AGENT_TOOL_PROVIDER_PANICKED"))
 }
 
 pub(crate) fn query_tool_enabled(
     tools: &dyn ToolProvider,
     tool_id: &str,
 ) -> Result<bool, ObjectFault> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools.is_enabled(tool_id)))
+    catch_unwind_call(|| tools.is_enabled(tool_id))
         .map_err(|_| fault("AGENT_TOOL_PROVIDER_PANICKED"))
 }
 
@@ -509,6 +522,23 @@ mod future_drop_tests {
     async fn completed_future_drop_panic_returns_unwind_error() {
         let result = catch_unwind_future(|| DropPanickingReadyFuture).await;
         assert!(result.is_err());
+    }
+
+    struct DropPanickingPanicPayload;
+
+    impl Drop for DropPanickingPanicPayload {
+        fn drop(&mut self) {
+            panic!("simulated panic payload destructor panic");
+        }
+    }
+
+    #[test]
+    fn panic_payload_drop_panic_does_not_escape_unwind_guard() {
+        let result = std::panic::catch_unwind(|| {
+            catch_unwind_call(|| std::panic::panic_any(DropPanickingPanicPayload))
+        });
+
+        assert!(matches!(result, Ok(Err(_))));
     }
 }
 
