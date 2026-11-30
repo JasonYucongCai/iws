@@ -39,6 +39,7 @@ use crate::executor_guardrail::{
     query_tool_descriptors,
     query_tool_enabled,
     reserve_tool_action_batch,
+    validate_model_backend_identity,
     validate_model_continuation,
     validate_model_id,
     validate_structured_response,
@@ -564,6 +565,7 @@ impl AgentRuntime {
             .map_err(|_| fault("AGENT_MODEL_BACKEND_PANICKED"))?;
         let backend_identity = catch_unwind_call(|| backend.identity())
             .map_err(|_| fault("AGENT_MODEL_BACKEND_PANICKED"))?;
+        validate_model_backend_identity(backend_id, &backend_identity)?;
         let backend_output_limit = catch_unwind_call(|| backend.max_output_tokens())
             .map_err(|_| fault("AGENT_MODEL_BACKEND_PANICKED"))?;
         request.max_output_tokens = request

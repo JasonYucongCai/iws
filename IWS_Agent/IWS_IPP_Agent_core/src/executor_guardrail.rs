@@ -136,6 +136,36 @@ pub(crate) fn query_tool_enabled(
         .map_err(|_| fault("AGENT_TOOL_PROVIDER_PANICKED"))
 }
 
+pub(crate) fn validate_model_backend_identity(
+    backend_id: &str,
+    identity: &ModelBackendIdentity,
+) -> Result<(), ObjectFault> {
+    let valid_identifier =
+        |value: &str| !value.trim().is_empty() && value.len() <= MAX_AGENT_IDENTIFIER_BYTES;
+    if !valid_identifier(backend_id)
+        || identity
+            .provider_id
+            .as_deref()
+            .is_some_and(|value| !valid_identifier(value))
+        || identity
+            .model_revision
+            .as_deref()
+            .is_some_and(|value| !valid_identifier(value))
+        || identity
+            .api_contract_id
+            .as_deref()
+            .is_some_and(|value| !valid_identifier(value))
+        || identity
+            .api_version
+            .as_deref()
+            .is_some_and(|value| !valid_identifier(value))
+    {
+        Err(fault("AGENT_MODEL_BACKEND_IDENTITY_INVALID"))
+    } else {
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentMode {

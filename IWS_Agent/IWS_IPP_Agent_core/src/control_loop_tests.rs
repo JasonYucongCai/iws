@@ -58,6 +58,8 @@ async fn disk_instructions_replace_the_embedded_family_prompt() {
 }
 
 struct ScriptedBackend {
+    backend_id: String,
+    identity: ModelBackendIdentity,
     tool_calls_supported: bool,
     structured_output_supported: bool,
     turns: Mutex<VecDeque<Vec<ToolCall>>>,
@@ -77,14 +79,10 @@ struct ScriptedBackend {
 #[async_trait]
 impl ModelBackend for ScriptedBackend {
     fn backend_id(&self) -> &str {
-        "scripted"
+        &self.backend_id
     }
     fn identity(&self) -> ModelBackendIdentity {
-        ModelBackendIdentity {
-            provider_id: Some("scripted-provider".to_owned()),
-            api_contract_id: Some("scripted.v1".to_owned()),
-            ..ModelBackendIdentity::default()
-        }
+        self.identity.clone()
     }
     fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities {
@@ -933,6 +931,12 @@ async fn fixture_at(
         }]);
     }
     let backend = ScriptedBackend {
+        backend_id: "scripted".to_owned(),
+        identity: ModelBackendIdentity {
+            provider_id: Some("scripted-provider".to_owned()),
+            api_contract_id: Some("scripted.v1".to_owned()),
+            ..ModelBackendIdentity::default()
+        },
         tool_calls_supported: true,
         structured_output_supported: false,
         turns: Mutex::new(turns),
@@ -3479,6 +3483,116 @@ async fn panicking_model_backend_metadata_returns_typed_fault_before_model_invoc
         assert_eq!(error.code, "AGENT_MODEL_BACKEND_PANICKED");
         assert_eq!(control.state(), WorkflowState::Failed);
         assert_eq!(observed_calls.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[tokio::test]
+async fn invalid_model_backend_audit_identity_fails_before_model_invocation() {
+    let invalid_cases: [(&str, fn(&mut ScriptedBackend)); 10] = [
+        ("blank backend ID", |backend| {
+            backend.backend_id = " \t".to_owned();
+        }),
+        ("oversized backend ID", |backend| {
+            backend.backend_id = "x".repeat(MAX_AGENT_IDENTIFIER_BYTES + 1);
+        }),
+        ("blank provider ID", |backend| {
+            backend.identity.provider_id = Some(" ".to_owned());
+        }),
+        ("oversized provider ID", |backend| {
+            backend.identity.provider_id = Some("x".repeat(MAX_AGENT_IDENTIFIER_BYTES + 1));
+        }),
+        ("blank model revision", |backend| {
+            backend.identity.model_revision = Some("".to_owned());
+        }),
+        ("oversized model revision", |backend| {
+            backend.identity.model_revision = Some("x".repeat(MAX_AGENT_IDENTIFIER_BYTES + 1));
+        }),
+        ("blank API contract", |backend| {
+            backend.identity.api_contract_id = Some("\n".to_owned());
+        }),
+        ("oversized API contract", |backend| {
+            backend.identity.api_contract_id = Some("x".repeat(MAX_AGENT_IDENTIFIER_BYTES + 1));
+        }),
+        ("blank API version", |backend| {
+            backend.identity.api_version = Some("".to_owned());
+        }),
+        ("oversized API version", |backend| {
+            backend.identity.api_version = Some("x".repeat(MAX_AGENT_IDENTIFIER_BYTES + 1));
+        }),
+    ];
+
+    for (name, make_invalid) in invalid_cases {
+        let (runtime, manifest, mut backend, request) =
+            fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+        make_invalid(&mut backend);
+        let control = TurnControl::default();
+
+        let error = runtime
+            .run(
+                request,
+                &manifest,
+                &backend,
+                "backend-identity-session",
+                control.clone(),
+            )
+            .await
+            .expect_err(name);
+
+        assert_eq!(error.code, "AGENT_MODEL_BACKEND_IDENTITY_INVALID", "{name}");
+        assert_eq!(control.state(), WorkflowState::Failed, "{name}");
+        assert!(backend.request_ids.lock().await.is_empty(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn model_backend_audit_identity_accepts_exact_identifier_byte_limits() {
+    let (runtime, manifest, mut backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let exact = "x".repeat(MAX_AGENT_IDENTIFIER_BYTES);
+    backend.backend_id = exact.clone();
+    backend.identity = ModelBackendIdentity {
+        provider_id: Some(exact.clone()),
+        model_revision: Some(exact.clone()),
+        api_contract_id: Some(exact.clone()),
+        api_version: Some(exact),
+    };
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let context = tool_audit_context();
+
+    let response = runtime
+        .with_audit_store(audit.clone())
+        .run_with_context(
+            request,
+            &manifest,
+            &backend,
+            "backend-identity-session",
+            TurnControl::default(),
+            &context,
+        )
+        .await
+        .expect("exact-limit metadata should be accepted and auditable");
+
+    assert_eq!(response.content, "Verified");
+    let events = audit.model_events();
+    assert_eq!(events.len(), 2);
+    for event in events {
+        assert_eq!(event.backend_id.len(), MAX_AGENT_IDENTIFIER_BYTES);
+        assert_eq!(
+            event.provider_id.as_deref().map(str::len),
+            Some(MAX_AGENT_IDENTIFIER_BYTES)
+        );
+        assert_eq!(
+            event.model_revision.as_deref().map(str::len),
+            Some(MAX_AGENT_IDENTIFIER_BYTES)
+        );
+        assert_eq!(
+            event.api_contract_id.as_deref().map(str::len),
+            Some(MAX_AGENT_IDENTIFIER_BYTES)
+        );
+        assert_eq!(
+            event.api_version.as_deref().map(str::len),
+            Some(MAX_AGENT_IDENTIFIER_BYTES)
+        );
     }
 }
 
