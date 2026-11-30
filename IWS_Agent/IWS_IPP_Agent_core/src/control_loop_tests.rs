@@ -366,6 +366,36 @@ impl ToolProvider for PanickingToolProvider {
     }
 }
 
+struct PanickingCompletionReadinessProvider {
+    inner: Arc<dyn ToolProvider>,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ToolProvider for PanickingCompletionReadinessProvider {
+    fn descriptors(&self) -> &[ToolDescriptor] {
+        self.inner.descriptors()
+    }
+
+    fn is_enabled(&self, tool_id: &str) -> bool {
+        self.inner.is_enabled(tool_id)
+    }
+
+    async fn invoke(
+        &self,
+        tool_id: &str,
+        request: Value,
+    ) -> Result<Value, iws_agent_tools::ToolFault> {
+        self.inner.invoke(tool_id, request).await
+    }
+
+    async fn completion_ready(&self, _scope: &str) -> bool {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        tokio::task::yield_now().await;
+        panic!("{}", PANIC_PAYLOAD_MARKER)
+    }
+}
+
 struct PanickingModelBackend {
     inner: Arc<dyn ModelBackend>,
     calls: Arc<AtomicUsize>,
@@ -2966,6 +2996,44 @@ async fn panicking_model_backend_is_audited_and_returns_typed_fault() {
     );
     let serialized_audit = serde_json::to_string(&events).expect("model events are serializable");
     assert!(!serialized_audit.contains(PANIC_PAYLOAD_MARKER));
+}
+
+#[tokio::test]
+async fn panicking_tool_completion_readiness_returns_typed_fault() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let mut backend = backend;
+    backend.turns = Mutex::new(VecDeque::from([Vec::new(), Vec::new()]));
+    let backend = Arc::new(backend);
+    let task_backend = Arc::clone(&backend);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed_calls = Arc::clone(&calls);
+    runtime.tools = Arc::new(PanickingCompletionReadinessProvider {
+        inner: Arc::clone(&runtime.tools),
+        calls,
+    });
+    let control = TurnControl::default();
+    let task_control = control.clone();
+
+    let outcome = tokio::spawn(async move {
+        runtime
+            .run(
+                request,
+                &manifest,
+                task_backend.as_ref(),
+                "session-1",
+                task_control,
+            )
+            .await
+    })
+    .await
+    .expect("tool completion-readiness panics should be returned as typed Agent faults");
+    let error = outcome.expect_err("a panicking readiness provider fails the turn");
+
+    assert_eq!(error.code, "AGENT_TOOL_PROVIDER_PANICKED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(observed_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(backend.observed.lock().await.len(), 1);
 }
 
 #[tokio::test]

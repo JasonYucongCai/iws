@@ -865,7 +865,10 @@ impl AgentRuntime {
             }
             validate_model_continuation(&turn.continuation)?;
             if turn.tool_calls.is_empty() {
-                let ready = self.tools.completion_ready(scope).await;
+                let ready = match catch_unwind_future(self.tools.completion_ready(scope)).await {
+                    Ok(ready) => ready,
+                    Err(_) => return Err(fault("AGENT_TOOL_PROVIDER_PANICKED")),
+                };
                 let completion_tool_available =
                     tools.iter().any(|tool| tool.name == "task_complete");
                 let must_complete = completion_tool_required && used_tools && !completed;
