@@ -195,9 +195,9 @@ pub(crate) async fn append_tool_audit_event(
     event
         .validate()
         .map_err(|_| fault("AGENT_TOOL_AUDIT_FAILED"))?;
-    audit
-        .append_agent_tool_event(event.clone())
+    catch_unwind_future(|| audit.append_agent_tool_event(event.clone()))
         .await
+        .map_err(|_| fault("AGENT_TOOL_AUDIT_FAILED"))?
         .map_err(|_| fault("AGENT_TOOL_AUDIT_FAILED"))?;
     Ok(Some(event))
 }
@@ -262,9 +262,9 @@ pub(crate) async fn append_model_round_audit_event(
     event
         .validate()
         .map_err(|_| fault("AGENT_MODEL_AUDIT_FAILED"))?;
-    audit
-        .append_agent_model_round_event(event)
+    catch_unwind_future(|| audit.append_agent_model_round_event(event))
         .await
+        .map_err(|_| fault("AGENT_MODEL_AUDIT_FAILED"))?
         .map_err(|_| fault("AGENT_MODEL_AUDIT_FAILED"))?;
     Ok(())
 }

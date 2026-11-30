@@ -2615,6 +2615,8 @@ struct RecordingToolAuditStore {
     model_events: StdMutex<Vec<AgentModelRoundAuditEvent>>,
     fail_status: Option<AgentToolAuditStatus>,
     fail_model_round: bool,
+    panic_status: Option<AgentToolAuditStatus>,
+    panic_model_round: bool,
     next_sequence: AtomicUsize,
 }
 
@@ -2642,6 +2644,9 @@ impl AuditStore for RecordingToolAuditStore {
         event: AgentToolAuditEvent,
     ) -> Result<AuditReceipt, AuditFault> {
         event.validate()?;
+        if self.panic_status == Some(event.status) {
+            panic!("{}", PANIC_PAYLOAD_MARKER);
+        }
         if self.fail_status == Some(event.status) {
             return Err(AuditFault::Unavailable);
         }
@@ -2660,6 +2665,9 @@ impl AuditStore for RecordingToolAuditStore {
         event: AgentModelRoundAuditEvent,
     ) -> Result<AuditReceipt, AuditFault> {
         event.validate()?;
+        if self.panic_model_round {
+            panic!("{}", PANIC_PAYLOAD_MARKER);
+        }
         if self.fail_model_round {
             return Err(AuditFault::Unavailable);
         }
@@ -3061,6 +3069,58 @@ async fn audit_failure_before_tool_invocation_fails_closed() {
 }
 
 #[tokio::test]
+async fn panicking_tool_audit_store_fails_closed_before_dispatch() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let invocations = Arc::new(Mutex::new(Vec::new()));
+    let inner = Arc::clone(&runtime.tools);
+    runtime.tools = Arc::new(RecordingDenyToolProvider {
+        inner,
+        invocations: Arc::clone(&invocations),
+    });
+    let backend = Arc::new(backend);
+    let task_backend = Arc::clone(&backend);
+    let control = TurnControl::default();
+    let task_control = control.clone();
+    let audit = Arc::new(RecordingToolAuditStore {
+        panic_status: Some(AgentToolAuditStatus::Started),
+        ..RecordingToolAuditStore::default()
+    });
+    let task_audit = Arc::clone(&audit);
+    let context = tool_audit_context();
+
+    let outcome = tokio::spawn(async move {
+        runtime
+            .with_audit_store(task_audit)
+            .run_with_context(
+                request,
+                &manifest,
+                task_backend.as_ref(),
+                "session-1",
+                task_control,
+                &context,
+            )
+            .await
+    })
+    .await
+    .expect("an audit-store panic should become a typed Agent fault");
+    let error = outcome.expect_err("the tool must not dispatch after its start audit panics");
+
+    assert_eq!(error.code, "AGENT_TOOL_AUDIT_FAILED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(backend.observed.lock().await.len(), 1);
+    assert!(invocations.lock().await.is_empty());
+    assert_eq!(
+        audit
+            .events()
+            .iter()
+            .map(|event| event.status)
+            .collect::<Vec<_>>(),
+        vec![AgentToolAuditStatus::AuthorizationAllowed]
+    );
+}
+
+#[tokio::test]
 async fn model_round_audit_failure_blocks_model_proposed_tool_dispatch() {
     let (mut runtime, manifest, backend, mut request) =
         fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
@@ -3091,6 +3151,54 @@ async fn model_round_audit_failure_blocks_model_proposed_tool_dispatch() {
         .expect_err("model evidence persistence failure prevents tool dispatch");
 
     assert_eq!(error.code, "AGENT_MODEL_AUDIT_FAILED");
+    assert!(invocations.lock().await.is_empty());
+    assert!(audit.events().is_empty());
+    assert!(audit.model_events().is_empty());
+}
+
+#[tokio::test]
+async fn panicking_model_round_audit_store_fails_turn_before_another_round() {
+    let (mut runtime, manifest, backend, mut request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    request.request_id = "invocation-1".to_owned();
+    *backend.turns.lock().await = VecDeque::from([Vec::new()]);
+    let invocations = Arc::new(Mutex::new(Vec::new()));
+    let inner = Arc::clone(&runtime.tools);
+    runtime.tools = Arc::new(RecordingDenyToolProvider {
+        inner,
+        invocations: Arc::clone(&invocations),
+    });
+    let backend = Arc::new(backend);
+    let task_backend = Arc::clone(&backend);
+    let control = TurnControl::default();
+    let task_control = control.clone();
+    let audit = Arc::new(RecordingToolAuditStore {
+        panic_model_round: true,
+        ..RecordingToolAuditStore::default()
+    });
+    let task_audit = Arc::clone(&audit);
+    let context = tool_audit_context();
+
+    let outcome = tokio::spawn(async move {
+        runtime
+            .with_audit_store(task_audit)
+            .run_with_context(
+                request,
+                &manifest,
+                task_backend.as_ref(),
+                "session-1",
+                task_control,
+                &context,
+            )
+            .await
+    })
+    .await
+    .expect("an audit-store panic should become a typed Agent fault");
+    let error = outcome.expect_err("model evidence must be persisted before continuing");
+
+    assert_eq!(error.code, "AGENT_MODEL_AUDIT_FAILED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(backend.observed.lock().await.len(), 1);
     assert!(invocations.lock().await.is_empty());
     assert!(audit.events().is_empty());
     assert!(audit.model_events().is_empty());
