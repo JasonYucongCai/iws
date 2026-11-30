@@ -24,6 +24,7 @@ pub use crate::executor_guardrail::{AgentMode, BROWSER_TURN_CONTROL, TURN_OBSERV
 use crate::executor_guardrail::{
     MAX_MODEL_CONTEXT_BYTES,
     MAX_MODEL_TOOL_DEFINITION_BYTES,
+    MAX_TOOL_DESCRIPTOR_COUNT,
     ModelRoundAudit,
     ToolRouting,
     append_model_round_audit_event,
@@ -437,8 +438,15 @@ impl AgentRuntime {
         manifest
             .validate()
             .map_err(|error| AgentConfigurationError(error.to_string()))?;
-        let descriptors = query_tool_descriptors(self.tools.as_ref()).map_err(|_| {
-            AgentConfigurationError("tool provider panicked while reporting descriptors".to_owned())
+        let descriptors = query_tool_descriptors(self.tools.as_ref()).map_err(|error| {
+            let message = if error.code == "AGENT_TOOL_DESCRIPTOR_LIMIT" {
+                format!(
+                    "tool provider descriptor count exceeds the Agent limit of {MAX_TOOL_DESCRIPTOR_COUNT}"
+                )
+            } else {
+                "tool provider panicked while reporting descriptors".to_owned()
+            };
+            AgentConfigurationError(message)
         })?;
         validate_tool_bindings(descriptors, manifest)
     }

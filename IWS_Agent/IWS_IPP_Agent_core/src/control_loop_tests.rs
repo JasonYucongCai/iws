@@ -620,6 +620,22 @@ struct StaticDescriptorToolProvider {
     descriptors: Vec<ToolDescriptor>,
 }
 
+fn descriptor_catalog_with_count(
+    mut descriptors: Vec<ToolDescriptor>,
+    count: usize,
+) -> Vec<ToolDescriptor> {
+    let template = descriptors
+        .first()
+        .expect("fixture registers tool descriptors")
+        .clone();
+    while descriptors.len() < count {
+        let mut descriptor = template.clone();
+        descriptor.tool_id = format!("unbound-limit-test-{}", descriptors.len());
+        descriptors.push(descriptor);
+    }
+    descriptors
+}
+
 #[async_trait]
 impl ToolProvider for StaticDescriptorToolProvider {
     fn descriptors(&self) -> &[ToolDescriptor] {
@@ -2160,6 +2176,74 @@ async fn duplicate_bound_tool_descriptors_fail_before_model_invocation() {
         backend.observed.lock().await.is_empty(),
         "invalid tool bindings must be rejected before the model is called"
     );
+}
+
+#[tokio::test]
+async fn provider_descriptor_catalog_accepts_the_exact_limit() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let descriptors = descriptor_catalog_with_count(
+        runtime.tools.descriptors().to_vec(),
+        MAX_TOOL_DESCRIPTOR_COUNT,
+    );
+    runtime.tools = Arc::new(StaticDescriptorToolProvider { descriptors });
+    runtime
+        .validate(&manifest)
+        .expect("the exact descriptor limit remains valid");
+
+    backend.turns.lock().await.clear();
+    let response = runtime
+        .run(
+            request,
+            &manifest,
+            &backend,
+            "session",
+            TurnControl::default(),
+        )
+        .await
+        .expect("the exact descriptor limit can execute");
+
+    assert!(!response.content.is_empty());
+    assert_eq!(backend.observed.lock().await.len(), 1);
+}
+
+#[tokio::test]
+async fn oversized_provider_descriptor_catalog_fails_before_execution() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let mut descriptors = descriptor_catalog_with_count(
+        runtime.tools.descriptors().to_vec(),
+        MAX_TOOL_DESCRIPTOR_COUNT,
+    );
+    let mut excess = descriptors[0].clone();
+    excess.tool_id = "unbound-limit-test-excess".to_owned();
+    descriptors.push(excess);
+    let invocations = Arc::new(AtomicUsize::new(0));
+    runtime.tools = Arc::new(RecordingDescriptorToolProvider {
+        descriptors,
+        invocations: Arc::clone(&invocations),
+    });
+
+    let validation_error = runtime
+        .validate(&manifest)
+        .expect_err("a provider catalog over the limit must fail validation");
+    assert!(
+        validation_error
+            .0
+            .contains(&MAX_TOOL_DESCRIPTOR_COUNT.to_string()),
+        "the configuration error should identify the catalog limit: {validation_error}"
+    );
+
+    let control = TurnControl::default();
+    let error = runtime
+        .run(request, &manifest, &backend, "session", control.clone())
+        .await
+        .expect_err("an oversized provider catalog must fail before model execution");
+
+    assert_eq!(error.code, "AGENT_TOOL_DESCRIPTOR_LIMIT");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert!(backend.observed.lock().await.is_empty());
+    assert_eq!(invocations.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]

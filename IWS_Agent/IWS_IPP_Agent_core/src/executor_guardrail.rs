@@ -33,6 +33,7 @@ pub(crate) const MAX_TOOL_RESULT_BYTES: usize = 65_536;
 pub(crate) const MAX_TOOL_ARGUMENT_BYTES: usize = 65_536;
 pub(crate) const MAX_TOOL_CALL_ID_BYTES: usize = 1_024;
 pub(crate) const MAX_TOOL_ID_BYTES: usize = 1_024;
+pub(crate) const MAX_TOOL_DESCRIPTOR_COUNT: usize = 256;
 pub(crate) const MAX_AGENT_IDENTIFIER_BYTES: usize = 1_024;
 pub(crate) const MAX_MODEL_CONTINUATION_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_MODEL_TOOL_DEFINITION_BYTES: usize = MAX_MODEL_CONTINUATION_BYTES;
@@ -119,7 +120,12 @@ where
 pub(crate) fn query_tool_descriptors<'a>(
     tools: &'a dyn ToolProvider,
 ) -> Result<&'a [ToolDescriptor], ObjectFault> {
-    catch_unwind_call(|| tools.descriptors()).map_err(|_| fault("AGENT_TOOL_PROVIDER_PANICKED"))
+    let descriptors = catch_unwind_call(|| tools.descriptors())
+        .map_err(|_| fault("AGENT_TOOL_PROVIDER_PANICKED"))?;
+    if descriptors.len() > MAX_TOOL_DESCRIPTOR_COUNT {
+        return Err(fault("AGENT_TOOL_DESCRIPTOR_LIMIT"));
+    }
+    Ok(descriptors)
 }
 
 pub(crate) fn query_tool_enabled(
