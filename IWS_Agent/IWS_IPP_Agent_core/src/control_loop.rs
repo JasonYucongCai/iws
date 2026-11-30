@@ -29,6 +29,7 @@ use crate::executor_guardrail::{
     append_model_round_audit_event,
     append_tool_audit_event,
     bounded_round_request_id,
+    catch_unwind_call,
     catch_unwind_future,
     collect_model_tool_definitions,
     encode_bounded_json,
@@ -550,10 +551,15 @@ impl AgentRuntime {
         validate_request_id(&request.request_id)?;
         validate_model_id(&request.model_id)?;
         validate_scope(scope)?;
-        let backend_identity = backend.identity();
+        let backend_id = catch_unwind_call(|| backend.backend_id())
+            .map_err(|_| fault("AGENT_MODEL_BACKEND_PANICKED"))?;
+        let backend_identity = catch_unwind_call(|| backend.identity())
+            .map_err(|_| fault("AGENT_MODEL_BACKEND_PANICKED"))?;
+        let backend_output_limit = catch_unwind_call(|| backend.max_output_tokens())
+            .map_err(|_| fault("AGENT_MODEL_BACKEND_PANICKED"))?;
         request.max_output_tokens = request
             .max_output_tokens
-            .min(backend.max_output_tokens().unwrap_or(u32::MAX));
+            .min(backend_output_limit.unwrap_or(u32::MAX));
         if request.max_output_tokens == 0 {
             return Err(fault("AGENT_OUTPUT_BUDGET_INVALID"));
         }
@@ -571,7 +577,8 @@ impl AgentRuntime {
             .transpose()?
             .unwrap_or_default();
         validate_structured_response_schema(request.response_schema.as_ref())?;
-        let backend_capabilities = backend.capabilities();
+        let backend_capabilities = catch_unwind_call(|| backend.capabilities())
+            .map_err(|_| fault("AGENT_MODEL_BACKEND_PANICKED"))?;
         if request.response_schema.is_some() && !backend_capabilities.structured_output {
             return Err(fault("LLM_INVALID_REQUEST"));
         }
@@ -721,11 +728,13 @@ impl AgentRuntime {
             if let Some(observer) = &observer {
                 observer.model_round(step + 1);
             }
-            let backend_result = match catch_unwind_future(backend.complete_turn(ModelTurn {
-                request: sampling.clone(),
-                tools: tools.clone(),
-                conversation: conversation.clone(),
-            }))
+            let backend_result = match catch_unwind_future(|| {
+                backend.complete_turn(ModelTurn {
+                    request: sampling.clone(),
+                    tools: tools.clone(),
+                    conversation: conversation.clone(),
+                })
+            })
             .await
             {
                 Ok(result) => {
@@ -740,7 +749,7 @@ impl AgentRuntime {
                         self.audit.as_deref(),
                         audit_context,
                         ModelRoundAudit {
-                            backend_id: backend.backend_id(),
+                            backend_id,
                             backend_identity: &backend_identity,
                             model_id: &sampling.model_id,
                             model_request_id: &sampling.request_id,
@@ -762,7 +771,7 @@ impl AgentRuntime {
                     self.audit.as_deref(),
                     audit_context,
                     ModelRoundAudit {
-                        backend_id: backend.backend_id(),
+                        backend_id,
                         backend_identity: &backend_identity,
                         model_id: &sampling.model_id,
                         model_request_id: &sampling.request_id,
@@ -833,7 +842,7 @@ impl AgentRuntime {
                 self.audit.as_deref(),
                 audit_context,
                 ModelRoundAudit {
-                    backend_id: backend.backend_id(),
+                    backend_id,
                     backend_identity: &backend_identity,
                     model_id: &sampling.model_id,
                     model_request_id: &sampling.request_id,
@@ -865,7 +874,7 @@ impl AgentRuntime {
             }
             validate_model_continuation(&turn.continuation)?;
             if turn.tool_calls.is_empty() {
-                let ready = match catch_unwind_future(self.tools.completion_ready(scope)).await {
+                let ready = match catch_unwind_future(|| self.tools.completion_ready(scope)).await {
                     Ok(ready) => ready,
                     Err(_) => return Err(fault("AGENT_TOOL_PROVIDER_PANICKED")),
                 };

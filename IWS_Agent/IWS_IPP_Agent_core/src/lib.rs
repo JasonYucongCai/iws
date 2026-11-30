@@ -284,12 +284,15 @@ impl AgentObject {
             .unwrap_or(512)
             .min(u32::MAX as u64) as u32;
         let token_budget = control_loop::total_token_budget(&self.manifest);
-        let max_output_tokens = self
-            .backend
-            .max_output_tokens()
-            .map_or(configured_tokens, |backend_limit| {
-                configured_tokens.min(backend_limit)
-            });
+        let backend_output_limit =
+            executor_guardrail::catch_unwind_call(|| self.backend.max_output_tokens()).map_err(
+                |_| ObjectFault {
+                    code: "AGENT_MODEL_BACKEND_PANICKED".to_owned(),
+                },
+            )?;
+        let max_output_tokens = backend_output_limit.map_or(configured_tokens, |backend_limit| {
+            configured_tokens.min(backend_limit)
+        });
         if max_output_tokens == 0 {
             return Err(ObjectFault {
                 code: "AGENT_OUTPUT_BUDGET_INVALID".to_owned(),
@@ -340,13 +343,16 @@ impl AgentObject {
                     let expected_request_id = standalone_request.request_id.clone();
                     let requested_output_tokens = standalone_request.max_output_tokens;
                     control.admit_model_request()?;
-                    let mut response =
-                        self.backend
-                            .complete(standalone_request)
-                            .await
-                            .map_err(|fault| ObjectFault {
-                                code: format!("LLM_{}", llm_fault_code(&fault)),
-                            })?;
+                    let mut response = executor_guardrail::catch_unwind_future(|| {
+                        self.backend.complete(standalone_request)
+                    })
+                    .await
+                    .map_err(|_| ObjectFault {
+                        code: "AGENT_MODEL_BACKEND_PANICKED".to_owned(),
+                    })?
+                    .map_err(|fault| ObjectFault {
+                        code: format!("LLM_{}", llm_fault_code(&fault)),
+                    })?;
                     if response.request_id != expected_request_id {
                         return Err(ObjectFault {
                             code: "AGENT_RESPONSE_IDENTITY".to_owned(),
@@ -441,6 +447,7 @@ pub struct AgentConfigurationError(pub String);
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -589,6 +596,49 @@ mod tests {
                 content: self.response_content.clone(),
                 finish_reason: FinishReason::Stop,
                 usage: self.usage.clone(),
+            })
+        }
+    }
+
+    struct PanickingStandaloneBackend {
+        panic_output_limit: bool,
+        panic_complete: bool,
+        complete_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ModelBackend for PanickingStandaloneBackend {
+        fn backend_id(&self) -> &str {
+            "panicking-standalone"
+        }
+
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities {
+                buffered_output: true,
+                structured_output: false,
+                tool_calls: false,
+                cancellation: false,
+            }
+        }
+
+        fn max_output_tokens(&self) -> Option<u32> {
+            if self.panic_output_limit {
+                panic!("standalone backend output-limit panic");
+            }
+            None
+        }
+
+        async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, ModelFault> {
+            self.complete_calls.fetch_add(1, Ordering::Relaxed);
+            tokio::task::yield_now().await;
+            if self.panic_complete {
+                panic!("standalone backend completion panic");
+            }
+            Ok(ModelResponse {
+                request_id: request.request_id,
+                content: "standalone response".to_owned(),
+                finish_reason: FinishReason::Stop,
+                usage: None,
             })
         }
     }
@@ -1269,6 +1319,39 @@ mod tests {
             Some(estimated_prompt_bound("Answer concisely.", "Hi"))
         );
         assert_eq!(output["usage"]["output_tokens"].as_u64(), Some(512));
+    }
+
+    #[tokio::test]
+    async fn standalone_agent_contains_model_backend_panics() {
+        for (panic_output_limit, panic_complete, expected_calls) in
+            [(true, false, 0), (false, true, 1)]
+        {
+            let complete_calls = Arc::new(AtomicUsize::new(0));
+            let backend = Arc::new(PanickingStandaloneBackend {
+                panic_output_limit,
+                panic_complete,
+                complete_calls: Arc::clone(&complete_calls),
+            });
+            let backend_trait: Arc<dyn ModelBackend> = backend;
+            let agent = AgentObject::new(manifest(), "panicking-standalone", backend_trait)
+                .expect("agent binds");
+            let task_agent = agent.clone();
+            let control = TurnControl::default();
+            let task_control = control.clone();
+
+            let outcome = tokio::spawn(async move {
+                task_agent
+                    .process_with_control(object_request("Hi"), task_control)
+                    .await
+            })
+            .await
+            .expect("standalone backend panics should be returned as typed Agent faults");
+            let error = outcome.expect_err("a panicking standalone backend fails the turn");
+
+            assert_eq!(error.code, "AGENT_MODEL_BACKEND_PANICKED");
+            assert_eq!(control.state(), WorkflowState::Failed);
+            assert_eq!(complete_calls.load(Ordering::Relaxed), expected_calls);
+        }
     }
 
     #[tokio::test]

@@ -38,20 +38,25 @@ pub(crate) const MAX_MODEL_CONTEXT_BYTES: usize = 8 * 1024 * 1024;
 const PROMPT_MESSAGE_OVERHEAD_TOKENS: u64 = 4;
 
 #[derive(Debug)]
-pub(crate) struct FuturePanicked;
+pub(crate) struct UnwindCaught;
 
-pub(crate) async fn catch_unwind_future<F>(future: F) -> Result<F::Output, FuturePanicked>
+pub(crate) fn catch_unwind_call<T>(call: impl FnOnce() -> T) -> Result<T, UnwindCaught> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).map_err(|_| UnwindCaught)
+}
+
+pub(crate) async fn catch_unwind_future<C, F>(call: C) -> Result<F::Output, UnwindCaught>
 where
+    C: FnOnce() -> F,
     F: std::future::Future,
 {
-    let mut future = std::pin::pin!(future);
+    let mut future = std::pin::pin!(catch_unwind_call(call)?);
     std::future::poll_fn(|context| {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             future.as_mut().poll(context)
         })) {
             Ok(std::task::Poll::Ready(output)) => std::task::Poll::Ready(Ok(output)),
             Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
-            Err(_) => std::task::Poll::Ready(Err(FuturePanicked)),
+            Err(_) => std::task::Poll::Ready(Err(UnwindCaught)),
         }
     })
     .await
@@ -571,9 +576,10 @@ impl ToolRouting<'_> {
         let scope = self.scope;
         let tool_id = call.tool_id.clone();
         let arguments = call.arguments;
-        let provider_result =
-            catch_unwind_future(async move { tools.invoke_in(scope, &tool_id, arguments).await })
-                .await;
+        let provider_result = catch_unwind_future(move || async move {
+            tools.invoke_in(scope, &tool_id, arguments).await
+        })
+        .await;
         let (result, is_error) = match provider_result {
             Ok(Ok(result)) => (result, false),
             Ok(Err(error)) => (json!({"error": error.to_string()}), true),

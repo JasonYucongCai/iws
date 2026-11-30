@@ -401,6 +401,66 @@ struct PanickingModelBackend {
     calls: Arc<AtomicUsize>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ModelBackendMetadataAccessor {
+    BackendId,
+    Identity,
+    OutputLimit,
+    Capabilities,
+}
+
+struct PanickingModelBackendMetadata {
+    inner: Arc<dyn ModelBackend>,
+    accessor: ModelBackendMetadataAccessor,
+    complete_turn_calls: Arc<AtomicUsize>,
+}
+
+impl PanickingModelBackendMetadata {
+    fn panic_if(&self, accessor: ModelBackendMetadataAccessor) {
+        if self.accessor == accessor {
+            panic!("{}", PANIC_PAYLOAD_MARKER);
+        }
+    }
+}
+
+#[async_trait]
+impl ModelBackend for PanickingModelBackendMetadata {
+    fn backend_id(&self) -> &str {
+        self.panic_if(ModelBackendMetadataAccessor::BackendId);
+        self.inner.backend_id()
+    }
+
+    fn identity(&self) -> ModelBackendIdentity {
+        self.panic_if(ModelBackendMetadataAccessor::Identity);
+        self.inner.identity()
+    }
+
+    fn capabilities(&self) -> BackendCapabilities {
+        self.panic_if(ModelBackendMetadataAccessor::Capabilities);
+        self.inner.capabilities()
+    }
+
+    fn max_output_tokens(&self) -> Option<u32> {
+        self.panic_if(ModelBackendMetadataAccessor::OutputLimit);
+        self.inner.max_output_tokens()
+    }
+
+    async fn complete(
+        &self,
+        request: iws_llm::ModelRequest,
+    ) -> Result<iws_llm::ModelResponse, ModelFault> {
+        self.inner.complete(request).await
+    }
+
+    async fn complete_turn(
+        &self,
+        turn: iws_llm::turns::ModelTurn,
+    ) -> Result<TurnResponse, ModelFault> {
+        self.complete_turn_calls.fetch_add(1, Ordering::Relaxed);
+        self.inner.complete_turn(turn).await
+    }
+}
+
 #[async_trait]
 impl ModelBackend for PanickingModelBackend {
     fn backend_id(&self) -> &str {
@@ -2996,6 +3056,42 @@ async fn panicking_model_backend_is_audited_and_returns_typed_fault() {
     );
     let serialized_audit = serde_json::to_string(&events).expect("model events are serializable");
     assert!(!serialized_audit.contains(PANIC_PAYLOAD_MARKER));
+}
+
+#[tokio::test]
+async fn panicking_model_backend_metadata_returns_typed_fault_before_model_invocation() {
+    for accessor in [
+        ModelBackendMetadataAccessor::BackendId,
+        ModelBackendMetadataAccessor::Identity,
+        ModelBackendMetadataAccessor::OutputLimit,
+        ModelBackendMetadataAccessor::Capabilities,
+    ] {
+        let (runtime, manifest, backend, request) =
+            fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+        let inner: Arc<dyn ModelBackend> = Arc::new(backend);
+        let complete_turn_calls = Arc::new(AtomicUsize::new(0));
+        let observed_calls = Arc::clone(&complete_turn_calls);
+        let backend = PanickingModelBackendMetadata {
+            inner,
+            accessor,
+            complete_turn_calls,
+        };
+        let control = TurnControl::default();
+        let task_control = control.clone();
+
+        let outcome = tokio::spawn(async move {
+            runtime
+                .run(request, &manifest, &backend, "session-1", task_control)
+                .await
+        })
+        .await
+        .expect("backend metadata panics should be returned as typed Agent faults");
+        let error = outcome.expect_err("panicking backend metadata fails the turn");
+
+        assert_eq!(error.code, "AGENT_MODEL_BACKEND_PANICKED");
+        assert_eq!(control.state(), WorkflowState::Failed);
+        assert_eq!(observed_calls.load(Ordering::Relaxed), 0);
+    }
 }
 
 #[tokio::test]
