@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::io::{self, Write};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -44,19 +47,56 @@ pub(crate) fn catch_unwind_call<T>(call: impl FnOnce() -> T) -> Result<T, Unwind
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).map_err(|_| UnwindCaught)
 }
 
+struct FutureDropGuard<F> {
+    future: Option<Pin<Box<F>>>,
+}
+
+impl<F> FutureDropGuard<F> {
+    fn new(future: F) -> Self {
+        Self {
+            future: Some(Box::pin(future)),
+        }
+    }
+
+    fn poll(&mut self, context: &mut Context<'_>) -> Result<Poll<F::Output>, UnwindCaught>
+    where
+        F: Future,
+    {
+        let Some(future) = self.future.as_mut() else {
+            return Err(UnwindCaught);
+        };
+        catch_unwind_call(|| future.as_mut().poll(context))
+    }
+
+    fn drop_future(&mut self) -> Result<(), UnwindCaught> {
+        if let Some(future) = self.future.take() {
+            catch_unwind_call(|| drop(future))?;
+        }
+        Ok(())
+    }
+}
+
+impl<F> Drop for FutureDropGuard<F> {
+    fn drop(&mut self) {
+        let _ = self.drop_future();
+    }
+}
+
 pub(crate) async fn catch_unwind_future<C, F>(call: C) -> Result<F::Output, UnwindCaught>
 where
     C: FnOnce() -> F,
-    F: std::future::Future,
+    F: Future,
 {
-    let mut future = std::pin::pin!(catch_unwind_call(call)?);
-    std::future::poll_fn(|context| {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            future.as_mut().poll(context)
-        })) {
-            Ok(std::task::Poll::Ready(output)) => std::task::Poll::Ready(Ok(output)),
-            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
-            Err(_) => std::task::Poll::Ready(Err(UnwindCaught)),
+    let mut future = FutureDropGuard::new(catch_unwind_call(call)?);
+    std::future::poll_fn(|context| match future.poll(context) {
+        Ok(Poll::Ready(output)) => match future.drop_future() {
+            Ok(()) => Poll::Ready(Ok(output)),
+            Err(error) => Poll::Ready(Err(error)),
+        },
+        Ok(Poll::Pending) => Poll::Pending,
+        Err(error) => {
+            let _ = future.drop_future();
+            Poll::Ready(Err(error))
         }
     })
     .await
@@ -392,6 +432,84 @@ fn agent_audit_event_ids_distinguish_identity_field_boundaries() {
 
     assert_ne!(tool_id(&first), tool_id(&second));
     assert_ne!(model_id(&first), model_id(&second));
+}
+
+#[cfg(test)]
+mod future_drop_tests {
+    use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll};
+
+    struct DropPanickingPendingFuture {
+        started: Arc<AtomicBool>,
+    }
+
+    impl Future for DropPanickingPendingFuture {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Self::Output> {
+            self.get_mut().started.store(true, Ordering::Release);
+            Poll::Pending
+        }
+    }
+
+    impl Drop for DropPanickingPendingFuture {
+        fn drop(&mut self) {
+            panic!("simulated future destructor panic");
+        }
+    }
+
+    struct DropPanickingReadyFuture;
+
+    impl Future for DropPanickingReadyFuture {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Self::Output> {
+            Poll::Ready(())
+        }
+    }
+
+    impl Drop for DropPanickingReadyFuture {
+        fn drop(&mut self) {
+            panic!("simulated future destructor panic");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_a_guarded_future_contains_destructor_panics() {
+        let started = Arc::new(AtomicBool::new(false));
+        let future_started = Arc::clone(&started);
+        let task = tokio::spawn(async move {
+            catch_unwind_future(|| DropPanickingPendingFuture {
+                started: future_started,
+            })
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !started.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the guarded future is polled before cancellation");
+        task.abort();
+
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("the cancelled task settles")
+            .expect_err("future destruction must not panic the task");
+        assert!(error.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn completed_future_drop_panic_returns_unwind_error() {
+        let result = catch_unwind_future(|| DropPanickingReadyFuture).await;
+        assert!(result.is_err());
+    }
 }
 
 tokio::task_local! {
