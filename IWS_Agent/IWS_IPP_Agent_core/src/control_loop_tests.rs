@@ -696,6 +696,113 @@ impl LoopHooks for ContinueOnceStopHook {
     }
 }
 
+struct PanickingStopHook;
+
+#[async_trait]
+impl LoopHooks for PanickingStopHook {
+    async fn stop(
+        &self,
+        _scope: &str,
+        _response: &ModelResponse,
+    ) -> Result<StopDecision, ObjectFault> {
+        panic!("{}", PANIC_PAYLOAD_MARKER);
+    }
+}
+
+#[tokio::test]
+async fn panicking_stop_hook_fails_closed_instead_of_accepting_the_response() {
+    let (runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let backend = Arc::new(backend);
+    let task_backend = Arc::clone(&backend);
+    let control = TurnControl::default();
+    let task_control = control.clone();
+
+    let outcome = tokio::spawn(async move {
+        runtime
+            .with_hooks(Arc::new(PanickingStopHook))
+            .run(
+                request,
+                &manifest,
+                task_backend.as_ref(),
+                "session",
+                task_control,
+            )
+            .await
+    })
+    .await
+    .expect("a stop-hook panic should become a typed Agent fault");
+    let error = outcome.expect_err("the stop gate must not accept after a panic");
+
+    assert_eq!(error.code, "AGENT_LOOP_HOOK_PANICKED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert!(!backend.observed.lock().await.is_empty());
+}
+
+struct PanickingBeforeToolHook;
+
+#[async_trait]
+impl LoopHooks for PanickingBeforeToolHook {
+    async fn before_tool(&self, _scope: &str, _call: &ToolCall) -> Result<(), ObjectFault> {
+        panic!("{}", PANIC_PAYLOAD_MARKER);
+    }
+}
+
+#[tokio::test]
+async fn panicking_before_tool_hook_denies_dispatch_and_audits_the_denial() {
+    let (mut runtime, manifest, backend, mut request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    request.request_id = "invocation-1".to_owned();
+    *backend.turns.lock().await = VecDeque::from([vec![ToolCall {
+        call_id: "call-1".to_owned(),
+        tool_id: "memory_read".to_owned(),
+        arguments: json!({"key": "private"}),
+    }]]);
+    let invocations = Arc::new(Mutex::new(Vec::new()));
+    runtime.tools = Arc::new(RecordingDenyToolProvider {
+        inner: Arc::clone(&runtime.tools),
+        invocations: Arc::clone(&invocations),
+    });
+    let backend = Arc::new(backend);
+    let task_backend = Arc::clone(&backend);
+    let control = TurnControl::default();
+    let task_control = control.clone();
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let task_audit = Arc::clone(&audit);
+    let context = tool_audit_context();
+
+    let outcome = tokio::spawn(async move {
+        runtime
+            .with_hooks(Arc::new(PanickingBeforeToolHook))
+            .with_audit_store(task_audit)
+            .run_with_context(
+                request,
+                &manifest,
+                task_backend.as_ref(),
+                "session-1",
+                task_control,
+                &context,
+            )
+            .await
+    })
+    .await
+    .expect("a before-tool panic should become a typed Agent fault");
+    let error = outcome.expect_err("the tool must be denied after a hook panic");
+
+    assert_eq!(error.code, "AGENT_LOOP_HOOK_PANICKED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert!(invocations.lock().await.is_empty());
+    let events = audit.events();
+    assert_eq!(
+        events.iter().map(|event| event.status).collect::<Vec<_>>(),
+        vec![AgentToolAuditStatus::AuthorizationDenied]
+    );
+    assert_eq!(
+        events[0].detail_code.as_deref(),
+        Some("AGENT_LOOP_HOOK_PANICKED")
+    );
+}
+
 struct StopContinuationBackend {
     conversations: Mutex<Vec<Vec<TurnMessage>>>,
 }
@@ -2587,6 +2694,68 @@ impl TurnObserver for DenyToolObserver {
     fn finished(&self, _call_id: &str, _tool_id: &str, _result: &Value, _failed: bool) {}
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanickingObserverCallback {
+    MaxToolCalls,
+    MaxModelRounds,
+    ModelRound,
+    ModelNote,
+    Authorize,
+    Started,
+    Finished,
+}
+
+struct PanickingTurnObserver {
+    callback: PanickingObserverCallback,
+}
+
+impl PanickingTurnObserver {
+    fn panic_if(&self, callback: PanickingObserverCallback) {
+        if self.callback == callback {
+            panic!("{}", PANIC_PAYLOAD_MARKER);
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TurnObserver for PanickingTurnObserver {
+    fn max_tool_calls(&self) -> Option<u32> {
+        self.panic_if(PanickingObserverCallback::MaxToolCalls);
+        Some(64)
+    }
+
+    fn max_model_rounds(&self) -> Option<u32> {
+        self.panic_if(PanickingObserverCallback::MaxModelRounds);
+        None
+    }
+
+    fn model_round(&self, _round: u32) {
+        self.panic_if(PanickingObserverCallback::ModelRound);
+    }
+
+    fn model_note(&self, _round: u32, _content: &str) {
+        self.panic_if(PanickingObserverCallback::ModelNote);
+    }
+
+    async fn authorize(
+        &self,
+        _call: &ToolCall,
+        _authority: &str,
+        _read_only: bool,
+    ) -> Result<(), ObjectFault> {
+        self.panic_if(PanickingObserverCallback::Authorize);
+        Ok(())
+    }
+
+    fn started(&self, _call: &ToolCall) {
+        self.panic_if(PanickingObserverCallback::Started);
+    }
+
+    fn finished(&self, _call_id: &str, _tool_id: &str, _result: &Value, _failed: bool) {
+        self.panic_if(PanickingObserverCallback::Finished);
+    }
+}
+
 fn tool_audit_context() -> InvocationContext {
     InvocationContext {
         node_id: "node".to_owned(),
@@ -2598,6 +2767,33 @@ fn tool_audit_context() -> InvocationContext {
         source_channel_id: None,
         edge_id: None,
     }
+}
+
+fn spawn_observer_turn(
+    runtime: AgentRuntime,
+    manifest: AgentManifest,
+    backend: Arc<ScriptedBackend>,
+    request: ModelRequest,
+    observer: Arc<dyn TurnObserver>,
+    control: TurnControl,
+    audit: Arc<RecordingToolAuditStore>,
+    context: InvocationContext,
+) -> tokio::task::JoinHandle<Result<ModelResponse, ObjectFault>> {
+    tokio::spawn(async move {
+        TURN_OBSERVER
+            .scope(
+                observer,
+                runtime.with_audit_store(audit).run_with_context(
+                    request,
+                    &manifest,
+                    backend.as_ref(),
+                    "session-1",
+                    control,
+                    &context,
+                ),
+            )
+            .await
+    })
 }
 
 #[tokio::test]
@@ -3263,6 +3459,268 @@ async fn panicking_tool_availability_after_authorization_is_audited_before_dispa
             .contains(PANIC_PAYLOAD_MARKER)
     );
     assert_eq!(backend.observed.lock().await.len(), 1);
+}
+
+#[tokio::test]
+async fn panicking_observer_limits_and_round_callback_fail_before_model_invocation() {
+    for callback in [
+        PanickingObserverCallback::MaxToolCalls,
+        PanickingObserverCallback::MaxModelRounds,
+        PanickingObserverCallback::ModelRound,
+    ] {
+        let (runtime, manifest, backend, mut request) =
+            fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+        request.request_id = "invocation-1".to_owned();
+        let backend = Arc::new(backend);
+        let audit = Arc::new(RecordingToolAuditStore::default());
+        let control = TurnControl::default();
+        let observer: Arc<dyn TurnObserver> = Arc::new(PanickingTurnObserver { callback });
+
+        let outcome = spawn_observer_turn(
+            runtime,
+            manifest,
+            Arc::clone(&backend),
+            request,
+            observer,
+            control.clone(),
+            Arc::clone(&audit),
+            tool_audit_context(),
+        )
+        .await
+        .expect("observer callback panics should be returned as typed faults");
+        let error = outcome.expect_err("an observer panic must fail the turn");
+
+        assert_eq!(error.code, "AGENT_TURN_OBSERVER_PANICKED");
+        assert_eq!(control.state(), WorkflowState::Failed);
+        assert!(backend.observed.lock().await.is_empty());
+        assert!(audit.events().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn panicking_observer_model_note_rejects_proposed_tool_calls() {
+    let (mut runtime, manifest, backend, mut request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    request.request_id = "invocation-1".to_owned();
+    *backend.turns.lock().await = VecDeque::from([vec![ToolCall {
+        call_id: "call-1".to_owned(),
+        tool_id: "memory_read".to_owned(),
+        arguments: json!({"key": "private"}),
+    }]]);
+    let invocations = Arc::new(Mutex::new(Vec::new()));
+    runtime.tools = Arc::new(RecordingDenyToolProvider {
+        inner: Arc::clone(&runtime.tools),
+        invocations: Arc::clone(&invocations),
+    });
+    let backend = Arc::new(backend);
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let control = TurnControl::default();
+    let observer: Arc<dyn TurnObserver> = Arc::new(PanickingTurnObserver {
+        callback: PanickingObserverCallback::ModelNote,
+    });
+
+    let outcome = spawn_observer_turn(
+        runtime,
+        manifest,
+        Arc::clone(&backend),
+        request,
+        observer,
+        control.clone(),
+        Arc::clone(&audit),
+        tool_audit_context(),
+    )
+    .await
+    .expect("a model-note panic should be returned as a typed fault");
+    let error = outcome.expect_err("a model-note panic must stop tool dispatch");
+
+    assert_eq!(error.code, "AGENT_TURN_OBSERVER_PANICKED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(backend.observed.lock().await.len(), 1);
+    assert!(invocations.lock().await.is_empty());
+    let events = audit.events();
+    assert_eq!(
+        events.iter().map(|event| event.status).collect::<Vec<_>>(),
+        vec![AgentToolAuditStatus::Rejected]
+    );
+    assert_eq!(
+        events[0].detail_code.as_deref(),
+        Some("AGENT_TURN_OBSERVER_PANICKED")
+    );
+}
+
+#[tokio::test]
+async fn panicking_observer_authorization_is_audited_as_denial() {
+    let (mut runtime, manifest, backend, mut request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    request.request_id = "invocation-1".to_owned();
+    *backend.turns.lock().await = VecDeque::from([vec![ToolCall {
+        call_id: "call-1".to_owned(),
+        tool_id: "memory_read".to_owned(),
+        arguments: json!({"key": "private"}),
+    }]]);
+    let invocations = Arc::new(Mutex::new(Vec::new()));
+    runtime.tools = Arc::new(RecordingDenyToolProvider {
+        inner: Arc::clone(&runtime.tools),
+        invocations: Arc::clone(&invocations),
+    });
+    let backend = Arc::new(backend);
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let control = TurnControl::default();
+    let observer: Arc<dyn TurnObserver> = Arc::new(PanickingTurnObserver {
+        callback: PanickingObserverCallback::Authorize,
+    });
+
+    let outcome = spawn_observer_turn(
+        runtime,
+        manifest,
+        Arc::clone(&backend),
+        request,
+        observer,
+        control.clone(),
+        Arc::clone(&audit),
+        tool_audit_context(),
+    )
+    .await
+    .expect("an authorization panic should be returned as a typed fault");
+    let error = outcome.expect_err("a panic must not authorize the tool");
+
+    assert_eq!(error.code, "AGENT_TURN_OBSERVER_PANICKED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(backend.observed.lock().await.len(), 1);
+    assert!(invocations.lock().await.is_empty());
+    let events = audit.events();
+    assert_eq!(
+        events.iter().map(|event| event.status).collect::<Vec<_>>(),
+        vec![AgentToolAuditStatus::AuthorizationDenied]
+    );
+    assert_eq!(
+        events[0].detail_code.as_deref(),
+        Some("AGENT_TURN_OBSERVER_PANICKED")
+    );
+}
+
+#[tokio::test]
+async fn panicking_observer_started_finalizes_audit_before_stopping_dispatch() {
+    let (mut runtime, manifest, backend, mut request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    request.request_id = "invocation-1".to_owned();
+    *backend.turns.lock().await = VecDeque::from([vec![ToolCall {
+        call_id: "call-1".to_owned(),
+        tool_id: "memory_read".to_owned(),
+        arguments: json!({"key": "private"}),
+    }]]);
+    let invocations = Arc::new(Mutex::new(Vec::new()));
+    runtime.tools = Arc::new(RecordingDenyToolProvider {
+        inner: Arc::clone(&runtime.tools),
+        invocations: Arc::clone(&invocations),
+    });
+    let backend = Arc::new(backend);
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let control = TurnControl::default();
+    let observer: Arc<dyn TurnObserver> = Arc::new(PanickingTurnObserver {
+        callback: PanickingObserverCallback::Started,
+    });
+
+    let outcome = spawn_observer_turn(
+        runtime,
+        manifest,
+        Arc::clone(&backend),
+        request,
+        observer,
+        control.clone(),
+        Arc::clone(&audit),
+        tool_audit_context(),
+    )
+    .await
+    .expect("a started-callback panic should be returned as a typed fault");
+    let error = outcome.expect_err("a started-callback panic must stop dispatch");
+
+    assert_eq!(error.code, "AGENT_TURN_OBSERVER_PANICKED");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(backend.observed.lock().await.len(), 1);
+    assert!(invocations.lock().await.is_empty());
+    let events = audit.events();
+    assert_eq!(
+        events.iter().map(|event| event.status).collect::<Vec<_>>(),
+        vec![
+            AgentToolAuditStatus::AuthorizationAllowed,
+            AgentToolAuditStatus::Started,
+            AgentToolAuditStatus::Rejected,
+        ]
+    );
+    assert_eq!(
+        events[2].detail_code.as_deref(),
+        Some("AGENT_TURN_OBSERVER_PANICKED")
+    );
+}
+
+#[tokio::test]
+async fn panicking_observer_finished_does_not_skip_terminal_tool_audit() {
+    for provider_panics in [false, true] {
+        let (mut runtime, manifest, backend, mut request) =
+            fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
+        request.request_id = "invocation-1".to_owned();
+        *backend.turns.lock().await = VecDeque::from([vec![ToolCall {
+            call_id: "call-1".to_owned(),
+            tool_id: "ask_questions".to_owned(),
+            arguments: json!({"question": "private"}),
+        }]]);
+        let inner = Arc::clone(&runtime.tools);
+        runtime.tools = if provider_panics {
+            Arc::new(PanickingToolProvider { inner })
+        } else {
+            Arc::new(MalformedResultProvider {
+                inner,
+                tool_id: "ask_questions".to_owned(),
+                result: json!({"requires_input": true, "question": 42}),
+            })
+        };
+        let backend = Arc::new(backend);
+        let audit = Arc::new(RecordingToolAuditStore::default());
+        let control = TurnControl::default();
+        let observer: Arc<dyn TurnObserver> = Arc::new(PanickingTurnObserver {
+            callback: PanickingObserverCallback::Finished,
+        });
+
+        let outcome = spawn_observer_turn(
+            runtime,
+            manifest,
+            Arc::clone(&backend),
+            request,
+            observer,
+            control.clone(),
+            Arc::clone(&audit),
+            tool_audit_context(),
+        )
+        .await
+        .expect("a finished-callback panic should be returned as a typed fault");
+        let error = outcome.expect_err("a finished-callback panic must fail the turn");
+
+        assert_eq!(error.code, "AGENT_TURN_OBSERVER_PANICKED");
+        assert_eq!(control.state(), WorkflowState::Failed);
+        assert_eq!(backend.observed.lock().await.len(), 1);
+        let events = audit.events();
+        assert_eq!(
+            events.iter().map(|event| event.status).collect::<Vec<_>>(),
+            vec![
+                AgentToolAuditStatus::AuthorizationAllowed,
+                AgentToolAuditStatus::Started,
+                if provider_panics {
+                    AgentToolAuditStatus::OutcomeUnknown
+                } else {
+                    AgentToolAuditStatus::Rejected
+                },
+            ]
+        );
+        assert_eq!(
+            events[2].detail_code.as_deref(),
+            Some(if provider_panics {
+                "AGENT_TOOL_PROVIDER_PANICKED"
+            } else {
+                "AGENT_TOOL_RESULT_SCHEMA"
+            })
+        );
+    }
 }
 
 #[tokio::test]

@@ -34,6 +34,7 @@ use crate::executor_guardrail::{
     collect_model_tool_definitions,
     encode_bounded_json,
     fault,
+    invoke_observer,
     query_tool_descriptors,
     query_tool_enabled,
     reserve_tool_action_batch,
@@ -649,17 +650,18 @@ impl AgentRuntime {
             output_tokens: 0,
         };
         let token_budget = total_token_budget(manifest);
-        let action_limit = observer
-            .as_ref()
-            .and_then(|observer| observer.max_tool_calls())
-            .unwrap_or(manifest.execution_budget.max_steps);
-        let round_limit = observer //DeepSeek-V4-flash
-            .as_ref() //DeepSeek-V4-flash
-            .and_then(|observer| observer.max_model_rounds()) //DeepSeek-V4-flash
-            .map_or(manifest.execution_budget.max_steps, |rounds| {
-                //DeepSeek-V4-flash
-                rounds.min(manifest.execution_budget.max_steps) //DeepSeek-V4-flash
-            }); //DeepSeek-V4-flash
+        let action_limit = match observer.as_ref() {
+            Some(observer) => invoke_observer(|| observer.max_tool_calls())?
+                .unwrap_or(manifest.execution_budget.max_steps),
+            None => manifest.execution_budget.max_steps,
+        };
+        let round_limit = match observer.as_ref() {
+            Some(observer) => invoke_observer(|| observer.max_model_rounds())?
+                .map_or(manifest.execution_budget.max_steps, |rounds| {
+                    rounds.min(manifest.execution_budget.max_steps)
+                }),
+            None => manifest.execution_budget.max_steps,
+        };
         for step in 0..round_limit {
             //DeepSeek-V4-flash
             if step > 0 {
@@ -726,7 +728,7 @@ impl AgentRuntime {
                 .min((remaining - prompt_bound).min(u32::MAX as u64) as u32);
             control.admit_model_request()?;
             if let Some(observer) = &observer {
-                observer.model_round(step + 1);
+                invoke_observer(|| observer.model_round(step + 1))?;
             }
             let backend_result = match catch_unwind_future(|| {
                 backend.complete_turn(ModelTurn {
@@ -887,7 +889,10 @@ impl AgentRuntime {
                 let decision = if !ready || must_complete {
                     StopDecision::Continue("Finish or explicitly escalate outstanding work; task_complete requires verification evidence.".to_owned())
                 } else {
-                    self.hooks.stop(scope, &turn.response).await?
+                    match catch_unwind_future(|| self.hooks.stop(scope, &turn.response)).await {
+                        Ok(result) => result?,
+                        Err(_) => return Err(fault("AGENT_LOOP_HOOK_PANICKED")),
+                    }
                 };
                 match decision {
                     StopDecision::Complete => {
@@ -1006,7 +1011,21 @@ impl AgentRuntime {
             } //DeepSeek-V4-flash
             actions = next_actions;
             if let Some(observer) = &observer {
-                observer.model_note(step + 1, &turn.response.content);
+                if let Err(error) =
+                    invoke_observer(|| observer.model_note(step + 1, &turn.response.content))
+                {
+                    for call in &turn.tool_calls {
+                        append_tool_audit_event(
+                            self.audit.as_deref(),
+                            audit_context,
+                            call,
+                            AgentToolAuditStatus::Rejected,
+                            Some(&error.code),
+                        )
+                        .await?;
+                    }
+                    return Err(error);
+                }
             }
             conversation.push(TurnMessage::Assistant {
                 content: turn.response.content,
