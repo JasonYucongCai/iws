@@ -15,7 +15,9 @@ use iws_ipp_runtime::ports::{
 };
 use iws_ipp_runtime::records::InvocationContext;
 use iws_llm::turns::{ModelTool, ModelTurn, ToolCall, TurnMessage};
-use iws_llm::{FinishReason, ModelBackend, ModelRequest, ModelResponse, TokenUsage};
+use iws_llm::{
+    FinishReason, ModelBackend, ModelBackendIdentity, ModelRequest, ModelResponse, TokenUsage,
+};
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
@@ -75,6 +77,28 @@ pub(crate) struct FamilyLoopPolicy {
     pub(crate) repetition_limit: usize,
     pub(crate) require_completion_after_tool_use: bool,
     pub(crate) max_stop_blocks: usize,
+}
+
+fn step_budget_rejection_audit<'a>(
+    backend_id: &'a str,
+    backend_identity: &'a ModelBackendIdentity,
+    request: &'a ModelRequest,
+    model_round: u32,
+    cumulative_usage: &'a TokenUsage,
+) -> ModelRoundAudit<'a> {
+    ModelRoundAudit {
+        backend_id,
+        backend_identity,
+        model_id: &request.model_id,
+        model_request_id: &request.request_id,
+        model_round,
+        reported_usage: None,
+        charged_usage: None,
+        cumulative_usage: Some(cumulative_usage),
+        usage_provenance: AgentModelUsageProvenance::Unavailable,
+        outcome: AgentModelRoundOutcome::BudgetRejected,
+        detail_code: Some("AGENT_STEP_BUDGET"),
+    }
 }
 
 #[test]
@@ -999,6 +1023,21 @@ impl AgentRuntime {
                         }
                         if !completion? {
                             if step + 1 == round_limit {
+                                if control.fail_if_unsettled() {
+                                    return Err(fault("AGENT_CANCELLED"));
+                                }
+                                append_model_round_audit_event(
+                                    self.audit.as_deref(),
+                                    audit_context,
+                                    step_budget_rejection_audit(
+                                        backend_id,
+                                        &backend_identity,
+                                        &sampling,
+                                        step + 1,
+                                        &usage,
+                                    ),
+                                )
+                                .await?;
                                 return Err(fault("AGENT_STEP_BUDGET"));
                             }
                             conversation.push(TurnMessage::Assistant {
@@ -1023,6 +1062,24 @@ impl AgentRuntime {
                             .contains(&UntrustedInputKind::UserContent)
                         {
                             return Err(fault("AGENT_PROMPT_TRUST_CONTRACT_MISMATCH"));
+                        }
+                        if step + 1 == round_limit {
+                            if control.fail_if_unsettled() {
+                                return Err(fault("AGENT_CANCELLED"));
+                            }
+                            append_model_round_audit_event(
+                                self.audit.as_deref(),
+                                audit_context,
+                                step_budget_rejection_audit(
+                                    backend_id,
+                                    &backend_identity,
+                                    &sampling,
+                                    step + 1,
+                                    &usage,
+                                ),
+                            )
+                            .await?;
+                            return Err(fault("AGENT_STEP_BUDGET"));
                         }
                         conversation.push(TurnMessage::Assistant {
                             content: turn.response.content,

@@ -1220,6 +1220,41 @@ async fn final_response_rejections_are_recorded_after_model_round_receipt() {
 }
 
 #[tokio::test]
+async fn stop_gate_continuation_budget_rejection_is_recorded_in_model_round_audit() {
+    let (runtime, mut manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    manifest.execution_budget.max_steps = 1;
+    *backend.turns.lock().await = VecDeque::from([vec![]]);
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let context = tool_audit_context();
+    let runtime = runtime
+        .with_hooks(Arc::new(ContinueOnceStopHook {
+            calls: AtomicUsize::new(0),
+        }))
+        .with_audit_store(audit.clone());
+
+    let error = runtime
+        .run_with_context(
+            request,
+            &manifest,
+            &backend,
+            "session-1",
+            TurnControl::default(),
+            &context,
+        )
+        .await
+        .expect_err("a stop-hook continuation needs another model round");
+
+    assert_eq!(error.code, "AGENT_STEP_BUDGET");
+    let events = audit.model_events();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].outcome, AgentModelRoundOutcome::ResponseReceived);
+    assert_eq!(events[1].outcome, AgentModelRoundOutcome::BudgetRejected);
+    assert_eq!(events[1].detail_code.as_deref(), Some("AGENT_STEP_BUDGET"));
+    assert_eq!(events[1].charged_usage, None);
+}
+
+#[tokio::test]
 async fn direct_runtime_rejects_duplicate_keys_in_structured_response() {
     let (runtime, manifest, mut backend, mut request) =
         fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
@@ -1990,6 +2025,8 @@ async fn steering_at_final_stop_gate_does_not_exceed_the_round_budget() {
         fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
     manifest.execution_budget.max_steps = 1;
     *backend.turns.lock().await = VecDeque::from([vec![]]);
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let run_audit = Arc::clone(&audit);
 
     let control = TurnControl::default();
     let entered = Arc::new(Notify::new());
@@ -2003,13 +2040,16 @@ async fn steering_at_final_stop_gate_does_not_exceed_the_round_budget() {
     let run_backend = Arc::clone(&backend);
     let run_control = control.clone();
     let run = tokio::spawn(async move {
+        let context = tool_audit_context();
         runtime
-            .run(
+            .with_audit_store(run_audit)
+            .run_with_context(
                 request,
                 &manifest,
                 run_backend.as_ref(),
                 "session",
                 run_control,
+                &context,
             )
             .await
     });
@@ -2030,6 +2070,64 @@ async fn steering_at_final_stop_gate_does_not_exceed_the_round_budget() {
     assert_eq!(error.code, "AGENT_STEP_BUDGET");
     assert_eq!(control.state(), WorkflowState::Failed);
     assert_eq!(backend.observed.lock().await.len(), 1);
+    let events = audit.model_events();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].outcome, AgentModelRoundOutcome::ResponseReceived);
+    assert_eq!(events[1].outcome, AgentModelRoundOutcome::BudgetRejected);
+    assert_eq!(events[1].detail_code.as_deref(), Some("AGENT_STEP_BUDGET"));
+    assert_eq!(events[1].charged_usage, None);
+}
+
+#[tokio::test]
+async fn cancellation_at_final_stop_gate_is_not_recorded_as_a_budget_rejection() {
+    let (runtime, mut manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    manifest.execution_budget.max_steps = 1;
+    *backend.turns.lock().await = VecDeque::from([vec![]]);
+    let audit = Arc::new(RecordingToolAuditStore::default());
+
+    let control = TurnControl::default();
+    let entered = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let runtime = runtime.with_hooks(Arc::new(PausedStopHook {
+        entered: Arc::clone(&entered),
+        resume: Arc::clone(&resume),
+        calls: AtomicUsize::new(0),
+    }));
+    let backend = Arc::new(backend);
+    let run_backend = Arc::clone(&backend);
+    let run_control = control.clone();
+    let run_audit = Arc::clone(&audit);
+    let run = tokio::spawn(async move {
+        let context = tool_audit_context();
+        runtime
+            .with_audit_store(run_audit)
+            .run_with_context(
+                request,
+                &manifest,
+                run_backend.as_ref(),
+                "session",
+                run_control,
+                &context,
+            )
+            .await
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .expect("the final stop gate starts");
+    control.cancel();
+    let error = run
+        .await
+        .expect("the scripted Agent task completes")
+        .expect_err("accepted cancellation takes precedence over round exhaustion");
+
+    assert_eq!(error.code, "AGENT_CANCELLED");
+    assert_eq!(control.state(), WorkflowState::Cancelled);
+    assert_eq!(backend.observed.lock().await.len(), 1);
+    let events = audit.model_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].outcome, AgentModelRoundOutcome::ResponseReceived);
 }
 
 #[tokio::test]
