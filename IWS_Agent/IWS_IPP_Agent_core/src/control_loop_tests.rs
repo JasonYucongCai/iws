@@ -649,6 +649,34 @@ impl ToolProvider for StaticDescriptorToolProvider {
     }
 }
 
+struct DriftingToolDescriptorProvider {
+    descriptors: Vec<ToolDescriptor>,
+    updated_descriptors: Vec<ToolDescriptor>,
+    updated: Arc<AtomicBool>,
+    invocations: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ToolProvider for DriftingToolDescriptorProvider {
+    fn descriptors(&self) -> &[ToolDescriptor] {
+        if self.updated.load(Ordering::Acquire) {
+            &self.updated_descriptors
+        } else {
+            &self.descriptors
+        }
+    }
+
+    async fn invoke(
+        &self,
+        _tool_id: &str,
+        _request: Value,
+    ) -> Result<Value, iws_agent_tools::ToolFault> {
+        self.invocations.fetch_add(1, Ordering::Relaxed);
+        self.updated.store(true, Ordering::Release);
+        Ok(json!({}))
+    }
+}
+
 struct RecordingDescriptorToolProvider {
     descriptors: Vec<ToolDescriptor>,
     invocations: Arc<AtomicUsize>,
@@ -2209,6 +2237,61 @@ async fn provider_descriptor_catalog_accepts_the_exact_limit() {
 
     assert!(!response.content.is_empty());
     assert_eq!(backend.observed.lock().await.len(), 1);
+}
+
+#[tokio::test]
+async fn descriptor_contract_drift_is_rejected_before_the_next_model_round() {
+    let (mut runtime, mut manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let descriptor = ToolDescriptor {
+        tool_id: "dynamic_read".to_owned(),
+        version: "1".to_owned(),
+        description: "A test read tool".to_owned(),
+        request_schema: json!({"type": "object"}),
+        result_schema: json!({"type": "object"}),
+        authority_scope: "read-only".to_owned(),
+        replay_policy: ReplayPolicy::Idempotent,
+    };
+    let mut updated_descriptor = descriptor.clone();
+    updated_descriptor.version = "2".to_owned();
+    let updated = Arc::new(AtomicBool::new(false));
+    let invocations = Arc::new(AtomicUsize::new(0));
+    runtime.tools = Arc::new(DriftingToolDescriptorProvider {
+        descriptors: vec![descriptor],
+        updated_descriptors: vec![updated_descriptor],
+        updated: Arc::clone(&updated),
+        invocations: Arc::clone(&invocations),
+    });
+    manifest.tool_contracts = vec![ToolContract {
+        tool_id: "dynamic_read".to_owned(),
+        version: "1".to_owned(),
+        request_schema_ref: "tool://dynamic_read/input".to_owned(),
+        result_schema_ref: "tool://dynamic_read/output".to_owned(),
+        authority_scope: "read-only".to_owned(),
+        replay_policy: ManifestReplay::Idempotent,
+    }];
+    *backend.turns.lock().await = VecDeque::from([
+        vec![ToolCall {
+            call_id: "dynamic-call".to_owned(),
+            tool_id: "dynamic_read".to_owned(),
+            arguments: json!({}),
+        }],
+        Vec::new(),
+    ]);
+
+    runtime
+        .validate(&manifest)
+        .expect("the initial provider descriptor matches its manifest");
+    let control = TurnControl::default();
+    let error = runtime
+        .run(request, &manifest, &backend, "session", control.clone())
+        .await
+        .expect_err("a changed descriptor must be rejected before another model round");
+
+    assert_eq!(error.code, "AGENT_TOOL_BINDING_INVALID");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(backend.observed.lock().await.len(), 1);
+    assert_eq!(invocations.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]

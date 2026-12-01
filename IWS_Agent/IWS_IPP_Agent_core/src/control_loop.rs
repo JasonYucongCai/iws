@@ -695,6 +695,8 @@ impl AgentRuntime {
                 }
             }
             let descriptors = query_tool_descriptors(self.tools.as_ref())?;
+            validate_tool_bindings(descriptors, manifest)
+                .map_err(|_| fault("AGENT_TOOL_BINDING_INVALID"))?;
             let (allowed, tool_definition_bytes) =
                 collect_model_tool_definitions(descriptors, |descriptor| {
                     if !supports_tool_calls
