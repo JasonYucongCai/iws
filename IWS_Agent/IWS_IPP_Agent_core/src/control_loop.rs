@@ -833,18 +833,31 @@ impl AgentRuntime {
                     .as_ref()
                     .and_then(total_tokens)
                     .is_none_or(|tokens| tokens > token_budget);
+            let continuation_error = if !budget_exceeded
+                && turn.response.content.len() <= crate::MAX_MODEL_RESPONSE_BYTES
+                && (supports_tool_calls || turn.tool_calls.is_empty())
+                && matches!(turn.response.finish_reason, FinishReason::Stop)
+            {
+                validate_model_continuation(&turn.continuation).err()
+            } else {
+                None
+            };
             let response_detail_code =
                 if turn.response.content.len() > crate::MAX_MODEL_RESPONSE_BYTES {
                     Some("AGENT_RESPONSE_LIMIT")
                 } else if !supports_tool_calls && !turn.tool_calls.is_empty() {
                     Some("AGENT_UNSUPPORTED_BACKEND_TOOL_CALL")
-                } else if turn.tool_calls.len() > MAX_TOOL_CALLS_PER_RESPONSE {
-                    Some("AGENT_TOOL_BATCH_LIMIT")
                 } else {
                     match turn.response.finish_reason {
                         FinishReason::Length => Some("LLM_OUTPUT_TRUNCATED"),
                         FinishReason::Refusal => Some("LLM_OUTPUT_REFUSED"),
-                        FinishReason::Stop => None,
+                        FinishReason::Stop => continuation_error
+                            .as_ref()
+                            .map(|error| error.code.as_str())
+                            .or_else(|| {
+                                (turn.tool_calls.len() > MAX_TOOL_CALLS_PER_RESPONSE)
+                                    .then_some("AGENT_TOOL_BATCH_LIMIT")
+                            }),
                     }
                 };
             let outcome = if budget_exceeded {
@@ -893,7 +906,9 @@ impl AgentRuntime {
                 FinishReason::Refusal => return Err(fault("LLM_OUTPUT_REFUSED")),
                 FinishReason::Stop => {}
             }
-            validate_model_continuation(&turn.continuation)?;
+            if let Some(error) = continuation_error {
+                return Err(error);
+            }
             if turn.tool_calls.is_empty() {
                 let ready = match catch_unwind_future(|| self.tools.completion_ready(scope)).await {
                     Ok(ready) => ready,

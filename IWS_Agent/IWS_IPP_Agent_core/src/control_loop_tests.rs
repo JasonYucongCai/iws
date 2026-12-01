@@ -6020,6 +6020,58 @@ async fn oversized_model_continuation_is_rejected_before_tool_dispatch() {
 }
 
 #[tokio::test]
+async fn rejected_model_continuations_are_classified_in_round_audit_before_tool_dispatch() {
+    let cases = [
+        (
+            Value::String("x".repeat(MAX_MODEL_CONTINUATION_BYTES - 1)),
+            "AGENT_CONTINUATION_LIMIT",
+        ),
+        (
+            nested_json_value(crate::executor_guardrail::MAX_AGENT_JSON_DEPTH + 1),
+            "AGENT_JSON_DEPTH_LIMIT",
+        ),
+    ];
+
+    for (continuation, expected_code) in cases {
+        let (mut runtime, mut manifest, mut backend, request) =
+            fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+        manifest.execution_budget.max_tokens = Some(u64::MAX);
+        backend.continuation = continuation;
+        let invocations = Arc::new(Mutex::new(Vec::new()));
+        runtime.tools = Arc::new(RecordingDenyToolProvider {
+            inner: Arc::clone(&runtime.tools),
+            invocations: Arc::clone(&invocations),
+        });
+        let audit = Arc::new(RecordingToolAuditStore::default());
+        let context = tool_audit_context();
+        let control = TurnControl::default();
+
+        let error = runtime
+            .with_audit_store(audit.clone())
+            .run_with_context(
+                request,
+                &manifest,
+                &backend,
+                "session-1",
+                control.clone(),
+                &context,
+            )
+            .await
+            .expect_err("invalid model continuation must fail the turn");
+
+        assert_eq!(error.code, expected_code);
+        assert_eq!(control.state(), WorkflowState::Failed);
+        assert!(invocations.lock().await.is_empty());
+        assert_eq!(backend.observed.lock().await.len(), 1);
+        let events = audit.model_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].outcome, AgentModelRoundOutcome::ResponseRejected);
+        assert_eq!(events[0].detail_code.as_deref(), Some(expected_code));
+        assert!(audit.events().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn oversized_continuation_does_not_mask_truncation_or_refusal() {
     for (finish_reason, expected_code) in [
         (FinishReason::Length, "LLM_OUTPUT_TRUNCATED"),
