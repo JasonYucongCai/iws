@@ -35,6 +35,7 @@ pub(crate) const MAX_TOOL_CALL_ID_BYTES: usize = 1_024;
 pub(crate) const MAX_TOOL_ID_BYTES: usize = 1_024;
 pub(crate) const MAX_TOOL_DESCRIPTOR_COUNT: usize = 256;
 pub(crate) const MAX_AGENT_IDENTIFIER_BYTES: usize = 1_024;
+pub(crate) const MAX_AGENT_JSON_DEPTH: usize = 128;
 pub(crate) const MAX_MODEL_CONTINUATION_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_MODEL_TOOL_DEFINITION_BYTES: usize = MAX_MODEL_CONTINUATION_BYTES;
 pub(crate) const MAX_TOOL_SCHEMA_BYTES: usize = MAX_MODEL_TOOL_DEFINITION_BYTES;
@@ -156,7 +157,24 @@ fn validate_tool_descriptor_snapshot(
     let mut matching = descriptors
         .iter()
         .filter(|descriptor| descriptor.tool_id == expected.tool_id);
-    if matching.next() != Some(expected) || matching.next().is_some() {
+    let Some(current) = matching.next() else {
+        return Err(fault("AGENT_TOOL_BINDING_INVALID"));
+    };
+    if matching.next().is_some()
+        || validate_json_value_structure(
+            &current.request_schema,
+            MAX_TOOL_SCHEMA_BYTES,
+            "AGENT_TOOL_BINDING_INVALID",
+        )
+        .is_err()
+        || validate_json_value_structure(
+            &current.result_schema,
+            MAX_TOOL_SCHEMA_BYTES,
+            "AGENT_TOOL_BINDING_INVALID",
+        )
+        .is_err()
+        || current != expected
+    {
         return Err(fault("AGENT_TOOL_BINDING_INVALID"));
     }
     Ok(())
@@ -960,14 +978,17 @@ fn validate_bound_tool_schema(
         "AGENT_TOOL_SCHEMA_LIMIT"
     };
     let schema_bytes = {
-        let encoded =
-            encode_bounded_json(schema, schema_byte_limit, schema_limit_code).map_err(|error| {
+        let encoded = encode_bounded_value_json(schema, schema_byte_limit, schema_limit_code)
+            .map_err(|error| {
                 let reason = match error.code.as_str() {
                     "AGENT_TOOL_SCHEMA_LIMIT" => {
                         format!("exceeds the {MAX_TOOL_SCHEMA_BYTES}-byte limit")
                     }
                     "AGENT_TOOL_SCHEMA_CATALOG_LIMIT" => {
                         format!("exceeds the aggregate {MAX_TOOL_SCHEMA_CATALOG_BYTES}-byte limit")
+                    }
+                    "AGENT_JSON_DEPTH_LIMIT" => {
+                        format!("exceeds the {MAX_AGENT_JSON_DEPTH}-container nesting limit")
                     }
                     _ => "could not be encoded".to_owned(),
                 };
@@ -1140,7 +1161,7 @@ fn capped_json_writer_does_not_buffer_past_its_limit() {
 }
 
 pub(crate) fn encode_tool_arguments(arguments: &serde_json::Value) -> Result<String, ObjectFault> {
-    encode_bounded_json(
+    encode_bounded_value_json(
         arguments,
         MAX_TOOL_ARGUMENT_BYTES,
         "AGENT_TOOL_ARGUMENTS_LIMIT",
@@ -1148,13 +1169,13 @@ pub(crate) fn encode_tool_arguments(arguments: &serde_json::Value) -> Result<Str
 }
 
 pub(crate) fn encode_tool_result(result: &serde_json::Value) -> Result<String, ObjectFault> {
-    encode_bounded_json(result, MAX_TOOL_RESULT_BYTES, "AGENT_TOOL_RESULT_LIMIT")
+    encode_bounded_value_json(result, MAX_TOOL_RESULT_BYTES, "AGENT_TOOL_RESULT_LIMIT")
 }
 
 pub(crate) fn validate_model_continuation(
     continuation: &serde_json::Value,
 ) -> Result<(), ObjectFault> {
-    encode_bounded_json(
+    encode_bounded_value_json(
         continuation,
         MAX_MODEL_CONTINUATION_BYTES,
         "AGENT_CONTINUATION_LIMIT",
@@ -1172,6 +1193,64 @@ pub(crate) fn encode_bounded_json(
         return Err(bounded_json_fault(&writer, limit_fault_code));
     }
     String::from_utf8(writer.bytes).map_err(|_| fault("AGENT_ENCODING"))
+}
+
+pub(crate) fn encode_bounded_value_json(
+    value: &Value,
+    max_bytes: usize,
+    limit_fault_code: &str,
+) -> Result<String, ObjectFault> {
+    // Each JSON value needs at least one encoded byte, so this also bounds preflight work.
+    validate_json_value_structure(value, max_bytes, limit_fault_code)?;
+    encode_bounded_json(value, max_bytes, limit_fault_code)
+}
+
+fn validate_json_value_structure(
+    value: &Value,
+    max_nodes: usize,
+    size_fault_code: &str,
+) -> Result<(), ObjectFault> {
+    fn visit(
+        value: &Value,
+        container_depth: usize,
+        visited: &mut usize,
+        max_nodes: usize,
+        size_fault_code: &str,
+    ) -> Result<(), ObjectFault> {
+        *visited = visited
+            .checked_add(1)
+            .ok_or_else(|| fault(size_fault_code))?;
+        if *visited > max_nodes {
+            return Err(fault(size_fault_code));
+        }
+
+        match value {
+            Value::Array(items) => {
+                let depth = container_depth + 1;
+                if depth > MAX_AGENT_JSON_DEPTH {
+                    return Err(fault("AGENT_JSON_DEPTH_LIMIT"));
+                }
+                for item in items {
+                    visit(item, depth, visited, max_nodes, size_fault_code)?;
+                }
+            }
+            Value::Object(fields) => {
+                let depth = container_depth + 1;
+                if depth > MAX_AGENT_JSON_DEPTH {
+                    return Err(fault("AGENT_JSON_DEPTH_LIMIT"));
+                }
+                for item in fields.values() {
+                    visit(item, depth, visited, max_nodes, size_fault_code)?;
+                }
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    let mut visited = 0;
+    visit(value, 0, &mut visited, max_nodes, size_fault_code)
 }
 
 pub(crate) fn collect_model_tool_definitions<'a>(
@@ -1292,4 +1371,66 @@ pub(crate) fn validate_output_token_usage(
 
 pub(crate) fn total_tokens(usage: &TokenUsage) -> Option<u64> {
     usage.input_tokens.checked_add(usage.output_tokens)
+}
+
+#[cfg(test)]
+mod descriptor_snapshot_tests {
+    use super::*;
+
+    struct SnapshotProvider {
+        descriptor: ToolDescriptor,
+    }
+
+    #[async_trait::async_trait]
+    impl ToolProvider for SnapshotProvider {
+        fn descriptors(&self) -> &[ToolDescriptor] {
+            std::slice::from_ref(&self.descriptor)
+        }
+
+        async fn invoke(
+            &self,
+            _tool_id: &str,
+            _request: Value,
+        ) -> Result<Value, iws_agent_tools::ToolFault> {
+            Err(iws_agent_tools::ToolFault::NotFound)
+        }
+    }
+
+    fn nested_schema(container_depth: usize) -> Value {
+        assert!(container_depth > 0);
+        (1..container_depth).fold(json!({"type": "null"}), |schema, _| json!({"not": schema}))
+    }
+
+    #[test]
+    fn descriptor_snapshot_depth_boundary_precedes_schema_equality() {
+        let descriptor_at_limit = ToolDescriptor {
+            tool_id: "snapshot".to_owned(),
+            version: "1".to_owned(),
+            description: "Test descriptor".to_owned(),
+            request_schema: json!({"type": "object"}),
+            result_schema: nested_schema(MAX_AGENT_JSON_DEPTH),
+            authority_scope: "read-only".to_owned(),
+            replay_policy: ReplayPolicy::Idempotent,
+        };
+        let provider_at_limit = SnapshotProvider {
+            descriptor: descriptor_at_limit.clone(),
+        };
+        assert!(
+            validate_tool_descriptor_snapshot(&provider_at_limit, &descriptor_at_limit).is_ok()
+        );
+
+        let descriptor_over_limit = ToolDescriptor {
+            result_schema: nested_schema(MAX_AGENT_JSON_DEPTH + 1),
+            ..descriptor_at_limit.clone()
+        };
+        let provider_over_limit = SnapshotProvider {
+            descriptor: descriptor_over_limit.clone(),
+        };
+        assert_eq!(
+            validate_tool_descriptor_snapshot(&provider_over_limit, &descriptor_over_limit)
+                .expect_err("overdepth descriptor schemas are rejected")
+                .code,
+            "AGENT_TOOL_BINDING_INVALID"
+        );
+    }
 }

@@ -34,6 +34,7 @@ use crate::executor_guardrail::{
     catch_unwind_future,
     collect_model_tool_definitions,
     encode_bounded_json,
+    encode_bounded_value_json,
     fault,
     invoke_observer,
     query_tool_descriptors,
@@ -582,7 +583,7 @@ impl AgentRuntime {
             .response_schema
             .as_ref()
             .map(|schema| {
-                encode_bounded_json(
+                encode_bounded_value_json(
                     schema,
                     MAX_MODEL_TOOL_DEFINITION_BYTES,
                     "AGENT_MODEL_CONTEXT_LIMIT",

@@ -2779,6 +2779,164 @@ fn tool_argument_serialization_enforces_encoded_byte_limit() {
 }
 
 #[test]
+fn agent_json_value_depth_is_bounded_across_core_payloads() {
+    let max_depth = crate::executor_guardrail::MAX_AGENT_JSON_DEPTH;
+    let at_limit = nested_json_value(max_depth);
+    assert!(encode_tool_arguments(&at_limit).is_ok());
+    assert!(encode_tool_result(&at_limit).is_ok());
+    assert!(validate_model_continuation(&at_limit).is_ok());
+
+    let over_limit = nested_json_value(max_depth + 1);
+    assert_eq!(
+        encode_tool_arguments(&over_limit)
+            .expect_err("over-depth arguments must be rejected")
+            .code,
+        "AGENT_JSON_DEPTH_LIMIT"
+    );
+    assert_eq!(
+        encode_tool_result(&over_limit)
+            .expect_err("over-depth results must be rejected")
+            .code,
+        "AGENT_JSON_DEPTH_LIMIT"
+    );
+    assert_eq!(
+        validate_model_continuation(&over_limit)
+            .expect_err("over-depth continuations must be rejected")
+            .code,
+        "AGENT_JSON_DEPTH_LIMIT"
+    );
+}
+
+fn nested_json_value(depth: usize) -> Value {
+    (0..depth).fold(Value::Null, |value, _| Value::Array(vec![value]))
+}
+
+fn nested_schema(container_depth: usize) -> Value {
+    assert!(container_depth > 0);
+    (1..container_depth).fold(json!({"type": "null"}), |schema, _| json!({"not": schema}))
+}
+
+#[tokio::test]
+async fn overdepth_bound_tool_schema_fails_before_model_or_tool_execution() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let mut descriptors = runtime.tools.descriptors().to_vec();
+    let descriptor = descriptors
+        .iter_mut()
+        .find(|descriptor| descriptor.tool_id == "memory_read")
+        .expect("fixture registers memory_read");
+    descriptor.result_schema = nested_schema(crate::executor_guardrail::MAX_AGENT_JSON_DEPTH);
+    runtime.tools = Arc::new(RecordingDescriptorToolProvider {
+        descriptors,
+        invocations: Arc::new(AtomicUsize::new(0)),
+    });
+    runtime
+        .validate(&manifest)
+        .expect("the exact depth limit remains a valid bound schema");
+
+    let mut descriptors = runtime.tools.descriptors().to_vec();
+    descriptors
+        .iter_mut()
+        .find(|descriptor| descriptor.tool_id == "memory_read")
+        .expect("fixture registers memory_read")
+        .result_schema = nested_schema(crate::executor_guardrail::MAX_AGENT_JSON_DEPTH + 1);
+    let invocations = Arc::new(AtomicUsize::new(0));
+    runtime.tools = Arc::new(RecordingDescriptorToolProvider {
+        descriptors,
+        invocations: Arc::clone(&invocations),
+    });
+
+    let validation_error = runtime
+        .validate(&manifest)
+        .expect_err("overdepth tool schemas must fail configuration validation");
+    assert!(validation_error.0.contains("nesting limit"));
+    let control = TurnControl::default();
+    let error = runtime
+        .run(request, &manifest, &backend, "session", control.clone())
+        .await
+        .expect_err("overdepth tool schemas must fail before model execution");
+
+    assert_eq!(error.code, "AGENT_TOOL_BINDING_INVALID");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert!(backend.observed.lock().await.is_empty());
+    assert_eq!(invocations.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn overdepth_response_schema_fails_before_model_execution() {
+    let (runtime, manifest, mut backend, mut request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    backend.structured_output_supported = true;
+    request.response_schema = Some(nested_schema(
+        crate::executor_guardrail::MAX_AGENT_JSON_DEPTH + 1,
+    ));
+    let control = TurnControl::default();
+
+    let error = runtime
+        .run(request, &manifest, &backend, "session", control.clone())
+        .await
+        .expect_err("overdepth response schemas must fail before model execution");
+
+    assert_eq!(error.code, "AGENT_JSON_DEPTH_LIMIT");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert!(backend.observed.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn overdepth_tool_arguments_fail_before_provider_invocation() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let invocations = Arc::new(AtomicUsize::new(0));
+    runtime.tools = Arc::new(RecordingDescriptorToolProvider {
+        descriptors: runtime.tools.descriptors().to_vec(),
+        invocations: Arc::clone(&invocations),
+    });
+    *backend.turns.lock().await = VecDeque::from([vec![ToolCall {
+        call_id: "deep-arguments".to_owned(),
+        tool_id: "memory_read".to_owned(),
+        arguments: nested_json_value(crate::executor_guardrail::MAX_AGENT_JSON_DEPTH + 1),
+    }]]);
+    let control = TurnControl::default();
+
+    let error = runtime
+        .run(request, &manifest, &backend, "session", control.clone())
+        .await
+        .expect_err("overdepth arguments must not reach a tool provider");
+
+    assert_eq!(error.code, "AGENT_JSON_DEPTH_LIMIT");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(backend.observed.lock().await.len(), 1);
+    assert_eq!(invocations.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn overdepth_tool_result_fails_before_followup_model_round() {
+    let (mut runtime, manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let inner = Arc::clone(&runtime.tools);
+    runtime.tools = Arc::new(MalformedResultProvider {
+        inner,
+        tool_id: "memory_read".to_owned(),
+        result: nested_json_value(crate::executor_guardrail::MAX_AGENT_JSON_DEPTH + 1),
+    });
+    *backend.turns.lock().await = VecDeque::from([vec![ToolCall {
+        call_id: "deep-result".to_owned(),
+        tool_id: "memory_read".to_owned(),
+        arguments: json!({"key": "note"}),
+    }]]);
+    let control = TurnControl::default();
+
+    let error = runtime
+        .run(request, &manifest, &backend, "session", control.clone())
+        .await
+        .expect_err("overdepth results must not be sent to a later model round");
+
+    assert_eq!(error.code, "AGENT_JSON_DEPTH_LIMIT");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(backend.observed.lock().await.len(), 1);
+}
+
+#[test]
 fn model_conversation_serialization_enforces_context_limit() {
     let empty = vec![TurnMessage::User {
         content: String::new(),
