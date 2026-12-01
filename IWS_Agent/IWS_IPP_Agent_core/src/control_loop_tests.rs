@@ -3166,6 +3166,63 @@ async fn model_round_audit_reconciles_usage_and_excludes_private_payloads() {
 }
 
 #[tokio::test]
+async fn over_limit_tool_batch_is_rejected_in_model_round_audit_before_dispatch() {
+    let (mut runtime, manifest, backend, mut request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    request.request_id = "invocation-1".to_owned();
+    let calls = (0..17)
+        .map(|index| ToolCall {
+            call_id: format!("call-{index}"),
+            tool_id: "memory_read".to_owned(),
+            arguments: json!({"key": format!("note-{index}")}),
+        })
+        .collect();
+    *backend.turns.lock().await = VecDeque::from([calls]);
+
+    let descriptors = runtime.tools.descriptors().to_vec();
+    let invocations = Arc::new(AtomicUsize::new(0));
+    runtime.tools = Arc::new(RecordingDescriptorToolProvider {
+        descriptors,
+        invocations: Arc::clone(&invocations),
+    });
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let context = tool_audit_context();
+
+    let error = runtime
+        .with_audit_store(audit.clone())
+        .run_with_context(
+            request,
+            &manifest,
+            &backend,
+            "session-1",
+            TurnControl::default(),
+            &context,
+        )
+        .await
+        .expect_err("an over-limit tool batch must be rejected");
+
+    assert_eq!(error.code, "AGENT_TOOL_BATCH_LIMIT");
+    assert_eq!(invocations.load(Ordering::Relaxed), 0);
+    let model_events = audit.model_events();
+    assert_eq!(model_events.len(), 1);
+    assert_eq!(
+        model_events[0].outcome,
+        AgentModelRoundOutcome::ResponseRejected
+    );
+    assert_eq!(
+        model_events[0].detail_code.as_deref(),
+        Some("AGENT_TOOL_BATCH_LIMIT")
+    );
+    let tool_events = audit.events();
+    assert_eq!(tool_events.len(), 16);
+    assert!(
+        tool_events
+            .iter()
+            .all(|event| event.status == AgentToolAuditStatus::Rejected)
+    );
+}
+
+#[tokio::test]
 async fn denied_tool_authorization_is_audited_without_invoking_the_tool() {
     let (mut runtime, manifest, backend, request) =
         fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;

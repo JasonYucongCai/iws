@@ -65,6 +65,8 @@ pub(crate) use crate::executor_guardrail::{
 };
 use crate::{AgentConfigurationError, instruction_pointer::AgentKind};
 
+const MAX_TOOL_CALLS_PER_RESPONSE: usize = 16;
+
 #[derive(Clone, Copy)]
 pub(crate) struct FamilyLoopPolicy {
     pub(crate) instructions: &'static str,
@@ -833,6 +835,8 @@ impl AgentRuntime {
                     Some("AGENT_RESPONSE_LIMIT")
                 } else if !supports_tool_calls && !turn.tool_calls.is_empty() {
                     Some("AGENT_UNSUPPORTED_BACKEND_TOOL_CALL")
+                } else if turn.tool_calls.len() > MAX_TOOL_CALLS_PER_RESPONSE {
+                    Some("AGENT_TOOL_BATCH_LIMIT")
                 } else {
                     match turn.response.finish_reason {
                         FinishReason::Length => Some("LLM_OUTPUT_TRUNCATED"),
@@ -953,8 +957,8 @@ impl AgentRuntime {
                     }
                 }
             }
-            if turn.tool_calls.len() > 16 {
-                for call in turn.tool_calls.iter().take(16) {
+            if turn.tool_calls.len() > MAX_TOOL_CALLS_PER_RESPONSE {
+                for call in turn.tool_calls.iter().take(MAX_TOOL_CALLS_PER_RESPONSE) {
                     append_tool_audit_event(
                         self.audit.as_deref(),
                         audit_context,
