@@ -958,15 +958,46 @@ impl AgentRuntime {
                 };
                 match decision {
                     StopDecision::Complete => {
-                        if !control.complete_if_no_pending_steering(|| {
-                            validate_structured_response(
+                        let mut final_validation_error = None;
+                        let completion = control.complete_if_no_pending_steering(|| {
+                            let validation = validate_structured_response(
                                 request.response_schema.as_ref(),
                                 &turn.response.content,
-                            )?;
-                            crate::executor_guardrail::validate_final_response_content(
-                                &turn.response.content,
                             )
-                        })? {
+                            .and_then(|()| {
+                                crate::executor_guardrail::validate_final_response_content(
+                                    &turn.response.content,
+                                )
+                            });
+                            if let Err(error) = &validation {
+                                final_validation_error = Some(error.code.clone());
+                            }
+                            validation
+                        });
+                        if let Err(error) = &completion {
+                            if final_validation_error.as_deref() == Some(error.code.as_str()) {
+                                // Preserve the append-only receipt without charging usage twice.
+                                append_model_round_audit_event(
+                                    self.audit.as_deref(),
+                                    audit_context,
+                                    ModelRoundAudit {
+                                        backend_id,
+                                        backend_identity: &backend_identity,
+                                        model_id: &sampling.model_id,
+                                        model_request_id: &sampling.request_id,
+                                        model_round: step + 1,
+                                        reported_usage: None,
+                                        charged_usage: None,
+                                        cumulative_usage: Some(&usage),
+                                        usage_provenance: AgentModelUsageProvenance::Unavailable,
+                                        outcome: AgentModelRoundOutcome::ResponseRejected,
+                                        detail_code: Some(&error.code),
+                                    },
+                                )
+                                .await?;
+                            }
+                        }
+                        if !completion? {
                             if step + 1 == round_limit {
                                 return Err(fault("AGENT_STEP_BUDGET"));
                             }

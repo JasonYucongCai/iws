@@ -1175,6 +1175,51 @@ async fn direct_runtime_rejects_schema_mismatched_response() {
 }
 
 #[tokio::test]
+async fn final_response_rejections_are_recorded_after_model_round_receipt() {
+    let cases = [
+        (
+            r#"{"answer":42}"#,
+            Some(answer_schema()),
+            "LLM_OUTPUT_SCHEMA_MISMATCH",
+        ),
+        (" \n ", None, "AGENT_RESPONSE_EMPTY"),
+    ];
+
+    for (response_content, response_schema, expected_code) in cases {
+        let (runtime, mut manifest, mut backend, mut request) =
+            fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+        manifest.execution_budget.max_tokens = Some(u64::MAX);
+        backend.structured_output_supported = true;
+        backend.response_content = response_content.to_owned();
+        *backend.turns.lock().await = VecDeque::from([vec![]]);
+        request.response_schema = response_schema;
+        let audit = Arc::new(RecordingToolAuditStore::default());
+        let context = tool_audit_context();
+
+        let error = runtime
+            .with_audit_store(audit.clone())
+            .run_with_context(
+                request,
+                &manifest,
+                &backend,
+                "session-1",
+                TurnControl::default(),
+                &context,
+            )
+            .await
+            .expect_err("invalid final content must not complete the turn");
+
+        assert_eq!(error.code, expected_code);
+        let events = audit.model_events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].outcome, AgentModelRoundOutcome::ResponseReceived);
+        assert_eq!(events[1].outcome, AgentModelRoundOutcome::ResponseRejected);
+        assert_eq!(events[1].detail_code.as_deref(), Some(expected_code));
+        assert_eq!(events[1].charged_usage, None);
+    }
+}
+
+#[tokio::test]
 async fn direct_runtime_rejects_duplicate_keys_in_structured_response() {
     let (runtime, manifest, mut backend, mut request) =
         fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
@@ -1250,16 +1295,33 @@ async fn direct_runtime_defers_schema_validation_until_stop_hook_completes() {
     let runtime = runtime.with_hooks(Arc::new(ContinueOnceStopHook {
         calls: AtomicUsize::new(0),
     }));
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let context = tool_audit_context();
     let control = TurnControl::default();
 
     let response = runtime
-        .run(request, &manifest, &backend, "session", control.clone())
+        .with_audit_store(audit.clone())
+        .run_with_context(
+            request,
+            &manifest,
+            &backend,
+            "session",
+            control.clone(),
+            &context,
+        )
         .await
         .expect("stop-hook continuations are not final structured output");
 
     assert_eq!(response.content, r#"{"answer":"done"}"#);
     assert_eq!(backend.observed.lock().await.len(), 2);
     assert_eq!(control.state(), WorkflowState::Completed);
+    let events = audit.model_events();
+    assert_eq!(events.len(), 2);
+    assert!(
+        events
+            .iter()
+            .all(|event| event.outcome == AgentModelRoundOutcome::ResponseReceived)
+    );
 }
 
 #[tokio::test]
