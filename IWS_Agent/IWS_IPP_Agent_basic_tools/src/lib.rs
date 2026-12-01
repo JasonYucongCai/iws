@@ -134,6 +134,10 @@ pub enum ToolFault {
 pub trait ToolProvider: Send + Sync {
     fn descriptors(&self) -> &[ToolDescriptor];
 
+    fn begin_turn(&self, _session: &str) -> Result<Option<ToolTurn>, ToolFault> {
+        Ok(None)
+    }
+
     fn is_enabled(&self, _tool_id: &str) -> bool {
         true
     }
@@ -151,6 +155,21 @@ pub trait ToolProvider: Send + Sync {
 
     async fn completion_ready(&self, _scope: &str) -> bool {
         true
+    }
+}
+
+pub struct ToolTurn {
+    scope: String,
+    _lease: Box<dyn Send + Sync>,
+}
+
+impl ToolTurn {
+    pub fn new(scope: String, lease: impl Send + Sync + 'static) -> Self {
+        Self { scope, _lease: Box::new(lease) }
+    }
+
+    pub fn scope(&self) -> &str {
+        &self.scope
     }
 }
 

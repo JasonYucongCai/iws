@@ -308,11 +308,13 @@ impl AgentObject {
             response_schema: None,
         };
         let response = if let Some(runtime) = &self.runtime {
-            let scope = request
+            let session = request
                 .context
                 .correlation_id
                 .as_deref()
                 .unwrap_or(&model_request.request_id);
+            let tool_turn = runtime.begin_tool_turn(session)?;
+            let scope = tool_turn.as_ref().map_or(session, |turn| turn.scope());
             runtime
                 .run_admitted(
                     model_request.clone(),

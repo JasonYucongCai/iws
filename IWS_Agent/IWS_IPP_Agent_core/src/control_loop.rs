@@ -422,6 +422,15 @@ pub struct AgentRuntime {
 }
 
 impl AgentRuntime {
+    pub(crate) fn begin_tool_turn(
+        &self,
+        session: &str,
+    ) -> Result<Option<iws_agent_tools::ToolTurn>, ObjectFault> {
+        catch_unwind_call(|| self.tools.begin_turn(session))
+            .map_err(|_| fault("AGENT_TOOL_PROVIDER_PANICKED"))?
+            .map_err(|_| fault("AGENT_TOOL_SCOPE_UNAVAILABLE"))
+    }
+
     pub fn new(kind: AgentKind, mode: AgentMode, tools: Arc<dyn ToolProvider>) -> Self {
         let policy = match kind {
             AgentKind::Claude => crate::claude::control_loop::POLICY,

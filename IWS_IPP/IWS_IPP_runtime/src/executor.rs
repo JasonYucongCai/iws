@@ -13,7 +13,8 @@ use crate::ports::{
     PolicyFault, PolicyGuard, ProcessingObject,
 };
 use crate::records::{
-    DispatchMessage, ExecutionResult, InvocationContext, InvocationInput, ObjectRequest,
+    DispatchMessage, ExecutionResult, IncidenceId, InputOrigin, InvocationContext, InvocationInput,
+    ObjectRequest,
 };
 
 const FAILURE_FINALIZATION_TIMEOUT: Duration = Duration::from_secs(1);
@@ -75,6 +76,22 @@ impl Executor {
     /// Dropping this future or reaching its deadline does not roll back work already
     /// accepted by the audit store or dispatcher.
     pub async fn execute(&self, input: InvocationInput) -> Result<ExecutionResult, ExecuteFault> {
+        self.execute_with_incidence(input, None).await
+    }
+
+    pub(crate) async fn execute_continuation(
+        &self,
+        input: InvocationInput,
+        incidence: IncidenceId,
+    ) -> Result<ExecutionResult, ExecuteFault> {
+        self.execute_with_incidence(input, Some(incidence)).await
+    }
+
+    async fn execute_with_incidence(
+        &self,
+        input: InvocationInput,
+        incidence: Option<IncidenceId>,
+    ) -> Result<ExecutionResult, ExecuteFault> {
         let deadline = tokio::time::Instant::now()
             .checked_add(self.config.max_latency)
             .ok_or(ExecuteFault::Timeout)?;
@@ -95,6 +112,21 @@ impl Executor {
                 )
                 .await;
         }
+        if (input.context.source == InputOrigin::Internal) != incidence.is_some() {
+            return self
+                .finalize_failure(
+                    &input.context,
+                    AuditStage::Rejected,
+                    "IPP_INCIDENCE_MISMATCH",
+                    None,
+                    None,
+                    ExecuteFault::InvalidContext("incidence_mismatch".to_owned()),
+                )
+                .await;
+        }
+        let incidence = incidence.or_else(IncidenceId::allocate).ok_or_else(|| {
+            ExecuteFault::InvalidContext("incidence namespace exhausted".to_owned())
+        })?;
 
         let input_bytes =
             canonical_json(&input.payload).map_err(|_| ExecuteFault::IntegrityEncoding)?;
@@ -237,6 +269,7 @@ impl Executor {
         let dispatch = match tokio::time::timeout_at(
             deadline,
             self.dispatcher.dispatch(DispatchMessage {
+                incidence,
                 context: input.context.clone(),
                 payload: output.clone(),
                 encoded_payload: encoded_output,

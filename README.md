@@ -164,7 +164,7 @@ tools request human input rather than inventing it. Tool memory is family/sessio
 and volatile, separate from persisted chat history.
 
 Named agents load their family instructions at startup from the matching
-`<family>_prompt.md` in [the agent instructions folder](IWS_Agent/IWWS_IPP_Agent_instructions).
+`<family>_prompt.md` in [the agent instructions folder](IWS_Agent/IWS_IPP_and_Agent_instructions).
 The Markdown is added as trusted family instructions alongside the manifest's
 role. Restart the Rust service after editing it. Missing, blank, or oversized
 prompt files prevent the corresponding deployment from loading.

@@ -114,9 +114,9 @@ impl TurnActivities {
 
     /// Bounded, persisted snapshot of the turn for post-run inspection. Mirrors //DeepSeek-V4-flash
     /// the live activity shape so the UI can render it the same way. //DeepSeek-V4-flash
-    pub fn diagnostics(&self, session: &str) -> Value {
+    pub fn diagnostics(&self, session: &str, id: Uuid) -> Value {
         //DeepSeek-V4-flash
-        let Some(turn) = self.get(session) else {
+        let Some(turn) = self.get(session).filter(|turn| turn.id == id) else {
             //DeepSeek-V4-flash
             return json!({"model_round": 0, "tool_calls": 0, "notes": [], "events": []}); //DeepSeek-V4-flash
         }; //DeepSeek-V4-flash

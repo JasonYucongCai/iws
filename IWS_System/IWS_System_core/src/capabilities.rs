@@ -528,6 +528,10 @@ impl ToolProvider for CapabilityTools {
         &self.descriptors
     }
 
+    fn begin_turn(&self, session: &str) -> Result<Option<iws_agent_tools::ToolTurn>, ToolFault> {
+        self.inner.begin_turn(session)
+    }
+
     fn is_enabled(&self, id: &str) -> bool {
         match id {
             OCR | SPEAR => self.state.enabled(id),

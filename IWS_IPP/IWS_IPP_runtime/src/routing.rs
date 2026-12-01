@@ -16,7 +16,7 @@ use crate::ports::{
     ProcessingObject,
 };
 use crate::records::{
-    DispatchMessage, DispatchReceipt, ExecutionResult, InputOrigin, InvocationContext,
+    DispatchMessage, DispatchReceipt, ExecutionResult, IncidenceId, InputOrigin, InvocationContext,
     InvocationInput,
 };
 
@@ -234,7 +234,7 @@ struct RouterState {
     executors: RwLock<BTreeMap<String, Weak<Executor>>>,
     audit: Arc<dyn AuditStore>,
     capacity: Arc<Semaphore>,
-    pending: Mutex<HashSet<String>>,
+    pending: Mutex<HashSet<RouteKey>>,
     tasks: tokio::sync::Mutex<JoinSet<()>>,
     background_faults: std::sync::atomic::AtomicU64,
     limits: RoutingLimits,
@@ -242,7 +242,16 @@ struct RouterState {
 
 struct PendingRoute {
     router: Arc<RouterState>,
-    key: String,
+    key: RouteKey,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct RouteKey {
+    incidence: IncidenceId,
+    channel_id: String,
+    invocation_id: String,
+    edge_id: String,
+    correlation_id: Option<String>,
 }
 impl Drop for PendingRoute {
     fn drop(&mut self) {
@@ -281,13 +290,13 @@ impl OutputDispatcher for RoutingDispatcher {
             let permit = Arc::clone(&self.router.capacity)
                 .try_acquire_owned()
                 .map_err(|_| DispatchFault::Rejected)?;
-            let key = format!(
-                "{}:{}:{}:{}",
-                message.context.channel_id,
-                message.context.invocation_id,
-                edge.edge_id,
-                message.context.correlation_id.as_deref().unwrap_or("")
-            );
+            let key = RouteKey {
+                incidence: message.incidence,
+                channel_id: message.context.channel_id.clone(),
+                invocation_id: message.context.invocation_id.clone(),
+                edge_id: edge.edge_id.clone(),
+                correlation_id: message.context.correlation_id.clone(),
+            };
             if !self
                 .router
                 .pending
@@ -380,11 +389,14 @@ impl RouterState {
         let executor = self.executor(&edge.to.channel_id)?;
         let outcome = tokio::time::timeout(
             timeout,
-            executor.execute(InvocationInput {
-                context,
-                payload: message.payload,
-                expected_digest: None,
-            }),
+            executor.execute_continuation(
+                InvocationInput {
+                    context,
+                    payload: message.payload,
+                    expected_digest: None,
+                },
+                message.incidence,
+            ),
         )
         .await;
         let result = match outcome {
@@ -425,11 +437,14 @@ impl RouterState {
             if !matches!(
                 tokio::time::timeout(
                     timeout,
-                    callback.execute(InvocationInput {
-                        context,
-                        payload: result.output,
-                        expected_digest: None
-                    })
+                    callback.execute_continuation(
+                        InvocationInput {
+                            context,
+                            payload: result.output,
+                            expected_digest: None,
+                        },
+                        message.incidence,
+                    )
                 )
                 .await,
                 Ok(Ok(_))
@@ -668,7 +683,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn request_scoped_wait_does_not_block_unrelated_invocations() {
+    async fn request_scoped_roots_with_reused_ids_complete_independently() {
         let started = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let mut bindings = BTreeMap::new();
@@ -702,7 +717,12 @@ mod tests {
         let waiting_node = node.clone();
         let waiting = tokio::spawn(async move {
             waiting_node
-                .invoke("source", "waiting".to_owned(), None, json!({"wait": true}))
+                .invoke(
+                    "source",
+                    "same:turn".to_owned(),
+                    Some("same:conversation".to_owned()),
+                    json!({"wait": true}),
+                )
                 .await
         });
         tokio::time::timeout(Duration::from_secs(1), started.notified())
@@ -712,8 +732,8 @@ mod tests {
             Duration::from_secs(1),
             node.invoke(
                 "source",
-                "unrelated".to_owned(),
-                None,
+                "same:turn".to_owned(),
+                Some("same:conversation".to_owned()),
                 json!({"wait": false}),
             ),
         )
@@ -721,9 +741,11 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(fast.dispatch_receipts.len(), 1);
+        assert_eq!(fast.output, json!({"wait": false}));
         assert!(!waiting.is_finished());
         release.notify_one();
-        waiting.await.unwrap().unwrap();
+        assert_eq!(waiting.await.unwrap().unwrap().output, json!({"wait": true}));
+        assert!(node.router.pending.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

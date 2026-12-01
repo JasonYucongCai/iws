@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -48,6 +48,7 @@ pub struct SystemApplication {
     history: Arc<dyn ChatHistoryStore>,
     executor: Arc<Executor>,
     task_admission: Arc<tokio::sync::Semaphore>,
+    active_sessions: Arc<Mutex<BTreeSet<String>>>,
     node_id: Arc<str>,
     channel_id: Arc<str>,
     max_history_messages: u32,
@@ -63,6 +64,19 @@ pub struct SystemApplication {
     turn_activities: Arc<crate::turn_activity::TurnActivities>,
     system_settings_path: Option<Arc<std::path::PathBuf>>,
     guardrail_updates: Arc<tokio::sync::Mutex<()>>,
+}
+
+struct SessionAdmission {
+    active_sessions: Arc<Mutex<BTreeSet<String>>>,
+    session_id: String,
+}
+
+impl Drop for SessionAdmission {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.active_sessions.lock() {
+            active.remove(&self.session_id);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -88,6 +102,7 @@ impl SystemApplication {
             history,
             executor,
             task_admission: Arc::new(tokio::sync::Semaphore::new(DEFAULT_MAX_CONCURRENT_TASKS)),
+            active_sessions: Arc::default(),
             node_id: Arc::from(node_id),
             channel_id: Arc::from(channel_id),
             max_history_messages: 20,
@@ -147,6 +162,18 @@ impl SystemApplication {
         Arc::clone(&self.task_admission)
             .try_acquire_owned()
             .map_err(|_| UiApplicationError::CapacityExceeded)
+    }
+
+    fn admit_session(&self, session_id: &SessionId) -> Result<SessionAdmission, UiApplicationError> {
+        let session_id = session_id.as_str().to_owned();
+        let mut active = self.active_sessions.lock().map_err(|_| UiApplicationError::Unavailable)?;
+        if !active.insert(session_id.clone()) {
+            return Err(UiApplicationError::CapacityExceeded);
+        }
+        Ok(SessionAdmission {
+            active_sessions: Arc::clone(&self.active_sessions),
+            session_id,
+        })
     }
 
     pub fn with_runtime(
@@ -388,6 +415,7 @@ impl UiApplication for SystemApplication {
         let channel_id = channel.as_deref().unwrap_or(&self.channel_id);
         let executor = self.selected_executor(channel.as_deref(), model_profile_id.as_deref())?;
         let admission = self.admit_task()?;
+        let _session = self.admit_session(session_id)?;
         self.send_message_admitted(session_id, content, channel_id, executor, admission)
             .await
     }
@@ -414,6 +442,7 @@ impl UiApplication for SystemApplication {
         let channel_id = channel.as_deref().unwrap_or(&self.channel_id);
         let executor = self.selected_executor(channel.as_deref(), model_profile_id.as_deref())?;
         let admission = self.admit_task()?;
+        let _session = self.admit_session(session_id)?;
         self.execute_turn(
             session_id,
             content,
@@ -440,6 +469,7 @@ impl UiApplication for SystemApplication {
         )?;
         let guardrails = self.guardrails()?; //DeepSeek-V4-flash
         let admission = self.admit_task()?;
+        let _session = self.admit_session(session_id)?;
         let turn = self.turn_activities.begin(
             //DeepSeek-V4-flash
             session_id.as_str(),       //DeepSeek-V4-flash
@@ -591,6 +621,7 @@ impl SystemApplication {
                 Some(session_id) => session_id,
                 missing => missing.insert(self.create_session().await?.session_id),
             };
+            let _session = self.admit_session(session_id)?;
             let projects = self.history.list_projects().await.map_err(history_error)?;
             let project_id = if let Some(project_id) =
                 task.project_id.as_ref().filter(|project_id| {
@@ -859,7 +890,7 @@ impl SystemApplication {
             .map_err(history_error)?;
         // Persist the turn's thinking/tool trace against the assistant message so //DeepSeek-V4-flash
         // the UI can still expand it after the run finishes. //DeepSeek-V4-flash
-        let diagnostics = self.turn_activities.diagnostics(session_id.as_str()); //DeepSeek-V4-flash
+        let diagnostics = self.turn_activities.diagnostics(session_id.as_str(), turn_id);
         if let Err(error) =
             self //DeepSeek-V4-flash
                 .history //DeepSeek-V4-flash
@@ -1208,6 +1239,30 @@ mod tests {
             permission: PermissionMode::Manual,
             attachment: None,
         }
+    }
+
+    #[tokio::test]
+    async fn mixed_turn_ingress_rejects_same_session_and_releases_on_abort() {
+        let (_directory, application, backend) = admission_application(FinishReason::Stop, false).await;
+        let application = application.with_max_concurrent_tasks(2).unwrap();
+        let session = application.create_session().await.unwrap().session_id;
+        let other_session = application.create_session().await.unwrap().session_id;
+        let first = tokio::spawn({
+            let application = application.clone();
+            let session = session.clone();
+            async move { application.send_message(&session, "first".to_owned()).await }
+        });
+        tokio::time::timeout(Duration::from_secs(2), backend.started.notified()).await.unwrap();
+        let rejected = application
+            .send_guarded_turn(&session, "overlap".to_owned(), turn_options(uuid::Uuid::new_v4()))
+            .await;
+        assert!(matches!(rejected, Err(UiApplicationError::CapacityExceeded)));
+        assert_eq!(application.get_messages(&session, 10).await.unwrap().len(), 1);
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+        assert!(application.send_message(&other_session, "independent".to_owned()).await.is_ok());
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        assert!(application.send_message(&session, "after abort".to_owned()).await.is_ok());
     }
 
     #[tokio::test]

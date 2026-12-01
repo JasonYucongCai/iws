@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const INSTRUCTION_DIRECTORY: &str = "IWS_Agent/IWWS_IPP_Agent_instructions";
+pub const INSTRUCTION_DIRECTORY: &str = "IWS_Agent/IWS_IPP_and_Agent_instructions";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,10 +29,10 @@ impl AgentKind {
 
     pub const fn instructions(self) -> &'static str {
         match self {
-            Self::Claude => include_str!("../../IWWS_IPP_Agent_instructions/claude_prompt.md"),
-            Self::Codex => include_str!("../../IWWS_IPP_Agent_instructions/codex_prompt.md"),
-            Self::Copilot => include_str!("../../IWWS_IPP_Agent_instructions/copilot_prompt.md"),
-            Self::Grok => include_str!("../../IWWS_IPP_Agent_instructions/grok_prompt.md"),
+            Self::Claude => include_str!("../../IWS_IPP_and_Agent_instructions/claude_prompt.md"),
+            Self::Codex => include_str!("../../IWS_IPP_and_Agent_instructions/codex_prompt.md"),
+            Self::Copilot => include_str!("../../IWS_IPP_and_Agent_instructions/copilot_prompt.md"),
+            Self::Grok => include_str!("../../IWS_IPP_and_Agent_instructions/grok_prompt.md"),
         }
     }
 
@@ -123,6 +123,14 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn embedded_and_checkout_instructions_agree() {
+        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for family in AgentKind::ALL {
+            assert_eq!(family.load_instructions(&workspace).unwrap(), family.instructions());
+        }
     }
 
     #[test]
