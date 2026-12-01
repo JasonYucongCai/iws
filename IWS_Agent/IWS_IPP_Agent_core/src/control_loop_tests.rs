@@ -264,6 +264,40 @@ impl ModelBackend for DisableDuringResponseBackend {
     }
 }
 
+struct ChangeDescriptorDuringResponseBackend {
+    inner: ScriptedBackend,
+    changed: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl ModelBackend for ChangeDescriptorDuringResponseBackend {
+    fn backend_id(&self) -> &str {
+        self.inner.backend_id()
+    }
+
+    fn identity(&self) -> ModelBackendIdentity {
+        self.inner.identity()
+    }
+
+    fn capabilities(&self) -> BackendCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn max_output_tokens(&self) -> Option<u32> {
+        self.inner.max_output_tokens()
+    }
+
+    async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, ModelFault> {
+        self.inner.complete(request).await
+    }
+
+    async fn complete_turn(&self, turn: ModelTurn) -> Result<TurnResponse, ModelFault> {
+        let response = self.inner.complete_turn(turn).await?;
+        self.changed.store(true, Ordering::Release);
+        Ok(response)
+    }
+}
+
 struct DisableDuringAuthorizationHook {
     enabled: Arc<AtomicBool>,
 }
@@ -2292,6 +2326,78 @@ async fn descriptor_contract_drift_is_rejected_before_the_next_model_round() {
     assert_eq!(control.state(), WorkflowState::Failed);
     assert_eq!(backend.observed.lock().await.len(), 1);
     assert_eq!(invocations.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn descriptor_drift_during_model_response_is_rejected_before_dispatch() {
+    let (mut runtime, mut manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let descriptor = ToolDescriptor {
+        tool_id: "dynamic_read".to_owned(),
+        version: "1".to_owned(),
+        description: "A test read tool".to_owned(),
+        request_schema: json!({"type": "object"}),
+        result_schema: json!({"type": "object"}),
+        authority_scope: "read-only".to_owned(),
+        replay_policy: ReplayPolicy::Idempotent,
+    };
+    let mut updated_descriptor = descriptor.clone();
+    updated_descriptor.version = "2".to_owned();
+    let changed = Arc::new(AtomicBool::new(false));
+    let invocations = Arc::new(AtomicUsize::new(0));
+    runtime.tools = Arc::new(DriftingToolDescriptorProvider {
+        descriptors: vec![descriptor],
+        updated_descriptors: vec![updated_descriptor],
+        updated: Arc::clone(&changed),
+        invocations: Arc::clone(&invocations),
+    });
+    manifest.tool_contracts = vec![ToolContract {
+        tool_id: "dynamic_read".to_owned(),
+        version: "1".to_owned(),
+        request_schema_ref: "tool://dynamic_read/input".to_owned(),
+        result_schema_ref: "tool://dynamic_read/output".to_owned(),
+        authority_scope: "read-only".to_owned(),
+        replay_policy: ManifestReplay::Idempotent,
+    }];
+    *backend.turns.lock().await = VecDeque::from([vec![ToolCall {
+        call_id: "dynamic-call".to_owned(),
+        tool_id: "dynamic_read".to_owned(),
+        arguments: json!({}),
+    }]]);
+    let backend = ChangeDescriptorDuringResponseBackend {
+        inner: backend,
+        changed,
+    };
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let context = tool_audit_context();
+    let control = TurnControl::default();
+
+    let error = runtime
+        .with_audit_store(audit.clone())
+        .run_with_context(
+            request,
+            &manifest,
+            &backend,
+            "session",
+            control.clone(),
+            &context,
+        )
+        .await
+        .expect_err("a changed binding must be rejected before provider invocation");
+
+    assert_eq!(error.code, "AGENT_TOOL_BINDING_INVALID");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert_eq!(backend.inner.observed.lock().await.len(), 1);
+    assert_eq!(invocations.load(Ordering::Relaxed), 0);
+    let events = audit.events();
+    assert_eq!(
+        events.last().map(|event| event.status),
+        Some(AgentToolAuditStatus::Rejected)
+    );
+    assert_eq!(
+        events.last().and_then(|event| event.detail_code.as_deref()),
+        Some("AGENT_TOOL_BINDING_INVALID")
+    );
 }
 
 #[tokio::test]

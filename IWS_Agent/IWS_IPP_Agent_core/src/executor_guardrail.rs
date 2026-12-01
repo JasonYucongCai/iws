@@ -136,6 +136,20 @@ pub(crate) fn query_tool_enabled(
         .map_err(|_| fault("AGENT_TOOL_PROVIDER_PANICKED"))
 }
 
+fn validate_tool_descriptor_snapshot(
+    tools: &dyn ToolProvider,
+    expected: &ToolDescriptor,
+) -> Result<(), ObjectFault> {
+    let descriptors = query_tool_descriptors(tools)?;
+    let mut matching = descriptors
+        .iter()
+        .filter(|descriptor| descriptor.tool_id == expected.tool_id);
+    if matching.next() != Some(expected) || matching.next().is_some() {
+        return Err(fault("AGENT_TOOL_BINDING_INVALID"));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_model_backend_identity(
     backend_id: &str,
     identity: &ModelBackendIdentity,
@@ -792,6 +806,10 @@ impl ToolRouting<'_> {
                 .await?;
                 return Err(error);
             }
+        }
+        if let Err(error) = validate_tool_descriptor_snapshot(self.tools, descriptor) {
+            self.finished_with_error(&audit_call, &error.code).await?;
+            return Err(error);
         }
         let tools = self.tools;
         let scope = self.scope;
