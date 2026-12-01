@@ -38,6 +38,7 @@ pub(crate) const MAX_AGENT_IDENTIFIER_BYTES: usize = 1_024;
 pub(crate) const MAX_MODEL_CONTINUATION_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_MODEL_TOOL_DEFINITION_BYTES: usize = MAX_MODEL_CONTINUATION_BYTES;
 pub(crate) const MAX_TOOL_SCHEMA_BYTES: usize = MAX_MODEL_TOOL_DEFINITION_BYTES;
+pub(crate) const MAX_TOOL_SCHEMA_CATALOG_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_MODEL_CONTEXT_BYTES: usize = 8 * 1024 * 1024;
 // Reserve an allowance for provider message framing not represented by text bytes.
 const PROMPT_MESSAGE_OVERHEAD_TOKENS: u64 = 4;
@@ -879,6 +880,7 @@ pub(crate) fn validate_tool_bindings(
             "tool results must be declared untrusted".to_owned(),
         ));
     }
+    let mut remaining_schema_bytes = MAX_TOOL_SCHEMA_CATALOG_BYTES;
     for contract in &manifest.tool_contracts {
         if contract.tool_id.len() > MAX_TOOL_ID_BYTES {
             return Err(AgentConfigurationError(format!(
@@ -919,8 +921,18 @@ pub(crate) fn validate_tool_bindings(
                 contract.tool_id
             )));
         }
-        validate_bound_tool_schema(&descriptor.request_schema, &contract.tool_id, "request")?;
-        validate_bound_tool_schema(&descriptor.result_schema, &contract.tool_id, "result")?;
+        validate_bound_tool_schema(
+            &descriptor.request_schema,
+            &contract.tool_id,
+            "request",
+            &mut remaining_schema_bytes,
+        )?;
+        validate_bound_tool_schema(
+            &descriptor.result_schema,
+            &contract.tool_id,
+            "result",
+            &mut remaining_schema_bytes,
+        )?;
     }
     Ok(())
 }
@@ -938,17 +950,31 @@ fn validate_bound_tool_schema(
     schema: &serde_json::Value,
     tool_id: &str,
     direction: &str,
+    remaining_catalog_bytes: &mut usize,
 ) -> Result<(), AgentConfigurationError> {
-    encode_bounded_json(schema, MAX_TOOL_SCHEMA_BYTES, "AGENT_TOOL_SCHEMA_LIMIT").map_err(
-        |error| {
-            let reason = if error.code == "AGENT_TOOL_SCHEMA_LIMIT" {
-                format!("exceeds the {MAX_TOOL_SCHEMA_BYTES}-byte limit")
-            } else {
-                "could not be encoded".to_owned()
-            };
-            AgentConfigurationError(format!("tool {tool_id} {direction} schema {reason}"))
-        },
-    )?;
+    let catalog_limit_applies = *remaining_catalog_bytes < MAX_TOOL_SCHEMA_BYTES;
+    let schema_byte_limit = MAX_TOOL_SCHEMA_BYTES.min(*remaining_catalog_bytes);
+    let schema_limit_code = if catalog_limit_applies {
+        "AGENT_TOOL_SCHEMA_CATALOG_LIMIT"
+    } else {
+        "AGENT_TOOL_SCHEMA_LIMIT"
+    };
+    let schema_bytes = {
+        let encoded =
+            encode_bounded_json(schema, schema_byte_limit, schema_limit_code).map_err(|error| {
+                let reason = match error.code.as_str() {
+                    "AGENT_TOOL_SCHEMA_LIMIT" => {
+                        format!("exceeds the {MAX_TOOL_SCHEMA_BYTES}-byte limit")
+                    }
+                    "AGENT_TOOL_SCHEMA_CATALOG_LIMIT" => {
+                        format!("exceeds the aggregate {MAX_TOOL_SCHEMA_CATALOG_BYTES}-byte limit")
+                    }
+                    _ => "could not be encoded".to_owned(),
+                };
+                AgentConfigurationError(format!("tool {tool_id} {direction} schema {reason}"))
+            })?;
+        encoded.len()
+    };
     if let Err(issue) = validate_payload(schema, &serde_json::Value::Null)
         && issue.path == "$schema"
     {
@@ -956,6 +982,14 @@ fn validate_bound_tool_schema(
             "tool {tool_id} {direction} schema is invalid"
         )));
     }
+    *remaining_catalog_bytes = (*remaining_catalog_bytes)
+        .checked_sub(schema_bytes)
+        .ok_or_else(|| {
+            AgentConfigurationError(format!(
+                "tool {tool_id} {direction} schema exceeds the aggregate \
+                 {MAX_TOOL_SCHEMA_CATALOG_BYTES}-byte limit"
+            ))
+        })?;
     Ok(())
 }
 

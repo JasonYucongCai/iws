@@ -2557,6 +2557,82 @@ async fn oversized_bound_tool_schema_fails_before_model_or_tool_execution() {
 }
 
 #[tokio::test]
+async fn aggregate_tool_schema_limit_accepts_exact_limit_and_rejects_one_byte_over() {
+    let (mut runtime, mut manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let template_descriptor = runtime.tools.descriptors()[0].clone();
+    let template_contract = manifest
+        .tool_contracts
+        .iter()
+        .find(|contract| contract.tool_id == template_descriptor.tool_id)
+        .expect("fixture manifest binds its first descriptor")
+        .clone();
+    let schema_count = 4;
+    let request_schema = json!({});
+    let request_schema_bytes = serde_json::to_vec(&request_schema).unwrap().len();
+    let result_schema_overhead = serde_json::to_vec(&json!({"$comment": ""})).unwrap().len();
+    let result_comment_bytes = (crate::executor_guardrail::MAX_TOOL_SCHEMA_CATALOG_BYTES
+        - schema_count * (request_schema_bytes + result_schema_overhead))
+        / schema_count;
+    assert_eq!(
+        schema_count * (request_schema_bytes + result_schema_overhead + result_comment_bytes),
+        crate::executor_guardrail::MAX_TOOL_SCHEMA_CATALOG_BYTES
+    );
+    assert!(
+        result_schema_overhead + result_comment_bytes < MAX_TOOL_SCHEMA_BYTES,
+        "each individual schema remains below its existing limit"
+    );
+
+    let mut descriptors = Vec::with_capacity(schema_count);
+    let mut contracts = Vec::with_capacity(schema_count);
+    for index in 0..schema_count {
+        let tool_id = format!("schema-limit-{index}");
+        let mut descriptor = template_descriptor.clone();
+        descriptor.tool_id = tool_id.clone();
+        descriptor.request_schema = request_schema.clone();
+        descriptor.result_schema = json!({"$comment": "x".repeat(result_comment_bytes)});
+
+        let mut contract = template_contract.clone();
+        contract.tool_id = tool_id.clone();
+        contract.request_schema_ref = format!("tool://{tool_id}/input");
+        contract.result_schema_ref = format!("tool://{tool_id}/output");
+        descriptors.push(descriptor);
+        contracts.push(contract);
+    }
+    manifest.tool_contracts = contracts;
+    let invocations = Arc::new(AtomicUsize::new(0));
+    runtime.tools = Arc::new(RecordingDescriptorToolProvider {
+        descriptors: descriptors.clone(),
+        invocations: Arc::clone(&invocations),
+    });
+
+    runtime
+        .validate(&manifest)
+        .expect("a bound schema catalog exactly at the byte limit remains valid");
+
+    descriptors[0].result_schema = json!({"$comment": "x".repeat(result_comment_bytes + 1)});
+    runtime.tools = Arc::new(RecordingDescriptorToolProvider {
+        descriptors,
+        invocations: Arc::clone(&invocations),
+    });
+    let validation_error = runtime
+        .validate(&manifest)
+        .expect_err("one byte over the catalog limit must fail configuration validation");
+    assert!(validation_error.0.contains("aggregate"));
+
+    let control = TurnControl::default();
+    let error = runtime
+        .run(request, &manifest, &backend, "session", control.clone())
+        .await
+        .expect_err("over-limit bound schemas must fail before model execution");
+
+    assert_eq!(error.code, "AGENT_TOOL_BINDING_INVALID");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert!(backend.observed.lock().await.is_empty());
+    assert_eq!(invocations.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn unresolved_tool_schema_references_fail_before_backend_execution() {
     let (runtime, mut manifest, backend, request) =
         fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
