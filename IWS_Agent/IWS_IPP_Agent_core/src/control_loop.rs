@@ -860,6 +860,27 @@ impl AgentRuntime {
                             }),
                     }
                 };
+            let next_actions =
+                reserve_tool_action_batch(actions, turn.tool_calls.len(), action_limit);
+            let tool_call_error = if !budget_exceeded
+                && response_detail_code.is_none()
+                && !turn.tool_calls.is_empty()
+                && turn.tool_calls.len() <= MAX_TOOL_CALLS_PER_RESPONSE
+                && next_actions.is_ok()
+            {
+                validate_tool_call_batch(
+                    &turn.tool_calls,
+                    &allowed,
+                    &mut call_ids,
+                    &mut repeats,
+                    self.policy.repetition_limit,
+                )
+                .err()
+            } else {
+                None
+            };
+            let response_detail_code = response_detail_code
+                .or_else(|| tool_call_error.as_ref().map(|error| error.code.as_str()));
             let outcome = if budget_exceeded {
                 AgentModelRoundOutcome::BudgetRejected
             } else if response_detail_code.is_some() {
@@ -988,30 +1009,23 @@ impl AgentRuntime {
                 }
                 return Err(fault("AGENT_TOOL_BATCH_LIMIT"));
             }
-            let next_actions =
-                match reserve_tool_action_batch(actions, turn.tool_calls.len(), action_limit) {
-                    Ok(next_actions) => next_actions,
-                    Err(error) => {
-                        for call in &turn.tool_calls {
-                            append_tool_audit_event(
-                                self.audit.as_deref(),
-                                audit_context,
-                                call,
-                                AgentToolAuditStatus::Rejected,
-                                Some(&error.code),
-                            )
-                            .await?;
-                        }
-                        return Err(error);
+            let next_actions = match next_actions {
+                Ok(next_actions) => next_actions,
+                Err(error) => {
+                    for call in &turn.tool_calls {
+                        append_tool_audit_event(
+                            self.audit.as_deref(),
+                            audit_context,
+                            call,
+                            AgentToolAuditStatus::Rejected,
+                            Some(&error.code),
+                        )
+                        .await?;
                     }
-                };
-            if let Err(error) = validate_tool_call_batch(
-                &turn.tool_calls,
-                &allowed,
-                &mut call_ids,
-                &mut repeats,
-                self.policy.repetition_limit,
-            ) {
+                    return Err(error);
+                }
+            };
+            if let Some(error) = tool_call_error {
                 let status = if error.code == "AGENT_TOOL_NOT_AUTHORIZED" {
                     AgentToolAuditStatus::AuthorizationDenied
                 } else {

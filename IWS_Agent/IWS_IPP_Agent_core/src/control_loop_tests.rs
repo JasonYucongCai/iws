@@ -3603,6 +3603,72 @@ async fn over_limit_tool_batch_is_rejected_in_model_round_audit_before_dispatch(
 }
 
 #[tokio::test]
+async fn invalid_tool_proposals_are_rejected_in_model_round_audit_before_dispatch() {
+    let cases = [
+        (
+            ToolCall {
+                call_id: "unbound-call".to_owned(),
+                tool_id: "unbound_tool".to_owned(),
+                arguments: json!({}),
+            },
+            "AGENT_TOOL_NOT_AUTHORIZED",
+            AgentToolAuditStatus::AuthorizationDenied,
+        ),
+        (
+            ToolCall {
+                call_id: "invalid-arguments".to_owned(),
+                tool_id: "memory_read".to_owned(),
+                arguments: json!({"key": 7}),
+            },
+            "AGENT_TOOL_ARGUMENTS",
+            AgentToolAuditStatus::Rejected,
+        ),
+    ];
+
+    for (call, expected_code, expected_status) in cases {
+        let (mut runtime, manifest, backend, mut request) =
+            fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+        request.request_id = "invocation-1".to_owned();
+        *backend.turns.lock().await = VecDeque::from([vec![call]]);
+
+        let descriptors = runtime.tools.descriptors().to_vec();
+        let invocations = Arc::new(AtomicUsize::new(0));
+        runtime.tools = Arc::new(RecordingDescriptorToolProvider {
+            descriptors,
+            invocations: Arc::clone(&invocations),
+        });
+        let audit = Arc::new(RecordingToolAuditStore::default());
+        let context = tool_audit_context();
+        let error = runtime
+            .with_audit_store(audit.clone())
+            .run_with_context(
+                request,
+                &manifest,
+                &backend,
+                "session-1",
+                TurnControl::default(),
+                &context,
+            )
+            .await
+            .expect_err("invalid tool proposals must be rejected");
+
+        assert_eq!(error.code, expected_code);
+        assert_eq!(invocations.load(Ordering::Relaxed), 0);
+        let model_events = audit.model_events();
+        assert_eq!(model_events.len(), 1);
+        assert_eq!(
+            model_events[0].outcome,
+            AgentModelRoundOutcome::ResponseRejected
+        );
+        assert_eq!(model_events[0].detail_code.as_deref(), Some(expected_code));
+        let tool_events = audit.events();
+        assert_eq!(tool_events.len(), 1);
+        assert_eq!(tool_events[0].status, expected_status);
+        assert_eq!(tool_events[0].detail_code.as_deref(), Some(expected_code));
+    }
+}
+
+#[tokio::test]
 async fn denied_tool_authorization_is_audited_without_invoking_the_tool() {
     let (mut runtime, manifest, backend, request) =
         fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
