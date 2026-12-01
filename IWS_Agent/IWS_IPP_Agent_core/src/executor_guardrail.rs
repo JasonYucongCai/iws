@@ -831,13 +831,13 @@ impl ToolRouting<'_> {
         let content = match encode_tool_result(&result) {
             Ok(content) => content,
             Err(error) => {
-                self.finished_with_error(&audit_call, &error.code).await?;
+                self.finished_with_unknown(&audit_call, &error.code).await?;
                 return Err(error);
             }
         };
         if !is_error && validate_payload(&descriptor.result_schema, &result).is_err() {
             let error = fault("AGENT_TOOL_RESULT_SCHEMA");
-            self.finished_with_error(&audit_call, &error.code).await?;
+            self.finished_with_unknown(&audit_call, &error.code).await?;
             return Err(error);
         }
         let (status, detail_code) = if is_error {

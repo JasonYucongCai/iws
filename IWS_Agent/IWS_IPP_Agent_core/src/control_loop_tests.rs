@@ -4257,11 +4257,7 @@ async fn panicking_observer_finished_does_not_skip_terminal_tool_audit() {
             vec![
                 AgentToolAuditStatus::AuthorizationAllowed,
                 AgentToolAuditStatus::Started,
-                if provider_panics {
-                    AgentToolAuditStatus::OutcomeUnknown
-                } else {
-                    AgentToolAuditStatus::Rejected
-                },
+                AgentToolAuditStatus::OutcomeUnknown,
             ]
         );
         assert_eq!(
@@ -4320,6 +4316,63 @@ async fn rejected_tool_results_report_failed_observer_completion() {
                 .expect("observer result lock"),
             vec![json!({"error": expected_code})]
         );
+    }
+}
+
+#[tokio::test]
+async fn post_dispatch_tool_result_rejections_record_unknown_audit_outcomes() {
+    let cases = [
+        (
+            json!({"requires_input": true, "question": 42}),
+            "AGENT_TOOL_RESULT_SCHEMA",
+        ),
+        (
+            json!({"requires_input": true, "question": "x".repeat(65_536)}),
+            "AGENT_TOOL_RESULT_LIMIT",
+        ),
+    ];
+
+    for (result, expected_code) in cases {
+        let (mut runtime, manifest, backend, mut request) =
+            fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
+        request.request_id = "invocation-1".to_owned();
+        runtime.tools = Arc::new(MalformedResultProvider {
+            inner: Arc::clone(&runtime.tools),
+            tool_id: "ask_questions".to_owned(),
+            result,
+        });
+        let audit = Arc::new(RecordingToolAuditStore::default());
+        let control = TurnControl::default();
+        let context = tool_audit_context();
+
+        let error = runtime
+            .with_audit_store(audit.clone())
+            .run_with_context(
+                request,
+                &manifest,
+                &backend,
+                "session-1",
+                control.clone(),
+                &context,
+            )
+            .await
+            .expect_err("invalid post-dispatch results fail the Agent turn");
+
+        assert_eq!(error.code, expected_code);
+        assert_eq!(control.state(), WorkflowState::Failed);
+        let events = audit.events();
+        assert_eq!(
+            events.iter().map(|event| event.status).collect::<Vec<_>>(),
+            vec![
+                AgentToolAuditStatus::AuthorizationAllowed,
+                AgentToolAuditStatus::Started,
+                AgentToolAuditStatus::OutcomeUnknown,
+            ]
+        );
+        assert_eq!(events[2].detail_code.as_deref(), Some(expected_code));
+        let serialized = serde_json::to_string(&events).expect("audit events serialize");
+        assert!(!serialized.contains("requires_input"));
+        assert!(!serialized.contains("\"question\""));
     }
 }
 
