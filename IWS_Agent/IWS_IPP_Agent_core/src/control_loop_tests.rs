@@ -5448,6 +5448,82 @@ async fn turn_observer_sets_an_action_limit_independent_of_model_rounds() {
 }
 
 #[tokio::test]
+async fn action_budget_rejection_is_recorded_in_model_round_audit() {
+    let (runtime, mut manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    manifest.execution_budget.max_steps = 3;
+    manifest.execution_budget.max_tokens = Some(u64::MAX);
+    *backend.turns.lock().await = VecDeque::from([
+        vec![ToolCall {
+            call_id: "call-1".to_owned(),
+            tool_id: "memory_read".to_owned(),
+            arguments: json!({"key": "first"}),
+        }],
+        vec![ToolCall {
+            call_id: "call-2".to_owned(),
+            tool_id: "memory_read".to_owned(),
+            arguments: json!({"key": "second"}),
+        }],
+    ]);
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let context = tool_audit_context();
+
+    let error = TURN_OBSERVER
+        .scope(
+            Arc::new(ActionLimit(1)),
+            runtime.with_audit_store(audit.clone()).run_with_context(
+                request,
+                &manifest,
+                &backend,
+                "session-1",
+                TurnControl::default(),
+                &context,
+            ),
+        )
+        .await
+        .expect_err("the second proposal exceeds the action budget");
+
+    assert_eq!(error.code, "AGENT_ACTION_BUDGET");
+    let events = audit.model_events();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].outcome, AgentModelRoundOutcome::ResponseReceived);
+    assert_eq!(events[1].outcome, AgentModelRoundOutcome::BudgetRejected);
+    assert_eq!(
+        events[1].detail_code.as_deref(),
+        Some("AGENT_ACTION_BUDGET")
+    );
+}
+
+#[tokio::test]
+async fn observation_step_budget_rejection_is_recorded_in_model_round_audit() {
+    let (runtime, mut manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    manifest.execution_budget.max_steps = 1;
+    manifest.execution_budget.max_tokens = Some(u64::MAX);
+    let audit = Arc::new(RecordingToolAuditStore::default());
+    let context = tool_audit_context();
+
+    let error = runtime
+        .with_audit_store(audit.clone())
+        .run_with_context(
+            request,
+            &manifest,
+            &backend,
+            "session-1",
+            TurnControl::default(),
+            &context,
+        )
+        .await
+        .expect_err("the final round cannot dispatch an unobservable tool result");
+
+    assert_eq!(error.code, "AGENT_STEP_BUDGET");
+    let events = audit.model_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].outcome, AgentModelRoundOutcome::BudgetRejected);
+    assert_eq!(events[0].detail_code.as_deref(), Some("AGENT_STEP_BUDGET"));
+}
+
+#[tokio::test]
 async fn tool_calls_run_when_a_result_observation_step_remains() {
     let (runtime, mut manifest, backend, request) =
         fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;

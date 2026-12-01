@@ -881,17 +881,24 @@ impl AgentRuntime {
             };
             let response_detail_code = response_detail_code
                 .or_else(|| tool_call_error.as_ref().map(|error| error.code.as_str()));
+            let action_budget_error = next_actions.as_ref().err().map(|error| error.code.as_str());
+            let observation_step_budget_error = (!turn.tool_calls.is_empty()
+                && step + 1 == round_limit)
+                .then_some("AGENT_STEP_BUDGET");
+            let budget_rejection_code = action_budget_error.or(observation_step_budget_error);
             let outcome = if budget_exceeded {
                 AgentModelRoundOutcome::BudgetRejected
             } else if response_detail_code.is_some() {
                 AgentModelRoundOutcome::ResponseRejected
+            } else if budget_rejection_code.is_some() {
+                AgentModelRoundOutcome::BudgetRejected
             } else {
                 AgentModelRoundOutcome::ResponseReceived
             };
             let detail_code = if budget_exceeded {
                 Some("AGENT_TOKEN_BUDGET")
             } else {
-                response_detail_code
+                response_detail_code.or(budget_rejection_code)
             };
             append_model_round_audit_event(
                 self.audit.as_deref(),
