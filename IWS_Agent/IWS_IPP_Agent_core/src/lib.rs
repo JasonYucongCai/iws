@@ -51,6 +51,7 @@ impl AgentObject {
         model_id: impl Into<String>,
         backend: Arc<dyn ModelBackend>,
     ) -> Result<Self, AgentConfigurationError> {
+        executor_guardrail::validate_tool_contract_count(&manifest)?;
         manifest
             .validate()
             .map_err(|error| AgentConfigurationError(error.to_string()))?;

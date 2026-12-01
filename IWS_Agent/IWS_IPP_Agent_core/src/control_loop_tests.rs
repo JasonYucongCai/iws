@@ -1300,6 +1300,46 @@ async fn direct_runtime_rejects_invalid_manifest_before_backend_call() {
 }
 
 #[tokio::test]
+async fn direct_runtime_rejects_oversized_tool_contract_list_before_backend_call() {
+    let (runtime, mut manifest, backend, request) =
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;
+    let contract = manifest.tool_contracts[0].clone();
+    let contracts = |count: usize| {
+        (0..count)
+            .map(|index| ToolContract {
+                tool_id: format!("tool-{index}"),
+                ..contract.clone()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let mut exact_limit_manifest = manifest.clone();
+    exact_limit_manifest.tool_contracts = contracts(MAX_TOOL_DESCRIPTOR_COUNT);
+    assert!(exact_limit_manifest.validate().is_ok());
+    assert!(crate::executor_guardrail::validate_tool_contract_count(&exact_limit_manifest).is_ok());
+
+    manifest.tool_contracts = contracts(MAX_TOOL_DESCRIPTOR_COUNT + 1);
+    let validation_error = runtime
+        .validate(&manifest)
+        .expect_err("oversized tool contract lists must fail before descriptor binding");
+    assert!(
+        validation_error
+            .0
+            .contains(&MAX_TOOL_DESCRIPTOR_COUNT.to_string())
+    );
+
+    let control = TurnControl::default();
+    let error = runtime
+        .run(request, &manifest, &backend, "session", control.clone())
+        .await
+        .expect_err("oversized tool contract lists must fail manifest validation");
+
+    assert_eq!(error.code, "AGENT_MANIFEST_INVALID");
+    assert_eq!(control.state(), WorkflowState::Failed);
+    assert!(backend.observed.lock().await.is_empty());
+}
+
+#[tokio::test]
 async fn direct_runtime_rejects_zero_output_limit_before_backend_call() {
     let (runtime, manifest, mut backend, mut request) =
         fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await;

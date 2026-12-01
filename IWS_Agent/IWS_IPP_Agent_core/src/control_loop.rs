@@ -46,6 +46,7 @@ use crate::executor_guardrail::{
     validate_structured_response_schema,
     validate_tool_bindings,
     validate_tool_call_batch, //DeepSeek-V4-flash
+    validate_tool_contract_count,
 }; //DeepSeek-V4-flash
 #[cfg(test)]
 use crate::executor_guardrail::{
@@ -438,6 +439,7 @@ impl AgentRuntime {
     }
 
     pub fn validate(&self, manifest: &AgentManifest) -> Result<(), AgentConfigurationError> {
+        validate_tool_contract_count(manifest)?;
         manifest
             .validate()
             .map_err(|error| AgentConfigurationError(error.to_string()))?;
@@ -499,7 +501,7 @@ impl AgentRuntime {
         audit_context: Option<&InvocationContext>,
         _admission: &TurnAdmissionGuard,
     ) -> Result<ModelResponse, ObjectFault> {
-        if manifest.validate().is_err() {
+        if validate_tool_contract_count(manifest).is_err() || manifest.validate().is_err() {
             let code = if control.fail_if_unsettled() {
                 "AGENT_CANCELLED"
             } else {

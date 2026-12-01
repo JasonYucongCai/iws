@@ -117,6 +117,17 @@ where
     .await
 }
 
+pub(crate) fn validate_tool_contract_count(
+    manifest: &AgentManifest,
+) -> Result<(), AgentConfigurationError> {
+    if manifest.tool_contracts.len() > MAX_TOOL_DESCRIPTOR_COUNT {
+        return Err(AgentConfigurationError(format!(
+            "tool contract count exceeds the Agent limit of {MAX_TOOL_DESCRIPTOR_COUNT}"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn query_tool_descriptors<'a>(
     tools: &'a dyn ToolProvider,
 ) -> Result<&'a [ToolDescriptor], ObjectFault> {
