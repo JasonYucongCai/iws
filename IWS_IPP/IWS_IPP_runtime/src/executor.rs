@@ -8,6 +8,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256, Sha512};
 use thiserror::Error;
 
+use crate::authorization::{ // iws-ipp use typed Executor authorization context 2026-12-02-12-27
+    AuthorizationRequest, BranchPath, GrantOperation, PolicyInvocation, ResourcePath, // iws-ipp build scoped operation requests 2026-12-02-12-27
+}; // iws-ipp pass typed runtime authority context to PolicyGuard 2026-12-02-12-27
 use crate::ports::{
     AuditEvent, AuditFault, AuditStage, AuditStore, DispatchFault, ObjectFault, OutputDispatcher,
     PolicyFault, PolicyGuard, ProcessingObject,
@@ -163,6 +166,7 @@ impl Executor {
                 )
                 .await;
         }
+        let is_root = incidence.is_none(); // iws-ipp bind grants only for independently admitted roots 2026-12-02-12-27
         let incidence = match incidence { // iws-incidence durable allocation 2026-12-01-22-14
             Some(admitted) => admitted, // iws-incidence durable allocation 2026-12-01-22-14
             None => tokio::time::timeout_at(deadline, self.audit.reserve_incidence()).await // iws-incidence durable allocation 2026-12-01-22-14
@@ -174,7 +178,7 @@ impl Executor {
             context.source_channel_id.as_deref(), context.edge_id.as_deref());
         use iws_ipp_incidence::Stage;
         record(Stage::Received);
-        let result = AUDIT_INCIDENCE.scope(Some(incidence.id().number()), self.run_guarded(input, incidence.clone(), deadline, &record)).await; // iws-incidence audit identity 2026-12-01-22-16
+        let result = AUDIT_INCIDENCE.scope(Some(incidence.id().number()), self.run_guarded(input, incidence.clone(), is_root, deadline, &record)).await; /* iws-ipp retain whether this Executor allocated the root grant 2026-12-02-12-27 */ // iws-incidence audit identity 2026-12-01-22-16
         record(if result.is_ok() { Stage::Completed } else { Stage::Failed });
         result
     }
@@ -183,6 +187,7 @@ impl Executor {
         &self,
         input: InvocationInput,
         incidence: Incidence,
+        is_root: bool, // iws-ipp distinguish root-grant binding from continuation 2026-12-02-12-27
         deadline: tokio::time::Instant,
         record: &(impl Fn(iws_ipp_incidence::Stage) + Sync),
     ) -> Result<ExecutionResult, ExecuteFault> {
@@ -219,38 +224,120 @@ impl Executor {
                 .await;
         }
 
-        match tokio::time::timeout_at(deadline, self.policy.authorize(&input.context)).await {
-            Ok(Ok(())) => record(Stage::Authorized),
-            Ok(Err(fault)) => {
-                record(Stage::PolicyDenied);
+        if is_root { // iws-ipp bind a trusted grant only for an independent root 2026-12-02-12-27
+            match tokio::time::timeout_at( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                deadline, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                self.policy.admit_root(incidence.id(), &input.context), // iws-ipp create the run-private root grant 2026-12-02-12-27
+            ) // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            .await // iws-ipp keep root policy admission within the invocation deadline 2026-12-02-12-27
+            { // iws-ipp handle root grant admission outcomes 2026-12-02-12-27
+                Ok(Ok(())) => {} // iws-ipp proceed after trusted root grant binding 2026-12-02-12-27
+                Ok(Err(fault)) => { // iws-ipp reject a root whose grant cannot be bound 2026-12-02-12-27
+                    record(Stage::PolicyDenied); // iws-ipp trace root grant admission denial 2026-12-02-12-27
+                    let code = match &fault { // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                        PolicyFault::Denied | PolicyFault::GrantDenied(_) => "IPP_POLICY_DENIED", // iws-ipp use a stable policy-denial code 2026-12-02-12-27
+                        PolicyFault::Unavailable => "IPP_POLICY_UNAVAILABLE", // iws-ipp distinguish policy availability failures 2026-12-02-12-27
+                    }; // iws-ipp finish root policy error mapping 2026-12-02-12-27
+                    return self // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                        .finalize_failure( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                            &input.context, // iws-ipp audit the rejected root admission 2026-12-02-12-27
+                            AuditStage::PolicyDenied, // iws-ipp record the root grant denial stage 2026-12-02-12-27
+                            code, // iws-ipp preserve the mapped policy fault 2026-12-02-12-27
+                            Some(input_digest), // iws-ipp retain the validated input digest 2026-12-02-12-27
+                            None, // iws-ipp record no Object output on admission failure 2026-12-02-12-27
+                            ExecuteFault::Policy(fault), // iws-ipp return the typed policy failure 2026-12-02-12-27
+                        ) // iws-ipp finalize root grant denial 2026-12-02-12-27
+                        .await; // iws-ipp wait for bounded failure evidence 2026-12-02-12-27
+                } // iws-ipp finish root grant denial handling 2026-12-02-12-27
+                Err(_) => { // iws-ipp reject root admission that exceeded its deadline 2026-12-02-12-27
+                    return self // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                        .finalize_failure( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                            &input.context, // iws-ipp audit the timed-out root admission 2026-12-02-12-27
+                            AuditStage::PolicyDenied, // iws-ipp record the root grant timeout stage 2026-12-02-12-27
+                            "IPP_POLICY_TIMEOUT", // iws-ipp preserve a stable timeout reason 2026-12-02-12-27
+                            Some(input_digest), // iws-ipp retain the validated input digest 2026-12-02-12-27
+                            None, // iws-ipp record no Object output on admission timeout 2026-12-02-12-27
+                            ExecuteFault::Timeout, // iws-ipp return the typed execution timeout 2026-12-02-12-27
+                        ) // iws-ipp finalize root grant timeout 2026-12-02-12-27
+                        .await; // iws-ipp wait for bounded failure evidence 2026-12-02-12-27
+                } // iws-ipp finish root grant timeout handling 2026-12-02-12-27
+            } // iws-ipp finish root grant admission 2026-12-02-12-27
+        } // iws-ipp finish root-only grant binding 2026-12-02-12-27
+
+        let authorization = AuthorizationRequest::new( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            BranchPath::root(), // iws-ipp use the root branch for this admitted invocation 2026-12-02-12-27
+            GrantOperation::Invoke, // iws-ipp authorize the current Object invocation 2026-12-02-12-27
+            ResourcePath::runtime_channel(&input.context.node_id, &input.context.channel_id), // iws-ipp scope invocation to its bound channel 2026-12-02-12-27
+        ); // iws-ipp build the trusted channel authorization request 2026-12-02-12-27
+        let policy_invocation = PolicyInvocation { // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            context: &input.context, // iws-ipp retain validated source context for compatible policies 2026-12-02-12-27
+            incidence: incidence.id(), // iws-ipp pass the Executor-owned incidence, not Object data 2026-12-02-12-27
+            authorization, // iws-ipp attach the typed operation and resource scope 2026-12-02-12-27
+        }; // iws-ipp build the trusted policy invocation for scoped grant checks 2026-12-02-12-27
+        let policy_evidence = match tokio::time::timeout_at( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            deadline, // iws-ipp share the invocation deadline with policy checks 2026-12-02-12-27
+            self.policy.authorize_request(&policy_invocation), // iws-ipp recheck the effective grant at use 2026-12-02-12-27
+        ) // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        .await // iws-ipp bound the scoped authorization wait 2026-12-02-12-27
+        { // iws-ipp map the scoped policy decision 2026-12-02-12-27
+            Ok(Ok(evidence)) => evidence, // iws-ipp preserve optional audit evidence for an allowed request 2026-12-02-12-27
+            Ok(Err(fault)) => { // iws-ipp prevent Object invocation after a denied grant 2026-12-02-12-27
+                record(Stage::PolicyDenied); // iws-ipp trace policy denial before returning 2026-12-02-12-27
                 let code = match &fault {
-                    PolicyFault::Denied => "IPP_POLICY_DENIED",
-                    PolicyFault::Unavailable => "IPP_POLICY_UNAVAILABLE",
-                };
+                    PolicyFault::Denied | PolicyFault::GrantDenied(_) => "IPP_POLICY_DENIED", // iws-ipp preserve the public denial code 2026-12-02-12-27
+                    PolicyFault::Unavailable => "IPP_POLICY_UNAVAILABLE", // iws-ipp expose policy unavailability separately 2026-12-02-12-27
+                }; // iws-ipp finish policy error mapping 2026-12-02-12-27
                 return self
                     .finalize_failure(
-                        &input.context,
-                        AuditStage::PolicyDenied,
-                        code,
-                        Some(input_digest),
-                        None,
-                        ExecuteFault::Policy(fault),
-                    )
-                    .await;
-            }
-            Err(_) => {
+                        &input.context, // iws-ipp persist the denied grant evidence 2026-12-02-12-27
+                        AuditStage::PolicyDenied, // iws-ipp record the policy denial stage 2026-12-02-12-27
+                        code, // iws-ipp preserve the stable policy failure code 2026-12-02-12-27
+                        Some(input_digest), // iws-ipp retain the validated input digest 2026-12-02-12-27
+                        None, // iws-ipp record no Object output on policy denial 2026-12-02-12-27
+                        ExecuteFault::Policy(fault), // iws-ipp return the typed policy failure 2026-12-02-12-27
+                    ) // iws-ipp finalize policy denial before Object processing 2026-12-02-12-27
+                    .await; // iws-ipp wait for bounded failure evidence 2026-12-02-12-27
+            } // iws-ipp finish scoped policy denial handling 2026-12-02-12-27
+            Err(_) => { // iws-ipp reject policy checks that exceed the deadline 2026-12-02-12-27
                 return self
                     .finalize_failure(
-                        &input.context,
-                        AuditStage::PolicyDenied,
-                        "IPP_POLICY_TIMEOUT",
-                        Some(input_digest),
-                        None,
-                        ExecuteFault::Timeout,
-                    )
-                    .await;
-            }
-        }
+                        &input.context, // iws-ipp audit the policy timeout 2026-12-02-12-27
+                        AuditStage::PolicyDenied, // iws-ipp record the policy timeout stage 2026-12-02-12-27
+                        "IPP_POLICY_TIMEOUT", // iws-ipp use the stable timeout code 2026-12-02-12-27
+                        Some(input_digest), // iws-ipp retain the validated input digest 2026-12-02-12-27
+                        None, // iws-ipp record no Object output on timeout 2026-12-02-12-27
+                        ExecuteFault::Timeout, // iws-ipp return the typed execution timeout 2026-12-02-12-27
+                    ) // iws-ipp finalize policy timeout 2026-12-02-12-27
+                    .await; // iws-ipp wait for bounded failure evidence 2026-12-02-12-27
+            } // iws-ipp finish policy timeout handling 2026-12-02-12-27
+        }; // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        if let Some(evidence) = policy_evidence { // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            let mut event = self.event( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                &input.context, // iws-ipp identify the authorized invocation 2026-12-02-12-27
+                AuditStage::PolicyAllowed, // iws-ipp append successful authorization evidence 2026-12-02-12-27
+                Some(input_digest.clone()), // iws-ipp link policy evidence to the input digest 2026-12-02-12-27
+                None, // iws-ipp record no Object output before authorization completes 2026-12-02-12-27
+                Some("IPP_GRANT_ALLOWED".to_owned()), // iws-ipp store a bounded stable allow code 2026-12-02-12-27
+            )?; // iws-ipp build the allow evidence event 2026-12-02-12-27
+            event.policy_evidence = Some(evidence); // iws-ipp persist policy version, scope, decision and reason 2026-12-02-12-27
+            if let Err(fault) = self.append_until(deadline, event).await { // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                let code = match &fault { // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                    ExecuteFault::Timeout => "IPP_POLICY_AUDIT_TIMEOUT", // iws-ipp distinguish bounded audit timeout 2026-12-02-12-27
+                    _ => "IPP_POLICY_AUDIT_FAILED", // iws-ipp fail closed on policy audit failure 2026-12-02-12-27
+                }; // iws-ipp finish authorization audit failure mapping 2026-12-02-12-27
+                return self // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                    .finalize_failure( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                        &input.context, // iws-ipp audit the aborted authorization path 2026-12-02-12-27
+                        AuditStage::Rejected, // iws-ipp record failure before Object invocation 2026-12-02-12-27
+                        code, // iws-ipp preserve the stable audit failure code 2026-12-02-12-27
+                        Some(input_digest), // iws-ipp retain the validated input digest 2026-12-02-12-27
+                        None, // iws-ipp record no Object output when authorization audit fails 2026-12-02-12-27
+                        fault, // iws-ipp return the audit failure without dispatch 2026-12-02-12-27
+                    ) // iws-ipp finalize policy audit failure 2026-12-02-12-27
+                    .await; // iws-ipp wait for bounded failure evidence 2026-12-02-12-27
+            } // iws-ipp finish mandatory allow-event persistence 2026-12-02-12-27
+        } // iws-ipp finish optional grant evidence persistence 2026-12-02-12-27
+        record(Stage::Authorized); // iws-ipp mark authorization only after required audit 2026-12-02-12-27
 
         let object_request = ObjectRequest {
             context: input.context.clone(),
@@ -423,13 +510,16 @@ impl Executor {
         output_digest: Option<String>,
         fault: ExecuteFault,
     ) -> Result<ExecutionResult, ExecuteFault> {
-        let event = self.event(
+        let mut event = self.event( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
             context,
             stage,
             input_digest,
             output_digest,
             Some(detail_code.to_owned()),
         )?;
+        if let ExecuteFault::Policy(PolicyFault::GrantDenied(evidence)) = &fault { // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            event.policy_evidence = Some(evidence.clone()); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        } // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
         match tokio::time::timeout(FAILURE_FINALIZATION_TIMEOUT, self.audit.append(event)).await {
             Ok(Ok(_)) => Err(fault),
             Ok(Err(error)) => Err(ExecuteFault::Audit(error)),
@@ -491,6 +581,7 @@ impl Executor {
             input_digest,
             output_digest,
             detail_code,
+            policy_evidence: None, // iws-ipp initialize optional policy evidence for audit records 2026-12-02-12-27
             timestamp_unix_ms,
         })
     }
@@ -562,6 +653,10 @@ mod tests {
     use iws_ipp::definition::ChecksumAlgorithm;
     use serde_json::{Value, json};
 
+    use crate::authorization::{ // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        BranchPath, GrantDecision, GrantLevel, GrantOperation, GrantPolicyGuard, GrantSpec, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        ResourcePath, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+    }; // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
     use crate::executor::{ExecuteFault, Executor, ExecutorConfig};
     use crate::ports::{
         AuditEvent, AuditFault, AuditReceipt, AuditStage, AuditStore, DispatchFault, ObjectFault,
@@ -760,6 +855,89 @@ mod tests {
             expected_digest: None,
         }
     }
+
+    fn grant_policy(resource: ResourcePath) -> Arc<GrantPolicyGuard> { // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let root = GrantSpec::new( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            GrantLevel::Execute, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            [GrantOperation::Invoke], // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            [resource], // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            BranchPath::root(), // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            None, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            None, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        ) // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        .unwrap(); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let local = GrantSpec::new( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            GrantLevel::Manage, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            [ // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                GrantOperation::View, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                GrantOperation::Invoke, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                GrantOperation::Dispatch, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                GrantOperation::SetRoutes, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                GrantOperation::Delegate, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            ], // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            [ResourcePath::root()], // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            BranchPath::root(), // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            None, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            None, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        ) // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        .unwrap(); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        Arc::new(GrantPolicyGuard::new(root, local).unwrap()) // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+    } // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+
+    #[tokio::test] // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+    async fn scoped_policy_binds_and_audits_an_allowed_root() { // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let audit = Arc::new(TestAudit::default()); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let dispatcher = Arc::new(TestDispatcher::default()); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let policy = grant_policy(ResourcePath::new(["channel", "node", "echo"]).unwrap()); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let executor = executor_with_policy( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            audit.clone(), // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            dispatcher.clone(), // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            policy.clone(), // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            Duration::from_secs(1), // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        ); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let (result, snapshot) = executor.execute_traced(invocation()).await; // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        assert!(result.is_ok()); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let incidence = snapshot.unwrap().id; // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let events = audit.events.lock().unwrap(); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        assert_eq!(events[0].stage, AuditStage::PolicyAllowed); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let evidence = events[0].policy_evidence.as_ref().unwrap(); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        assert_eq!(evidence.policy_version, 1); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        assert_eq!(evidence.decision, GrantDecision::Allowed); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        assert_eq!(evidence.operation, GrantOperation::Invoke); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        assert_eq!(dispatcher.calls.lock().unwrap().len(), 1); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        drop(events); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        policy.release_incidence(incidence).unwrap(); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+    } // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+
+    #[tokio::test] // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+    async fn scoped_policy_denial_is_audited_before_dispatch() { // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let audit = Arc::new(TestAudit::default()); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let dispatcher = Arc::new(TestDispatcher::default()); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let policy = grant_policy(ResourcePath::new(["channel", "node", "other"]).unwrap()); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let executor = executor_with_policy( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            audit.clone(), // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            dispatcher.clone(), // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            policy.clone(), // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            Duration::from_secs(1), // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        ); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let (result, snapshot) = executor.execute_traced(invocation()).await; // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        assert!(matches!( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            result, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            Err(ExecuteFault::Policy(PolicyFault::GrantDenied(evidence))) // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                if evidence.decision == GrantDecision::Denied // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+                    && evidence.reason_code.as_deref() == Some("insufficient_authority") // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        )); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let incidence = snapshot.unwrap().id; // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        assert!(dispatcher.calls.lock().unwrap().is_empty()); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        let events = audit.events.lock().unwrap(); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        assert_eq!(events[0].stage, AuditStage::PolicyDenied); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        assert_eq!( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            events[0].policy_evidence.as_ref().unwrap().decision, // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+            GrantDecision::Denied // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        ); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        drop(events); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        policy.release_incidence(incidence).unwrap(); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+    } // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
 
     #[tokio::test]
     async fn internal_origin_requires_a_runtime_bound_incidence() {

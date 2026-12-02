@@ -563,6 +563,7 @@ impl RouterState {
                 input_digest: None,
                 output_digest: None,
                 detail_code: None,
+                policy_evidence: None, // iws-ipp initialize optional evidence on route audit records 2026-12-02-12-27
                 timestamp_unix_ms,
             })
             .await

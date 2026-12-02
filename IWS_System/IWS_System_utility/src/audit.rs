@@ -1118,6 +1118,9 @@ mod tests {
         AgentModelUsageProvenance, AgentToolAuditEvent, AgentToolAuditStatus, AuditEvent,
         AuditFault, AuditStage, AuditStore,
     };
+    use iws_ipp_runtime::authorization::{ // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        GrantDecision, GrantDecisionEvidence, GrantOperation, // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+    }; // iws-system persist scoped grant decision evidence 2026-12-02-12-27
 
     use super::{AuditStoreError, SqliteAuditStore};
 
@@ -1138,6 +1141,36 @@ mod tests {
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&serialized).unwrap()["IPP_incidence"], first_number); // iws-incidence restart regression 2026-12-01-22-17
     } // iws-incidence restart regression 2026-12-01-22-17
 
+    #[tokio::test] // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+    async fn scoped_policy_evidence_is_persisted_in_the_audit_chain() { // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        let directory = tempfile::tempdir().unwrap(); // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        let path = directory.path().join("profile.sqlite3"); // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        let store = SqliteAuditStore::open(&path).await.unwrap(); // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        let mut policy_event = event("policy-denied"); // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        policy_event.stage = AuditStage::PolicyDenied; // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        policy_event.policy_evidence = Some(GrantDecisionEvidence { // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+            policy_version: 1, // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+            branch: vec!["root".to_owned(), "worker".to_owned()], // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+            operation: GrantOperation::Dispatch, // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+            resource: vec!["corpus".to_owned(), "restricted".to_owned()], // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+            decision: GrantDecision::Denied, // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+            reason_code: Some("insufficient_authority".to_owned()), // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        }); // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        store.append(policy_event).await.unwrap(); // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        assert_eq!(store.verify_chain().await.unwrap().sequence, 1); // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        let serialized: Vec<u8> = rusqlite::Connection::open(path) // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+            .unwrap() // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+            .query_row("SELECT event_json FROM audit_events", [], |row| row.get(0)) // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+            .unwrap(); // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        let stored: serde_json::Value = serde_json::from_slice(&serialized).unwrap(); // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        assert_eq!(stored["policy_evidence"]["policy_version"], 1); // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        assert_eq!(stored["policy_evidence"]["decision"], "denied"); // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        assert_eq!( // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+            stored["policy_evidence"]["reason_code"], // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+            "insufficient_authority" // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+        ); // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+    } // iws-system persist scoped grant decision evidence 2026-12-02-12-27
+
     fn event(invocation_id: &str) -> AuditEvent {
         AuditEvent {
             incidence_number: None, // iws-incidence legacy audit fixture 2026-12-01-22-16
@@ -1154,6 +1187,7 @@ mod tests {
             input_digest: Some("input-digest".to_owned()),
             output_digest: Some("output-digest".to_owned()),
             detail_code: None,
+            policy_evidence: None, // iws-system initialize optional policy evidence in audit fixtures 2026-12-02-12-27
             timestamp_unix_ms: 1,
         }
     }

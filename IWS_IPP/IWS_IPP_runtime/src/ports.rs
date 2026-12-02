@@ -9,6 +9,7 @@ use crate::records::{DispatchMessage, DispatchReceipt, InvocationContext, Object
 pub enum AuditStage {
     Rejected,
     PolicyDenied,
+    PolicyAllowed, // iws-ipp audit successful scoped authorization 2026-12-02-12-27
     ObjectFailed,
     OutputRejected,
     PreparedForDispatch,
@@ -38,6 +39,8 @@ pub struct AuditEvent {
     pub input_digest: Option<String>,
     pub output_digest: Option<String>,
     pub detail_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] // iws-ipp keep policy evidence optional for legacy audit events 2026-12-02-12-27
+    pub policy_evidence: Option<crate::authorization::GrantDecisionEvidence>, // iws-ipp persist bounded policy decision evidence 2026-12-02-12-27
     pub timestamp_unix_ms: u64,
 }
 
@@ -275,6 +278,8 @@ pub trait AuditStore: Send + Sync {
 pub enum PolicyFault {
     #[error("invocation was denied by policy")]
     Denied,
+    #[error("invocation was denied by grant policy")] // iws-ipp keep scoped denial errors bounded 2026-12-02-12-27
+    GrantDenied(crate::authorization::GrantDecisionEvidence), // iws-ipp retain scoped denial reason for audit 2026-12-02-12-27
     #[error("policy service is unavailable")]
     Unavailable,
 }
@@ -282,6 +287,21 @@ pub enum PolicyFault {
 #[async_trait]
 pub trait PolicyGuard: Send + Sync {
     async fn authorize(&self, context: &InvocationContext) -> Result<(), PolicyFault>;
+
+    async fn admit_root( // iws-ipp provide a compatible root-grant admission hook 2026-12-02-12-27
+        &self, // iws-ipp retain the policy guard receiver 2026-12-02-12-27
+        _incidence: iws_ipp_incidence::IncidenceId, // iws-ipp keep the Executor-assigned incidence private 2026-12-02-12-27
+        _context: &InvocationContext, // iws-ipp preserve the validated invocation context 2026-12-02-12-27
+    ) -> Result<(), PolicyFault> { // iws-ipp default root binding for legacy guards 2026-12-02-12-27
+        Ok(()) // iws-ipp preserve existing policy behavior 2026-12-02-12-27
+    } // iws-ipp finish the default root-grant hook 2026-12-02-12-27
+
+    async fn authorize_request( // iws-ipp add scoped authorization while retaining the legacy adapter 2026-12-02-12-27
+        &self, // iws-ipp retain the policy guard receiver 2026-12-02-12-27
+        invocation: &crate::authorization::PolicyInvocation<'_>, // iws-ipp pass trusted Executor context to grant policy 2026-12-02-12-27
+    ) -> Result<Option<crate::authorization::GrantDecisionEvidence>, PolicyFault> { // iws-ipp return optional bounded audit evidence 2026-12-02-12-27
+        self.authorize(invocation.context).await.map(|_| None) // iws-ipp keep existing PolicyGuard implementations compatible 2026-12-02-12-27
+    } // iws-ipp finish the scoped authorization adapter 2026-12-02-12-27
 }
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
