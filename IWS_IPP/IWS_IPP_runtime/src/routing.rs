@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, VecDeque}; // iws-ipp retain bounded terminal route outcomes 2026-12-02-18-53
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -182,9 +182,10 @@ impl RuntimeNode {
             executors: RwLock::new(BTreeMap::new()),
             audit: Arc::clone(&audit),
             capacity: Arc::new(Semaphore::new(limits.max_pending)),
-            pending: Mutex::new(HashSet::new()),
+            pending: Mutex::new(RouteAttemptLedger::new(limits.max_pending)), // iws-ipp bound active attempts and terminal tombstones 2026-12-02-18-53
             next_attempt_id: Mutex::new(1), // iws-ipp allocate a unique attempt within this router 2026-12-02-17-41
             tasks: tokio::sync::Mutex::new(JoinSet::new()),
+            audit_tasks: Mutex::new(Vec::new()), // iws-ipp retain asynchronously persisted drop outcomes 2026-12-02-18-53
             background_faults: std::sync::atomic::AtomicU64::new(0),
             limits,
         });
@@ -284,16 +285,23 @@ impl RuntimeNode {
                 let mut queued = self.router.tasks.lock().await;
                 std::mem::take(&mut *queued)
             };
-            if tasks.is_empty() {
+            let audit_tasks = { // iws-ipp take ownership of pending cancellation audit writes 2026-12-02-18-53
+                let mut queued = self.router.audit_tasks.lock().map_err(|_| DispatchFault::Unavailable)?; // iws-ipp surface poisoned audit-task ownership 2026-12-02-18-53
+                std::mem::take(&mut *queued) // iws-ipp keep all spawned audit writes joinable 2026-12-02-18-53
+            }; // iws-ipp finish audit-task collection 2026-12-02-18-53
+            if tasks.is_empty() && audit_tasks.is_empty() { // iws-ipp drain both route and cancellation audit work 2026-12-02-18-53
                 break;
             }
             while let Some(outcome) = tasks.join_next().await {
                 if outcome.is_err() {
-                    self.router
-                        .background_faults
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.router.note_background_fault(); // iws-ipp expose supervised route task failure 2026-12-02-18-53
                 }
             }
+            for task in audit_tasks { // iws-ipp join terminal audit tasks before declaring drain complete 2026-12-02-18-53
+                if task.await.is_err() { // iws-ipp detect an aborted or panicked audit writer task 2026-12-02-18-53
+                    self.router.note_background_fault(); // iws-ipp report missing audit through the drain result 2026-12-02-18-53
+                } // iws-ipp finish audit task join check 2026-12-02-18-53
+            } // iws-ipp finish cancellation-audit drain 2026-12-02-18-53
         }
         if self
             .router
@@ -308,14 +316,123 @@ impl RuntimeNode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] // iws-ipp represent each route attempt's one terminal outcome 2026-12-02-18-53
+enum RouteAttemptState { // iws-ipp distinguish live attempts from settled outcomes 2026-12-02-18-53
+    Pending, // iws-ipp allow one active settlement for this attempt 2026-12-02-18-53
+    Completed, // iws-ipp retain successful local completion evidence 2026-12-02-18-53
+    Failed, // iws-ipp retain known local failure evidence 2026-12-02-18-53
+    TimedOut, // iws-ipp distinguish deadline expiry from other failures 2026-12-02-18-53
+    Cancelled, // iws-ipp distinguish local future cancellation from success 2026-12-02-18-53
+} // iws-ipp finish route attempt state definitions 2026-12-02-18-53
+
+impl RouteAttemptState { // iws-ipp map terminal state to its append-only route event 2026-12-02-18-53
+    fn is_terminal(self) -> bool { // iws-ipp identify states that cannot be resumed 2026-12-02-18-53
+        self != Self::Pending // iws-ipp keep pending as the sole nonterminal state 2026-12-02-18-53
+    } // iws-ipp finish terminal-state predicate 2026-12-02-18-53
+
+    fn audit_stage(self) -> AuditStage { // iws-ipp associate terminal outcomes with explicit audit stages 2026-12-02-18-53
+        match self { // iws-ipp select the stable route outcome stage 2026-12-02-18-53
+            Self::Pending => AuditStage::RouteAccepted, // iws-ipp retain acceptance as the pre-settlement stage 2026-12-02-18-53
+            Self::Completed => AuditStage::RouteCompleted, // iws-ipp audit successful route settlement 2026-12-02-18-53
+            Self::Failed => AuditStage::RouteFailed, // iws-ipp audit failed route settlement 2026-12-02-18-53
+            Self::TimedOut => AuditStage::RouteTimedOut, // iws-ipp audit deadline settlement 2026-12-02-18-53
+            Self::Cancelled => AuditStage::RouteCancelled, // iws-ipp audit cancellation-on-drop settlement 2026-12-02-18-53
+        } // iws-ipp finish outcome-to-stage mapping 2026-12-02-18-53
+    } // iws-ipp finish route audit-stage mapping 2026-12-02-18-53
+} // iws-ipp finish route attempt state helpers 2026-12-02-18-53
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)] // iws-ipp classify invalid state transitions without changing state 2026-12-02-18-53
+enum RouteStateError { // iws-ipp distinguish duplicate, stale, and saturated attempt registration 2026-12-02-18-53
+    AlreadyRegistered, // iws-ipp reject a reused live or retained attempt identity 2026-12-02-18-53
+    AlreadySettled, // iws-ipp reject duplicate or late terminal events 2026-12-02-18-53
+    UnknownAttempt, // iws-ipp reject foreign attempts without touching another waiter 2026-12-02-18-53
+    CapacityExceeded, // iws-ipp bound pending attempt records independently of tombstones 2026-12-02-18-53
+    InvalidTerminal, // iws-ipp reject any attempted transition back to pending 2026-12-02-18-53
+} // iws-ipp finish route transition errors 2026-12-02-18-53
+
+struct RouteAttemptLedger { // iws-ipp own pending and bounded terminal attempt states 2026-12-02-18-53
+    states: HashMap<RouteReturnIdentity, RouteAttemptState>, // iws-ipp retain active attempts and recent terminal tombstones 2026-12-02-18-53
+    terminal_order: VecDeque<RouteReturnIdentity>, // iws-ipp bound duplicate-detection history 2026-12-02-18-53
+    terminal_limit: usize, // iws-ipp cap retained terminal identities to route capacity 2026-12-02-18-53
+} // iws-ipp finish attempt ledger state 2026-12-02-18-53
+
+impl RouteAttemptLedger { // iws-ipp enforce one transition from pending to terminal 2026-12-02-18-53
+    fn new(terminal_limit: usize) -> Self { // iws-ipp size terminal history from validated route capacity 2026-12-02-18-53
+        Self { // iws-ipp initialize an empty bounded settlement ledger 2026-12-02-18-53
+            states: HashMap::new(), // iws-ipp begin with no admitted attempts 2026-12-02-18-53
+            terminal_order: VecDeque::new(), // iws-ipp retain no unused terminal history 2026-12-02-18-53
+            terminal_limit: terminal_limit.max(1), // iws-ipp keep at least the latest terminal identity 2026-12-02-18-53
+        } // iws-ipp finish bounded ledger initialization 2026-12-02-18-53
+    } // iws-ipp finish attempt ledger constructor 2026-12-02-18-53
+
+    fn register(&mut self, key: RouteReturnIdentity) -> Result<(), RouteStateError> { // iws-ipp publish one unique pending attempt 2026-12-02-18-53
+        if self.states.contains_key(&key) { // iws-ipp reject duplicate active or retained identities 2026-12-02-18-53
+            return Err(RouteStateError::AlreadyRegistered); // iws-ipp preserve the existing attempt without replacement 2026-12-02-18-53
+        } // iws-ipp finish duplicate registration check 2026-12-02-18-53
+        if self.pending_count() >= self.terminal_limit { // iws-ipp keep active records within the configured bound 2026-12-02-18-53
+            return Err(RouteStateError::CapacityExceeded); // iws-ipp reject rather than queue unbounded work 2026-12-02-18-53
+        } // iws-ipp finish active capacity check 2026-12-02-18-53
+        self.states.insert(key, RouteAttemptState::Pending); // iws-ipp admit only a nonterminal attempt state 2026-12-02-18-53
+        Ok(()) // iws-ipp acknowledge local pending registration 2026-12-02-18-53
+    } // iws-ipp finish route attempt registration 2026-12-02-18-53
+
+    fn settle( // iws-ipp atomically accept at most one terminal state 2026-12-02-18-53
+        &mut self, // iws-ipp mutate only this router-owned ledger 2026-12-02-18-53
+        key: &RouteReturnIdentity, // iws-ipp require the exact saved attempt identity 2026-12-02-18-53
+        terminal: RouteAttemptState, // iws-ipp receive one proposed terminal result 2026-12-02-18-53
+    ) -> Result<(), RouteStateError> { // iws-ipp reject foreign and repeated returns explicitly 2026-12-02-18-53
+        if !terminal.is_terminal() { // iws-ipp forbid transitions back to pending 2026-12-02-18-53
+            return Err(RouteStateError::InvalidTerminal); // iws-ipp fail closed on invalid transition shape 2026-12-02-18-53
+        } // iws-ipp finish terminal-value check 2026-12-02-18-53
+        match self.states.get(key) { // iws-ipp inspect only the exact attempt record 2026-12-02-18-53
+            Some(RouteAttemptState::Pending) => {} // iws-ipp allow the first terminal transition 2026-12-02-18-53
+            Some(_) => return Err(RouteStateError::AlreadySettled), // iws-ipp reject duplicate or late terminal events 2026-12-02-18-53
+            None => return Err(RouteStateError::UnknownAttempt), // iws-ipp reject foreign events without selecting by correlation 2026-12-02-18-53
+        } // iws-ipp finish pending-attempt ownership check 2026-12-02-18-53
+        self.states.insert(key.clone(), terminal); // iws-ipp commit one terminal state under the ledger lock 2026-12-02-18-53
+        self.terminal_order.push_back(key.clone()); // iws-ipp remember the identity for bounded duplicate detection 2026-12-02-18-53
+        while self.terminal_order.len() > self.terminal_limit { // iws-ipp bound retained terminal identities 2026-12-02-18-53
+            if let Some(expired) = self.terminal_order.pop_front() { // iws-ipp evict the oldest terminal tombstone 2026-12-02-18-53
+                self.states.remove(&expired); // iws-ipp retain no expired terminal capacity 2026-12-02-18-53
+            } // iws-ipp finish oldest terminal eviction 2026-12-02-18-53
+        } // iws-ipp finish terminal-history bound 2026-12-02-18-53
+        Ok(()) // iws-ipp acknowledge exactly one accepted transition 2026-12-02-18-53
+    } // iws-ipp finish atomic settlement transition 2026-12-02-18-53
+
+    #[cfg(test)] // iws-ipp compile only the local state inspection helper in tests 2026-12-02-18-53
+    fn state(&self, key: &RouteReturnIdentity) -> Option<RouteAttemptState> { // iws-ipp expose bounded state for local verification 2026-12-02-18-53
+        self.states.get(key).copied() // iws-ipp return no authority or state for unknown identities 2026-12-02-18-53
+    } // iws-ipp finish exact attempt state lookup 2026-12-02-18-53
+
+    fn pending_count(&self) -> usize { // iws-ipp count only active records against route capacity 2026-12-02-18-53
+        self.states.values().filter(|state| **state == RouteAttemptState::Pending).count() // iws-ipp exclude bounded terminal tombstones 2026-12-02-18-53
+    } // iws-ipp finish active attempt count 2026-12-02-18-53
+
+    #[cfg(test)] // iws-ipp preserve existing tests' active-pending view 2026-12-02-18-53
+    fn len(&self) -> usize { // iws-ipp preserve existing tests' active-pending view 2026-12-02-18-53
+        self.pending_count() // iws-ipp report active requests, not terminal history 2026-12-02-18-53
+    } // iws-ipp finish active ledger length 2026-12-02-18-53
+
+    #[cfg(test)] // iws-ipp preserve existing tests' settled-pending view 2026-12-02-18-53
+    fn is_empty(&self) -> bool { // iws-ipp preserve existing tests' settled-pending view 2026-12-02-18-53
+        self.pending_count() == 0 // iws-ipp ignore retained terminal tombstones 2026-12-02-18-53
+    } // iws-ipp finish active ledger emptiness check 2026-12-02-18-53
+
+    #[cfg(test)] // iws-ipp enumerate only active identities in test fixtures 2026-12-02-18-53
+    fn iter(&self) -> impl Iterator<Item = &RouteReturnIdentity> { // iws-ipp expose only active routes to local assertions 2026-12-02-18-53
+        self.states.iter().filter_map(|(key, state)| (*state == RouteAttemptState::Pending).then_some(key)) // iws-ipp keep terminal tombstones out of pending-route enumeration 2026-12-02-18-53
+    } // iws-ipp finish active route iterator 2026-12-02-18-53
+} // iws-ipp finish bounded attempt state machine 2026-12-02-18-53
+
 struct RouterState {
     node_id: String,
     executors: RwLock<BTreeMap<String, Weak<Executor>>>,
     audit: Arc<dyn AuditStore>,
     capacity: Arc<Semaphore>,
-    pending: Mutex<HashSet<RouteReturnIdentity>>, // iws-ipp key each pending route by its full return contract 2026-12-02-17-41
+    pending: Mutex<RouteAttemptLedger>, // iws-ipp track one terminal outcome per full attempt identity 2026-12-02-18-53
     next_attempt_id: Mutex<u64>, // iws-ipp separate retries of one stable operation without wrapping 2026-12-02-17-41
     tasks: tokio::sync::Mutex<JoinSet<()>>,
+    audit_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>, // iws-ipp retain cancellation audit tasks until drain 2026-12-02-18-53
     background_faults: std::sync::atomic::AtomicU64,
     limits: RoutingLimits,
 }
@@ -323,13 +440,54 @@ struct RouterState {
 struct PendingRoute {
     router: Arc<RouterState>,
     key: RouteReturnIdentity, // iws-ipp retain request, branch, attempt, and binding identity until settlement 2026-12-02-17-41
+    context: InvocationContext, // iws-ipp retain bounded source identity for terminal audit 2026-12-02-18-53
+    incidence: IncidenceId, // iws-ipp bind terminal evidence to the admitted root 2026-12-02-18-53
+    edge: InternalEdge, // iws-ipp retain the exact installed route for terminal evidence 2026-12-02-18-53
+    deadline: tokio::time::Instant, // iws-ipp select timeout over completions at or after expiry 2026-12-02-18-53
+    settled: bool, // iws-ipp prevent drop cleanup from replacing a terminal outcome 2026-12-02-18-53
     _incidence_pin: Option<IncidencePin>, // iws-ipp hold grant authority until this route settles 2026-12-02-15-41
 }
 
+impl PendingRoute { // iws-ipp commit terminal state before recording its append-only audit event 2026-12-02-18-53
+    fn settle_state( // iws-ipp perform one synchronous local terminal transition 2026-12-02-18-53
+        &mut self, // iws-ipp retain drop ownership until transition succeeds 2026-12-02-18-53
+        proposed: RouteAttemptState, // iws-ipp accept the observed terminal outcome 2026-12-02-18-53
+    ) -> Result<RouteAttemptState, DispatchFault> { // iws-ipp return the deadline-winning outcome 2026-12-02-18-53
+        let mut ledger = self.router.pending.lock().map_err(|_| DispatchFault::Unavailable)?; // iws-ipp serialize the expiry check with terminal commit 2026-12-02-18-53
+        let terminal = if tokio::time::Instant::now() >= self.deadline { // iws-ipp make expiry win at the exact boundary while holding the ledger 2026-12-02-18-53
+            RouteAttemptState::TimedOut // iws-ipp reject completions committed at or after expiry 2026-12-02-18-53
+        } else { // iws-ipp retain a terminal result committed before expiry 2026-12-02-18-53
+            proposed // iws-ipp preserve completed, failed, or cancelled state 2026-12-02-18-53
+        }; // iws-ipp finish deadline race selection 2026-12-02-18-53
+        ledger // iws-ipp settle through the owning RouterState's locked ledger 2026-12-02-18-53
+            .settle(&self.key, terminal) // iws-ipp require the exact pending attempt identity 2026-12-02-18-53
+            .map_err(|_| DispatchFault::Rejected)?; // iws-ipp reject duplicate, late, and foreign transitions 2026-12-02-18-53
+        self.settled = true; // iws-ipp stop Drop from recording a second terminal outcome 2026-12-02-18-53
+        Ok(terminal) // iws-ipp return the state selected by the local deadline 2026-12-02-18-53
+    } // iws-ipp finish local terminal transition 2026-12-02-18-53
+
+    async fn finish(&mut self, proposed: RouteAttemptState) -> Result<RouteAttemptState, DispatchFault> { // iws-ipp persist one outcome after committing its local state 2026-12-02-18-53
+        let terminal = self.settle_state(proposed)?; // iws-ipp make duplicate settlement impossible before awaiting storage 2026-12-02-18-53
+        self.router // iws-ipp append evidence through the owning audit store 2026-12-02-18-53
+            .event(&self.context, self.incidence, &self.edge, terminal.audit_stage()) // iws-ipp identify the exact route outcome 2026-12-02-18-53
+            .await?; // iws-ipp surface missing terminal audit instead of success-shaped fallback 2026-12-02-18-53
+        Ok(terminal) // iws-ipp return the persisted local settlement 2026-12-02-18-53
+    } // iws-ipp finish audited route settlement 2026-12-02-18-53
+} // iws-ipp finish pending-route settlement guard 2026-12-02-18-53
+
 impl Drop for PendingRoute {
     fn drop(&mut self) {
-        if let Ok(mut pending) = self.router.pending.lock() {
-            pending.remove(&self.key);
+        if self.settled { // iws-ipp retain a previously committed terminal state 2026-12-02-18-53
+            return; // iws-ipp prevent duplicate terminal cleanup 2026-12-02-18-53
+        } // iws-ipp finish settled-drop guard 2026-12-02-18-53
+        match self.settle_state(RouteAttemptState::Cancelled) { // iws-ipp turn future drop into one local terminal state 2026-12-02-18-53
+            Ok(terminal) => self.router.schedule_event( // iws-ipp persist cancellation or deadline evidence asynchronously 2026-12-02-18-53
+                self.context.clone(), // iws-ipp retain only bounded source metadata for audit 2026-12-02-18-53
+                self.incidence, // iws-ipp preserve the admitted flow identity 2026-12-02-18-53
+                self.edge.clone(), // iws-ipp bind evidence to the selected edge 2026-12-02-18-53
+                terminal.audit_stage(), // iws-ipp choose timeout when expiry won, otherwise cancellation 2026-12-02-18-53
+            ), // iws-ipp finish cancellation audit scheduling 2026-12-02-18-53
+            Err(_) => self.router.note_background_fault(), // iws-ipp expose a missed terminal transition to drain 2026-12-02-18-53
         }
     }
 }
@@ -369,6 +527,13 @@ impl OutputDispatcher for RoutingDispatcher {
             if is_callback_reentry(edge, &message.context) { // iws-ipp avoid dispatching a callback back onto its same route 2026-12-02-17-44
                 continue;
             }
+            let route_timeout = edge.timeout_ms.map(Duration::from_millis).unwrap_or(self.router.limits.timeout).min(self.router.limits.timeout); // iws-ipp cap each attempt by its declared and runtime timeout 2026-12-02-18-53
+            let route_deadline = tokio::time::Instant::now().checked_add(route_timeout).ok_or(DispatchFault::Unavailable)?; // iws-ipp establish one monotonic attempt deadline before admission work 2026-12-02-18-53
+            let deadline = if edge.mode == FlowMode::RequestScoped { // iws-ipp let the stricter admitted request deadline win 2026-12-02-18-53
+                route_deadline.min(message.deadline) // iws-ipp preserve the source Executor's existing budget 2026-12-02-18-53
+            } else { // iws-ipp keep detached routes independent of source wait completion 2026-12-02-18-53
+                route_deadline // iws-ipp retain their existing bounded background lifetime 2026-12-02-18-53
+            }; // iws-ipp finish attempt deadline selection 2026-12-02-18-53
             let target_branch = if is_fan_out { // iws-ipp fork the current branch only when this invocation fans out 2026-12-02-17-44
                 message.flow.branch.child(edge.edge_id.clone()).map_err(|_| DispatchFault::Rejected)? // iws-ipp bind each sibling to its exact declared edge 2026-12-02-17-44
             } else { // iws-ipp preserve branch identity through a linear route 2026-12-02-17-44
@@ -398,23 +563,23 @@ impl OutputDispatcher for RoutingDispatcher {
                 attempt_id, // iws-ipp bind this unique dispatch attempt 2026-12-02-17-44
                 binding_version, // iws-ipp bind the installed edge version 2026-12-02-17-44
             ); // iws-ipp finish the complete route return contract 2026-12-02-17-44
-            if !self
-                .router
-                .pending
-                .lock()
-                .map_err(|_| DispatchFault::Unavailable)?
-                .insert(key.clone())
-            {
-                return Err(DispatchFault::Rejected);
-            }
-            let pending = PendingRoute {
+            self.router.register_attempt(key.clone())?; // iws-ipp record the attempt before any awaited route operation 2026-12-02-18-53
+            let mut pending = PendingRoute { // iws-ipp retain mutable state for exactly-one settlement 2026-12-02-18-53
                 router: Arc::clone(&self.router),
                 key: key.clone(), // iws-ipp retain the complete contract until the route task drops 2026-12-02-17-41
+                context: message.context.clone(), // iws-ipp preserve bounded identity for terminal settlement audit 2026-12-02-18-53
+                incidence: message.incidence.id(), // iws-ipp bind the attempt to the admitted root 2026-12-02-18-53
+                edge: edge.clone(), // iws-ipp retain the selected route for terminal evidence 2026-12-02-18-53
+                deadline, // iws-ipp retain the monotonic deadline for all terminal races 2026-12-02-18-53
+                settled: false, // iws-ipp arm cancellation cleanup until a terminal transition 2026-12-02-18-53
                 _incidence_pin: incidence_pin, // iws-ipp transfer route lifetime to the pending attempt 2026-12-02-15-41
             };
-            self.router
-                .event(&message.context, message.incidence.id(), edge, AuditStage::RouteAccepted) // iws-incidence route audit 2026-12-01-22-16
-                .await?;
+            if let Err(fault) = self.router.event(&message.context, message.incidence.id(), edge, AuditStage::RouteAccepted).await { // iws-ipp keep route admission audit mandatory 2026-12-02-18-53
+                if pending.settle_state(RouteAttemptState::Failed).is_err() { // iws-ipp detect an unavailable terminal-state transition 2026-12-02-18-53
+                    self.router.note_background_fault(); // iws-ipp expose missing settlement state to the caller's drain check 2026-12-02-18-53
+                } // iws-ipp finish route-acceptance audit failure cleanup 2026-12-02-18-53
+                return Err(fault); // iws-ipp withhold target delivery when admission evidence fails 2026-12-02-18-53
+            } // iws-ipp finish mandatory route acceptance evidence 2026-12-02-18-53
             if matches!(edge.mode, FlowMode::NonBlocking | FlowMode::Callback) {
                 let router = Arc::clone(&self.router);
                 let edge = edge.clone();
@@ -430,16 +595,12 @@ impl OutputDispatcher for RoutingDispatcher {
                 }
                 tasks.spawn(async move {
                     let _permit = permit;
-                    let _pending = pending;
-                    if router.deliver(edge, message, identity).await.is_err() { // iws-ipp settle the exact route attempt captured at admission 2026-12-02-17-41
-                        router
-                            .background_faults
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if router.deliver(edge, message, identity, pending, deadline).await.is_err() { // iws-ipp settle the exact route attempt captured at admission 2026-12-02-18-53
+                        router.note_background_fault(); // iws-ipp expose failed detached route handling to drain 2026-12-02-18-53
                     }
                 });
             } else {
-                self.router.deliver(edge.clone(), message.clone(), key.clone()).await?; // iws-ipp retain exact identity through request-scoped delivery 2026-12-02-17-41
-                drop(pending);
+                self.router.deliver(edge.clone(), message.clone(), key.clone(), pending, deadline).await?; // iws-ipp retain exact identity through request-scoped terminal settlement 2026-12-02-18-53
                 drop(permit);
             }
             receipts.push(DispatchReceipt {
@@ -454,6 +615,47 @@ impl OutputDispatcher for RoutingDispatcher {
 }
 
 impl RouterState {
+    fn register_attempt(&self, key: RouteReturnIdentity) -> Result<(), DispatchFault> { // iws-ipp admit only unique attempts within configured capacity 2026-12-02-18-53
+        self.pending // iws-ipp serialize registration with terminal settlement 2026-12-02-18-53
+            .lock() // iws-ipp hold the ledger only for a synchronous transition 2026-12-02-18-53
+            .map_err(|_| DispatchFault::Unavailable)? // iws-ipp surface poisoned route state 2026-12-02-18-53
+            .register(key) // iws-ipp reject duplicate or over-capacity attempts 2026-12-02-18-53
+            .map_err(|_| DispatchFault::Rejected) // iws-ipp return explicit fail-closed admission 2026-12-02-18-53
+    } // iws-ipp finish route attempt admission 2026-12-02-18-53
+
+    fn note_background_fault(&self) { // iws-ipp expose audit or task-ownership failures to drain 2026-12-02-18-53
+        self.background_faults.fetch_add(1, std::sync::atomic::Ordering::Relaxed); // iws-ipp retain an observable non-success state 2026-12-02-18-53
+    } // iws-ipp finish background-fault accounting 2026-12-02-18-53
+
+    fn schedule_event( // iws-ipp audit cancellation discovered during synchronous Drop 2026-12-02-18-53
+        self: &Arc<Self>, // iws-ipp retain the router until the append attempt settles 2026-12-02-18-53
+        context: InvocationContext, // iws-ipp carry bounded origin fields into route audit 2026-12-02-18-53
+        incidence: IncidenceId, // iws-ipp retain trusted flow identity for audit 2026-12-02-18-53
+        edge: InternalEdge, // iws-ipp retain the exact route declaration for audit 2026-12-02-18-53
+        stage: AuditStage, // iws-ipp record cancellation or deadline winner explicitly 2026-12-02-18-53
+    ) { // iws-ipp finish scheduled route-audit parameters 2026-12-02-18-53
+        let runtime = match tokio::runtime::Handle::try_current() { // iws-ipp use only the active runtime to process Drop evidence 2026-12-02-18-53
+            Ok(runtime) => runtime, // iws-ipp bind the audit task to the current executor runtime 2026-12-02-18-53
+            Err(_) => { // iws-ipp fail visibly when Drop has no runtime to persist evidence 2026-12-02-18-53
+                self.note_background_fault(); // iws-ipp prevent missing audit from appearing successful 2026-12-02-18-53
+                return; // iws-ipp avoid an untracked detached task 2026-12-02-18-53
+            } // iws-ipp finish no-runtime failure handling 2026-12-02-18-53
+        }; // iws-ipp finish runtime handle selection 2026-12-02-18-53
+        let router = Arc::clone(self); // iws-ipp own router state through asynchronous audit append 2026-12-02-18-53
+        let task = runtime.spawn(async move { // iws-ipp append terminal evidence outside Drop 2026-12-02-18-53
+            if router.event(&context, incidence, &edge, stage).await.is_err() { // iws-ipp persist the drop-selected terminal outcome 2026-12-02-18-53
+                router.note_background_fault(); // iws-ipp report an audit gap through RuntimeNode::drain 2026-12-02-18-53
+            } // iws-ipp finish append failure handling 2026-12-02-18-53
+        }); // iws-ipp finish the bounded audit task future 2026-12-02-18-53
+        match self.audit_tasks.lock() { // iws-ipp retain the join handle for explicit drain 2026-12-02-18-53
+            Ok(mut tasks) => tasks.push(task), // iws-ipp keep cancellation audit work owned by RuntimeNode 2026-12-02-18-53
+            Err(_) => { // iws-ipp handle poisoned task ownership explicitly 2026-12-02-18-53
+                task.abort(); // iws-ipp avoid leaving untracked work on a broken registry 2026-12-02-18-53
+                self.note_background_fault(); // iws-ipp report unavailable terminal audit cleanup 2026-12-02-18-53
+            } // iws-ipp finish task-ownership failure handling 2026-12-02-18-53
+        } // iws-ipp finish audit-task ownership 2026-12-02-18-53
+    } // iws-ipp finish Drop-safe terminal audit scheduling 2026-12-02-18-53
+
     fn allocate_attempt_id(&self) -> Result<AttemptIdentity, DispatchFault> { // iws-ipp allocate non-reused route attempt IDs without wraparound 2026-12-02-17-41
         let mut next = self.next_attempt_id.lock().map_err(|_| DispatchFault::Unavailable)?; // iws-ipp serialize only the bounded local attempt allocation 2026-12-02-17-41
         let value = *next; // iws-ipp read the next unused attempt number 2026-12-02-17-41
@@ -477,12 +679,9 @@ impl RouterState {
         edge: InternalEdge,
         message: DispatchMessage,
         identity: RouteReturnIdentity, // iws-ipp carry the exact saved return binding into target execution 2026-12-02-17-41
+        mut pending: PendingRoute, // iws-ipp own the attempt until terminal settlement or drop 2026-12-02-18-53
+        deadline: tokio::time::Instant, // iws-ipp retain one monotonic deadline across target and callback 2026-12-02-18-53
     ) -> Result<(), DispatchFault> {
-        let timeout = edge
-            .timeout_ms
-            .map(Duration::from_millis)
-            .unwrap_or(self.limits.timeout)
-            .min(self.limits.timeout);
         let context = InvocationContext {
             node_id: self.node_id.clone(),
             channel_id: edge.to.channel_id.clone(),
@@ -500,9 +699,15 @@ impl RouterState {
             edge_id: Some(edge.edge_id.clone()),
         };
         let target_flow = FlowIdentity { branch: identity.target_branch.clone(), parent_return: Some(identity.clone()) }; // iws-ipp run the target under its derived branch and saved parent contract 2026-12-02-17-41
-        let executor = self.executor(&edge.to.channel_id)?;
-        let outcome = tokio::time::timeout(
-            timeout,
+        let executor = match self.executor(&edge.to.channel_id) { // iws-ipp resolve the target peer before invocation 2026-12-02-18-53
+            Ok(executor) => executor, // iws-ipp retain the bound target Executor 2026-12-02-18-53
+            Err(fault) => { // iws-ipp treat a missing target as failed route work, not caller cancellation 2026-12-02-18-53
+                let terminal = pending.finish(RouteAttemptState::Failed).await?; // iws-ipp settle and audit the unavailable target 2026-12-02-18-53
+                return Err(if terminal == RouteAttemptState::TimedOut { DispatchFault::Unavailable } else { fault }); // iws-ipp preserve deadline precedence 2026-12-02-18-53
+            } // iws-ipp finish target lookup failure 2026-12-02-18-53
+        }; // iws-ipp finish target Executor resolution 2026-12-02-18-53
+        let outcome = tokio::time::timeout_at( // iws-ipp use the route's absolute monotonic deadline 2026-12-02-18-53
+            deadline, // iws-ipp keep one deadline across target settlement 2026-12-02-18-53
             executor.execute_continuation(
                 InvocationInput {
                     context,
@@ -514,62 +719,72 @@ impl RouterState {
             ),
         )
         .await;
-        let result = match outcome {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => {
-                self.event(&message.context, message.incidence.id(), &edge, AuditStage::RouteFailed) // iws-incidence route audit 2026-12-01-22-16
-                    .await?;
-                return Err(DispatchFault::Rejected);
-            }
-            Err(_) => {
-                self.event(&message.context, message.incidence.id(), &edge, AuditStage::RouteTimedOut) // iws-incidence route audit 2026-12-01-22-16
-                    .await?;
-                return Err(DispatchFault::Unavailable);
-            }
-        };
-        if edge.mode == FlowMode::Callback {
-            let endpoint = edge.return_to.as_ref().ok_or(DispatchFault::Rejected)?;
-            let callback = self.executor(&endpoint.channel_id)?;
-            let context = InvocationContext {
-                node_id: self.node_id.clone(),
-                channel_id: endpoint.channel_id.clone(),
-                invocation_id: child_invocation_id(&message.context.invocation_id, "callback", &edge.edge_id), // iws-ipp bind callback invocation identity without delimiter ambiguity 2026-12-02-11-27
-                correlation_id: Some(
-                    message
-                        .context
-                        .correlation_id
-                        .clone()
-                        .unwrap_or_else(|| message.context.invocation_id.clone()),
-                ),
-                source: InputOrigin::Internal,
-                source_node_id: Some(self.node_id.clone()),
-                source_channel_id: Some(edge.to.channel_id.clone()),
-                edge_id: Some(edge.edge_id.clone()),
-            };
-            let callback_flow = FlowIdentity { branch: identity.source_branch.clone(), parent_return: Some(identity.clone()) }; // iws-ipp return to the saved caller branch with its exact request contract 2026-12-02-17-41
-            if !matches!(
-                tokio::time::timeout(
-                    timeout,
-                    callback.execute_continuation(
-                        InvocationInput {
-                            context,
-                            payload: result.output,
-                            expected_digest: None,
-                        },
-                        message.incidence.clone(),
-                        callback_flow, // iws-ipp keep callback re-entry bound to the original request attempt 2026-12-02-17-41
-                    )
-                )
-                .await,
-                Ok(Ok(_))
-            ) {
-                self.event(&message.context, message.incidence.id(), &edge, AuditStage::RouteFailed) // iws-incidence route audit 2026-12-01-22-16
-                    .await?;
-                return Err(DispatchFault::Rejected);
-            }
-        }
-        self.event(&message.context, message.incidence.id(), &edge, AuditStage::RouteCompleted) // iws-incidence route audit 2026-12-01-22-16
-            .await
+        let result = match outcome { // iws-ipp distinguish target completion from terminal failure 2026-12-02-18-53
+            Ok(Ok(result)) if tokio::time::Instant::now() < deadline => result, // iws-ipp accept only a result observed strictly before expiry 2026-12-02-18-53
+            Ok(Ok(_)) | Err(_) => { // iws-ipp treat equal/late success and timer expiry as timeout 2026-12-02-18-53
+                pending.finish(RouteAttemptState::TimedOut).await?; // iws-ipp commit and audit timeout once 2026-12-02-18-53
+                return Err(DispatchFault::Unavailable); // iws-ipp withhold a post-deadline route result 2026-12-02-18-53
+            } // iws-ipp finish target timeout outcome 2026-12-02-18-53
+            Ok(Err(_)) => { // iws-ipp classify a target fault under the same deadline 2026-12-02-18-53
+                let terminal = pending.finish(RouteAttemptState::Failed).await?; // iws-ipp record failure unless expiry already won 2026-12-02-18-53
+                return Err(if terminal == RouteAttemptState::TimedOut { DispatchFault::Unavailable } else { DispatchFault::Rejected }); // iws-ipp preserve timeout precedence over target failure 2026-12-02-18-53
+            } // iws-ipp finish target fault outcome 2026-12-02-18-53
+        }; // iws-ipp finish target result classification 2026-12-02-18-53
+        if edge.mode == FlowMode::Callback { // iws-ipp keep callback delivery as a guarded continuation 2026-12-02-18-53
+            let endpoint = match edge.return_to.as_ref() { // iws-ipp resolve only the statically validated callback endpoint 2026-12-02-18-53
+                Some(endpoint) => endpoint, // iws-ipp retain the declared source input endpoint 2026-12-02-18-53
+                None => { // iws-ipp fail closed if an impossible unbound callback reaches runtime 2026-12-02-18-53
+                    let terminal = pending.finish(RouteAttemptState::Failed).await?; // iws-ipp settle the route before returning its fault 2026-12-02-18-53
+                    return Err(if terminal == RouteAttemptState::TimedOut { DispatchFault::Unavailable } else { DispatchFault::Rejected }); // iws-ipp preserve deadline precedence 2026-12-02-18-53
+                } // iws-ipp finish missing callback endpoint handling 2026-12-02-18-53
+            }; // iws-ipp finish callback endpoint resolution 2026-12-02-18-53
+            let callback = match self.executor(&endpoint.channel_id) { // iws-ipp resolve the callback's owning Executor 2026-12-02-18-53
+                Ok(callback) => callback, // iws-ipp retain the guarded callback peer 2026-12-02-18-53
+                Err(fault) => { // iws-ipp settle an unavailable callback peer explicitly 2026-12-02-18-53
+                    let terminal = pending.finish(RouteAttemptState::Failed).await?; // iws-ipp audit one terminal failure for the route 2026-12-02-18-53
+                    return Err(if terminal == RouteAttemptState::TimedOut { DispatchFault::Unavailable } else { fault }); // iws-ipp preserve deadline precedence or peer fault 2026-12-02-18-53
+                } // iws-ipp finish callback peer failure handling 2026-12-02-18-53
+            }; // iws-ipp finish callback Executor resolution 2026-12-02-18-53
+            let context = InvocationContext { // iws-ipp construct a new guarded callback invocation 2026-12-02-18-53
+                node_id: self.node_id.clone(), // iws-ipp retain the installed node identity 2026-12-02-18-53
+                channel_id: endpoint.channel_id.clone(), // iws-ipp address the declared callback channel 2026-12-02-18-53
+                invocation_id: child_invocation_id(&message.context.invocation_id, "callback", &edge.edge_id), // iws-ipp bind callback identity without delimiter ambiguity 2026-12-02-18-53
+                correlation_id: Some(message.context.correlation_id.clone().unwrap_or_else(|| message.context.invocation_id.clone())), // iws-ipp preserve the originating request correlation 2026-12-02-18-53
+                source: InputOrigin::Internal, // iws-ipp retain internal-origin guard semantics 2026-12-02-18-53
+                source_node_id: Some(self.node_id.clone()), // iws-ipp identify the actual callback source node 2026-12-02-18-53
+                source_channel_id: Some(edge.to.channel_id.clone()), // iws-ipp identify the completed target channel 2026-12-02-18-53
+                edge_id: Some(edge.edge_id.clone()), // iws-ipp bind callback re-entry to the declared edge 2026-12-02-18-53
+            }; // iws-ipp finish callback invocation context 2026-12-02-18-53
+            let callback_flow = FlowIdentity { branch: identity.source_branch.clone(), parent_return: Some(identity.clone()) }; // iws-ipp return to the saved source branch and attempt 2026-12-02-18-53
+            let callback_outcome = tokio::time::timeout_at( // iws-ipp keep callback completion under the same attempt deadline 2026-12-02-18-53
+                deadline, // iws-ipp do not restart the route's wait duration 2026-12-02-18-53
+                callback.execute_continuation( // iws-ipp enter the callback through its own Executor 2026-12-02-18-53
+                    InvocationInput { // iws-ipp carry only declared callback business data 2026-12-02-18-53
+                        context, // iws-ipp supply trusted callback origin qualifiers 2026-12-02-18-53
+                        payload: result.output, // iws-ipp pass the validated target output 2026-12-02-18-53
+                        expected_digest: None, // iws-ipp let the callback Executor validate its input 2026-12-02-18-53
+                    }, // iws-ipp finish guarded callback input 2026-12-02-18-53
+                    message.incidence.clone(), // iws-ipp preserve the admitted incidence 2026-12-02-18-53
+                    callback_flow, // iws-ipp retain the original branch and return contract 2026-12-02-18-53
+                ), // iws-ipp finish guarded callback invocation future 2026-12-02-18-53
+            ).await; // iws-ipp await callback settlement under the existing deadline 2026-12-02-18-53
+            match callback_outcome { // iws-ipp distinguish callback completion, failure, and expiry 2026-12-02-18-53
+                Ok(Ok(_)) if tokio::time::Instant::now() < deadline => {} // iws-ipp accept callback only before expiry 2026-12-02-18-53
+                Ok(Ok(_)) | Err(_) => { // iws-ipp let timeout win at or after the boundary 2026-12-02-18-53
+                    pending.finish(RouteAttemptState::TimedOut).await?; // iws-ipp commit and audit the timeout once 2026-12-02-18-53
+                    return Err(DispatchFault::Unavailable); // iws-ipp do not report late callback as success 2026-12-02-18-53
+                } // iws-ipp finish callback timeout handling 2026-12-02-18-53
+                Ok(Err(_)) => { // iws-ipp record a callback Executor failure 2026-12-02-18-53
+                    let terminal = pending.finish(RouteAttemptState::Failed).await?; // iws-ipp let deadline expiry supersede the failure 2026-12-02-18-53
+                    return Err(if terminal == RouteAttemptState::TimedOut { DispatchFault::Unavailable } else { DispatchFault::Rejected }); // iws-ipp retain explicit terminal error semantics 2026-12-02-18-53
+                } // iws-ipp finish callback failure handling 2026-12-02-18-53
+            } // iws-ipp finish callback result classification 2026-12-02-18-53
+        } // iws-ipp finish guarded callback re-entry 2026-12-02-18-53
+        let terminal = pending.finish(RouteAttemptState::Completed).await?; // iws-ipp atomically settle successful output before return 2026-12-02-18-53
+        if terminal == RouteAttemptState::TimedOut { // iws-ipp reject a success that lost the deadline race 2026-12-02-18-53
+            return Err(DispatchFault::Unavailable); // iws-ipp distinguish local timeout from completed delivery 2026-12-02-18-53
+        } // iws-ipp finish deadline-winning terminal check 2026-12-02-18-53
+        Ok(()) // iws-ipp return only after one audited terminal state 2026-12-02-18-53
     }
 
     async fn event(
@@ -1056,6 +1271,7 @@ mod tests {
             encoded_payload: Vec::new(), // iws-ipp leave transport encoding outside this admission check 2026-12-02-05-05
             digest_algorithm: iws_ipp::definition::ChecksumAlgorithm::Sha256, // iws-ipp provide the declared offline checksum mode 2026-12-02-05-05
             output_digest: "fixture".to_owned(), // iws-ipp provide a bounded fixture digest 2026-12-02-05-05
+            deadline: tokio::time::Instant::now() + Duration::from_secs(2), // iws-ipp bound the synthetic peer envelope's local wait 2026-12-02-18-53
         }; // iws-ipp finish the deliberately mismatched routed message 2026-12-02-05-05
         assert!(matches!(dispatcher.dispatch(message).await, Err(DispatchFault::Rejected))); // iws-ipp reject mismatch before route acceptance 2026-12-02-05-05
         assert!(calls.lock().unwrap().is_empty()); // iws-ipp prove no Object receives the foreign continuation 2026-12-02-05-05
@@ -1103,6 +1319,20 @@ mod tests {
             Ok(request.payload)
         }
     }
+
+    struct DeadlineTarget { // iws-ipp finish an Object exactly when the test route deadline expires 2026-12-02-18-53
+        started: Arc<tokio::sync::Notify>, // iws-ipp synchronize test time advancement with target admission 2026-12-02-18-53
+        delay: Duration, // iws-ipp schedule target completion at the exact virtual deadline 2026-12-02-18-53
+    } // iws-ipp finish exact-deadline Object fixture 2026-12-02-18-53
+
+    #[async_trait] // iws-ipp implement deterministic target completion at expiry 2026-12-02-18-53
+    impl ProcessingObject for DeadlineTarget { // iws-ipp exercise the runtime timeout race at the boundary 2026-12-02-18-53
+        async fn process(&self, request: ObjectRequest) -> Result<Value, ObjectFault> { // iws-ipp expose a controlled local result 2026-12-02-18-53
+            self.started.notify_one(); // iws-ipp signal that the route deadline is armed 2026-12-02-18-53
+            tokio::time::sleep(self.delay).await; // iws-ipp make the target ready at the exact expiry 2026-12-02-18-53
+            Ok(request.payload) // iws-ipp return ordinary business output without external effects 2026-12-02-18-53
+        } // iws-ipp finish exact-deadline target processing 2026-12-02-18-53
+    } // iws-ipp finish deadline target implementation 2026-12-02-18-53
 
     struct PausedTarget { // iws-ipp hold parallel route returns for an identity regression 2026-12-02-10-09
         arrivals: Arc<Semaphore>, // iws-ipp count independently admitted target calls 2026-12-02-10-09
@@ -1199,6 +1429,7 @@ mod tests {
             encoded_payload: Vec::new(), // iws-ipp leave transport encoding outside identity assertions 2026-12-02-17-41
             digest_algorithm: iws_ipp::definition::ChecksumAlgorithm::Sha256, // iws-ipp use the declaration's offline checksum mode 2026-12-02-17-41
             output_digest: "fixture".to_owned(), // iws-ipp use a non-sensitive deterministic test digest 2026-12-02-17-41
+            deadline: tokio::time::Instant::now() + Duration::from_secs(2), // iws-ipp bound synthetic attempt settlement 2026-12-02-18-53
         }; // iws-ipp finish the identical request fixture 2026-12-02-17-41
         let first = dispatcher.dispatch(message.clone()).await.unwrap(); // iws-ipp admit the first attempt 2026-12-02-17-41
         assert!(first[0].accepted); // iws-ipp distinguish accepted delivery from target completion 2026-12-02-17-41
@@ -1217,7 +1448,45 @@ mod tests {
         release.add_permits(2); // iws-ipp release both target attempts for supervised cleanup 2026-12-02-17-41
         node.drain().await.unwrap(); // iws-ipp require both dispatched tasks to settle and release capacity 2026-12-02-17-41
         assert!(node.router.pending.lock().unwrap().is_empty()); // iws-ipp verify settled attempt identities are removed 2026-12-02-17-41
+        for identity in &pending { // iws-ipp inspect each retained terminal outcome after both route tasks settle 2026-12-02-18-53
+            assert_eq!(node.router.pending.lock().unwrap().state(identity), Some(RouteAttemptState::Completed)); // iws-ipp verify each dispatched attempt completed at most once 2026-12-02-18-53
+        } // iws-ipp finish normal route terminal-state assertions 2026-12-02-18-53
     } // iws-ipp finish identical-request attempt regression 2026-12-02-17-41
+
+    #[test] // iws-ipp reject duplicate, foreign, and late route settlements 2026-12-02-18-53
+    fn route_attempt_ledger_rejects_duplicate_foreign_and_late_returns() { // iws-ipp verify bounded one-time terminal transitions 2026-12-02-18-53
+        let edge = definition(FlowMode::RequestScoped).internal_topology.unwrap().edges[0].clone(); // iws-ipp use one valid local route binding 2026-12-02-18-53
+        let binding = BindingVersion::for_edge(&edge).unwrap(); // iws-ipp pin all test identities to the same installed edge 2026-12-02-18-53
+        let incidence = crate::records::Incidence::allocate().unwrap(); // iws-ipp allocate the owning flow identity 2026-12-02-18-53
+        let foreign_incidence = crate::records::Incidence::allocate().unwrap(); // iws-ipp model a return from another flow 2026-12-02-18-53
+        let request_key = RequestKey { // iws-ipp preserve the complete Section 5.8 request tuple 2026-12-02-18-53
+            node_id: "node".to_owned(), // iws-ipp identify the local router 2026-12-02-18-53
+            channel_id: "source".to_owned(), // iws-ipp identify the request-owning channel 2026-12-02-18-53
+            invocation_id: "invoke".to_owned(), // iws-ipp preserve the exact invocation identity 2026-12-02-18-53
+            edge_id: edge.edge_id.clone(), // iws-ipp retain the selected route identity 2026-12-02-18-53
+            correlation_id: Some("correlation".to_owned()), // iws-ipp preserve request correlation separately 2026-12-02-18-53
+        }; // iws-ipp finish request key fixture 2026-12-02-18-53
+        let first = RouteReturnIdentity::new(incidence.id(), BranchPath::root(), BranchPath::root(), request_key.clone(), AttemptIdentity::new(1).unwrap(), binding); // iws-ipp create the first route attempt 2026-12-02-18-53
+        let retry = RouteReturnIdentity::new(incidence.id(), BranchPath::root(), BranchPath::root(), request_key.clone(), AttemptIdentity::new(2).unwrap(), binding); // iws-ipp create a distinct retry of the same operation 2026-12-02-18-53
+        let foreign = RouteReturnIdentity::new(foreign_incidence.id(), BranchPath::root(), BranchPath::root(), request_key, AttemptIdentity::new(3).unwrap(), binding); // iws-ipp bind the foreign result to another incidence 2026-12-02-18-53
+        let mut ledger = RouteAttemptLedger::new(1); // iws-ipp retain at most one terminal tombstone 2026-12-02-18-53
+        ledger.register(first.clone()).unwrap(); // iws-ipp admit exactly one pending attempt 2026-12-02-18-53
+        assert_eq!(ledger.register(first.clone()), Err(RouteStateError::AlreadyRegistered)); // iws-ipp reject a duplicate pending identity 2026-12-02-18-53
+        assert_eq!(ledger.register(retry.clone()), Err(RouteStateError::CapacityExceeded)); // iws-ipp reject capacity overflow before settlement 2026-12-02-18-53
+        assert_eq!(ledger.settle(&first, RouteAttemptState::Pending), Err(RouteStateError::InvalidTerminal)); // iws-ipp forbid reopening an admitted attempt 2026-12-02-18-53
+        assert_eq!(ledger.settle(&foreign, RouteAttemptState::Completed), Err(RouteStateError::UnknownAttempt)); // iws-ipp reject foreign returns without selecting by matching request fields 2026-12-02-18-53
+        assert_eq!(ledger.state(&first), Some(RouteAttemptState::Pending)); // iws-ipp keep the legitimate waiter unchanged after a foreign return 2026-12-02-18-53
+        assert_eq!(ledger.pending_count(), 1); // iws-ipp preserve the legitimate attempt's capacity reservation 2026-12-02-18-53
+        assert_eq!(ledger.settle(&first, RouteAttemptState::Completed), Ok(())); // iws-ipp commit the first terminal outcome 2026-12-02-18-53
+        assert_eq!(ledger.state(&first), Some(RouteAttemptState::Completed)); // iws-ipp retain its bounded terminal tombstone 2026-12-02-18-53
+        assert_eq!(ledger.settle(&first, RouteAttemptState::Failed), Err(RouteStateError::AlreadySettled)); // iws-ipp reject duplicate terminal settlement 2026-12-02-18-53
+        ledger.register(retry.clone()).unwrap(); // iws-ipp reuse active capacity for a distinct attempt 2026-12-02-18-53
+        assert_eq!(ledger.settle(&retry, RouteAttemptState::Failed), Ok(())); // iws-ipp record the retry's independent terminal outcome 2026-12-02-18-53
+        assert_eq!(ledger.state(&first), None); // iws-ipp evict only the oldest bounded tombstone 2026-12-02-18-53
+        assert_eq!(ledger.settle(&first, RouteAttemptState::Completed), Err(RouteStateError::UnknownAttempt)); // iws-ipp reject a late result after tombstone eviction 2026-12-02-18-53
+        assert_eq!(ledger.len(), 0); // iws-ipp count no terminal tombstones as pending work 2026-12-02-18-53
+        assert!(ledger.is_empty()); // iws-ipp prove all active capacity has been released 2026-12-02-18-53
+    } // iws-ipp finish one-time settlement regression 2026-12-02-18-53
 
     #[test] // iws-ipp verify branch, attempt, and binding revisions remain distinct 2026-12-02-17-41
     fn route_return_identity_separates_branch_retry_and_binding_version() { // iws-ipp check stable operation and complete return identity 2026-12-02-17-41
@@ -1310,6 +1579,73 @@ mod tests {
         assert_eq!(waiting.await.unwrap().unwrap().output, json!({"wait": true}));
         assert!(node.router.pending.lock().unwrap().is_empty());
     }
+
+    #[tokio::test] // iws-ipp settle cancelled requests and release their route capacity 2026-12-02-18-53
+    async fn request_scoped_cancel_on_drop_settles_and_releases_capacity() { // iws-ipp verify cancellation is local, terminal, and bounded 2026-12-02-18-53
+        let started = Arc::new(tokio::sync::Notify::new()); // iws-ipp observe target admission before cancelling its source 2026-12-02-18-53
+        let release = Arc::new(tokio::sync::Notify::new()); // iws-ipp hold the target until the source future is dropped 2026-12-02-18-53
+        let audit = Arc::new(Log::default()); // iws-ipp inspect the terminal route audit outcome 2026-12-02-18-53
+        let calls = Arc::new(Mutex::new(Vec::new())); // iws-ipp record local Object activity only 2026-12-02-18-53
+        let bindings = BTreeMap::from([ // iws-ipp construct one request-scoped source and target 2026-12-02-18-53
+            ("source".to_owned(), ChannelBinding { object: Arc::new(Echo(calls.clone())), policy: Arc::new(Allow) }), // iws-ipp keep source behavior deterministic 2026-12-02-18-53
+            ("target".to_owned(), ChannelBinding { object: Arc::new(Controlled { started: started.clone(), release: release.clone() }), policy: Arc::new(Allow) }), // iws-ipp pause target completion for cancellation 2026-12-02-18-53
+        ]); // iws-ipp finish route bindings 2026-12-02-18-53
+        let node = RuntimeNode::build( // iws-ipp constrain the test to one active attempt 2026-12-02-18-53
+            &definition(FlowMode::RequestScoped), // iws-ipp use the supported request-local wait mode 2026-12-02-18-53
+            bindings, // iws-ipp install both local processing objects 2026-12-02-18-53
+            audit.clone(), // iws-ipp retain route terminal evidence 2026-12-02-18-53
+            RoutingLimits { max_pending: 1, timeout: Duration::from_secs(2) }, // iws-ipp bound active work and route lifetime 2026-12-02-18-53
+        ).unwrap(); // iws-ipp require valid offline construction 2026-12-02-18-53
+        let waiting_node = node.clone(); // iws-ipp retain the runtime while the source invocation is pending 2026-12-02-18-53
+        let waiting = tokio::spawn(async move { // iws-ipp isolate the invocation future for deterministic cancellation 2026-12-02-18-53
+            waiting_node.invoke("source", "cancelled".to_owned(), Some("session".to_owned()), json!({"wait": true})).await // iws-ipp admit one held local route 2026-12-02-18-53
+        }); // iws-ipp start the request-scoped invocation 2026-12-02-18-53
+        tokio::time::timeout(Duration::from_secs(1), started.notified()).await.unwrap(); // iws-ipp wait until the target is actually pending 2026-12-02-18-53
+        let key = node.router.pending.lock().unwrap().iter().next().cloned().unwrap(); // iws-ipp capture the exact active attempt identity 2026-12-02-18-53
+        assert_eq!(node.router.pending.lock().unwrap().state(&key), Some(RouteAttemptState::Pending)); // iws-ipp verify one pending state before cancellation 2026-12-02-18-53
+        assert_eq!(node.router.capacity.available_permits(), 0); // iws-ipp prove the live route owns its capacity permit 2026-12-02-18-53
+        waiting.abort(); // iws-ipp drop the caller's local wait without claiming remote rollback 2026-12-02-18-53
+        assert!(waiting.await.unwrap_err().is_cancelled()); // iws-ipp confirm the local future was cancelled 2026-12-02-18-53
+        node.drain().await.unwrap(); // iws-ipp join the asynchronous cancellation audit append 2026-12-02-18-53
+        assert_eq!(node.router.pending.lock().unwrap().state(&key), Some(RouteAttemptState::Cancelled)); // iws-ipp retain one cancelled terminal outcome 2026-12-02-18-53
+        assert_eq!(node.router.pending.lock().unwrap().len(), 0); // iws-ipp release pending capacity after drop 2026-12-02-18-53
+        assert_eq!(node.router.capacity.available_permits(), 1); // iws-ipp verify the semaphore permit returned 2026-12-02-18-53
+        assert!(audit.0.lock().unwrap().contains(&AuditStage::RouteCancelled)); // iws-ipp require cancellation to reach the audit boundary 2026-12-02-18-53
+        let retry = node.invoke("source", "after-cancel".to_owned(), None, json!({"wait": false})).await.unwrap(); // iws-ipp prove capacity admits later work 2026-12-02-18-53
+        assert_eq!(retry.output, json!({"wait": false})); // iws-ipp preserve the ordinary successful output 2026-12-02-18-53
+        node.drain().await.unwrap(); // iws-ipp settle the retry's internal route 2026-12-02-18-53
+        assert!(node.router.pending.lock().unwrap().is_empty()); // iws-ipp leave no active route records 2026-12-02-18-53
+    } // iws-ipp finish cancellation-on-drop and capacity regression 2026-12-02-18-53
+
+    #[tokio::test(start_paused = true)] // iws-ipp control the exact monotonic deadline boundary 2026-12-02-18-53
+    async fn request_scoped_deadline_wins_at_exact_expiry() { // iws-ipp reject a result that becomes ready at expiry 2026-12-02-18-53
+        let started = Arc::new(tokio::sync::Notify::new()); // iws-ipp observe the target before advancing virtual time 2026-12-02-18-53
+        let audit = Arc::new(Log::default()); // iws-ipp inspect the terminal route stage 2026-12-02-18-53
+        let calls = Arc::new(Mutex::new(Vec::new())); // iws-ipp record local source invocation only 2026-12-02-18-53
+        let bindings = BTreeMap::from([ // iws-ipp construct a source and exact-deadline target 2026-12-02-18-53
+            ("source".to_owned(), ChannelBinding { object: Arc::new(Echo(calls.clone())), policy: Arc::new(Allow) }), // iws-ipp retain deterministic source output 2026-12-02-18-53
+            ("target".to_owned(), ChannelBinding { object: Arc::new(DeadlineTarget { started: started.clone(), delay: Duration::from_secs(1) }), policy: Arc::new(Allow) }), // iws-ipp complete target processing exactly at its declared deadline 2026-12-02-18-53
+        ]); // iws-ipp finish deadline test bindings 2026-12-02-18-53
+        let node = RuntimeNode::build( // iws-ipp construct a bounded request-scoped runtime 2026-12-02-18-53
+            &definition(FlowMode::RequestScoped), // iws-ipp use a route declaring a one-second timeout 2026-12-02-18-53
+            bindings, // iws-ipp install deterministic local Objects 2026-12-02-18-53
+            audit.clone(), // iws-ipp preserve route audit evidence 2026-12-02-18-53
+            RoutingLimits { max_pending: 1, timeout: Duration::from_secs(2) }, // iws-ipp keep runtime timeout looser than the edge timeout 2026-12-02-18-53
+        ).unwrap(); // iws-ipp require valid offline construction 2026-12-02-18-53
+        let waiting_node = node.clone(); // iws-ipp retain runtime state for the spawned invocation 2026-12-02-18-53
+        let waiting = tokio::spawn(async move { // iws-ipp let target and route timer race at one virtual instant 2026-12-02-18-53
+            waiting_node.invoke("source", "deadline".to_owned(), None, json!({"value": 1})).await // iws-ipp start one admitted request 2026-12-02-18-53
+        }); // iws-ipp start deterministic route work 2026-12-02-18-53
+        tokio::time::timeout(Duration::from_secs(10), started.notified()).await.unwrap(); // iws-ipp wait while virtual time remains before expiry 2026-12-02-18-53
+        let key = node.router.pending.lock().unwrap().iter().next().cloned().unwrap(); // iws-ipp capture the live route attempt 2026-12-02-18-53
+        tokio::time::advance(Duration::from_secs(1)).await; // iws-ipp move target readiness to exactly the route deadline 2026-12-02-18-53
+        let result = waiting.await.unwrap(); // iws-ipp observe local request settlement at the boundary 2026-12-02-18-53
+        assert!(matches!(result, Err(ExecuteFault::Dispatch(DispatchFault::Unavailable)))); // iws-ipp require timeout to win against equal-time completion 2026-12-02-18-53
+        node.drain().await.unwrap(); // iws-ipp ensure any supervised audit work has settled 2026-12-02-18-53
+        assert_eq!(node.router.pending.lock().unwrap().state(&key), Some(RouteAttemptState::TimedOut)); // iws-ipp retain explicit deadline settlement 2026-12-02-18-53
+        assert_eq!(node.router.capacity.available_permits(), 1); // iws-ipp prove timeout releases the route permit 2026-12-02-18-53
+        assert!(audit.0.lock().unwrap().contains(&AuditStage::RouteTimedOut)); // iws-ipp require a timeout audit stage 2026-12-02-18-53
+    } // iws-ipp finish exact-expiry race regression 2026-12-02-18-53
 
     #[tokio::test] // iws-ipp characterize bounded request-scoped route saturation 2026-12-02-03-53
     async fn request_scoped_route_saturation_releases_pending_capacity() { // iws-ipp verify saturation and cleanup at RuntimeNode::invoke 2026-12-02-03-53

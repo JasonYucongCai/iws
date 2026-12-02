@@ -19,6 +19,7 @@ pub enum AuditStage {
     RouteCompleted,
     RouteFailed,
     RouteTimedOut,
+    RouteCancelled, // iws-ipp audit locally cancelled route attempts 2026-12-02-18-53
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

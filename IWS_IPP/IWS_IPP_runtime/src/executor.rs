@@ -469,6 +469,7 @@ impl Executor {
                 encoded_payload: encoded_output,
                 digest_algorithm: self.config.checksum_algorithm,
                 output_digest: output_digest.clone(),
+                deadline, // iws-ipp bind downstream settlement to the admitted invocation deadline 2026-12-02-18-53
             }),
         )
         .await

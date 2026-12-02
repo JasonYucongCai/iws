@@ -183,6 +183,7 @@ pub struct DispatchMessage {
     pub encoded_payload: Vec<u8>,
     pub digest_algorithm: ChecksumAlgorithm,
     pub output_digest: String,
+    pub(crate) deadline: tokio::time::Instant, // iws-ipp preserve the source invocation deadline for routed settlement 2026-12-02-18-53
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
