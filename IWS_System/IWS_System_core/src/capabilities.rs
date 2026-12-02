@@ -762,6 +762,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn si_construct_workbench_uses_linked_verifier_without_cli_or_target() { // iws-si verify workbench integration without local build artifacts 2026-12-02-09-53
+        let directory = tempfile::tempdir().unwrap(); // iws-si isolate the verification fixture from production data 2026-12-02-09-53
+        let workspace = directory.path(); // iws-si bind verification to the synthetic workspace 2026-12-02-09-53
+        let construct = workspace.join("IWS_SI/SI_construct_construction_tools"); // iws-si supply only the verifier discovery path 2026-12-02-09-53
+        std::fs::create_dir_all(&construct).unwrap(); // iws-si create no executable or corpus directories in the fixture 2026-12-02-09-53
+        let corpus = json!({"source_folder":"fixture","source_directory":"fixture","project_title":"Fixture","project_slug":"fixture","assets_folder":"fixture","database_path":"missing.sqlite","assets_path":"missing","graph_node_count":0,"graph_edge_count":0,"markdown_note_count":0,"graph_only_node_count":0,"note_only_node_count":0,"source_note_link_count":0,"merged_edge_count":0,"resolved_edge_count":0,"unresolved_edge_count":0,"copied_file_count":0,"copied_bytes":0,"database_bytes":0}); // iws-si provide a synthetic record that only references absent data 2026-12-02-10-00
+        let corpora: Vec<_> = (1..=6).map(|entry| { // iws-si exercise missing corpus reports with the required inventory size 2026-12-02-10-00
+            let mut item = corpus.clone(); // iws-si give each synthetic entry an independent record 2026-12-02-10-00
+            item["entry_number"] = json!(entry); // iws-si number each fixture entry 2026-12-02-10-00
+            item["corpus_folder"] = json!(format!("_fixture_{entry}")); // iws-si assign distinct missing corpus names 2026-12-02-10-00
+            item // iws-si return the isolated fixture record 2026-12-02-10-00
+        }).collect(); // iws-si finish the read-only verification fixture 2026-12-02-10-00
+        let manifest = json!({"format":"iws.si_construct_manifest","version":"1","protocol":"SL_V3.0.9","generated_at_utc":"fixture","source_root":"fixture","repeated_source_entries":0,"corpora":corpora}); // iws-si select the existing verifier contract with synthetic inventory only 2026-12-02-10-00
+        let manifest_path = construct.join("conversion_manifest.json"); // iws-si locate the manifest in the test workspace 2026-12-02-09-53
+        let original = serde_json::to_vec(&manifest).unwrap(); // iws-si snapshot the read-only verification input 2026-12-02-09-53
+        std::fs::write(&manifest_path, &original).unwrap(); // iws-si install only the temporary manifest 2026-12-02-09-53
+        let store = Arc::new(SqliteAuditStore::open(workspace.join("audit.sqlite")).await.unwrap()); // iws-si exercise the real IPP binding with temporary audit storage 2026-12-02-09-53
+        let state = Capabilities::open(store, Some(workspace)).await.unwrap(); // iws-si discover the linked provider without a CLI 2026-12-02-09-53
+        state.set(SI_CONSTRUCT.into(), true).await.unwrap(); // iws-si use the existing capability exposure control 2026-12-02-09-53
+        let result = state.run(SI_CONSTRUCT, "verify").await.unwrap(); // iws-si invoke the registered workbench verification action 2026-12-02-09-53
+        let report: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap(); // iws-si require a real serialized verifier report 2026-12-02-09-53
+        assert_eq!(report["verified_corpus_count"], 0); // iws-si avoid claiming nonexistent corpora were verified 2026-12-02-09-53
+        assert_eq!(report["failed_corpora"].as_array().unwrap().len(), 6); // iws-si confirm every absent corpus was reported 2026-12-02-09-53
+        assert!(state.run(SI_CONSTRUCT, "build-all").await.unwrap()["error"].is_string()); // iws-si keep construction unavailable through the workbench 2026-12-02-09-53
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), original); // iws-si prove the verifier did not rewrite its input 2026-12-02-09-53
+    } // iws-si finish the artifact-independent verification regression 2026-12-02-09-53
+
+    #[tokio::test] // iws-si retain the existing spear test registration 2026-12-02-09-53
     async fn spear_tool_gate_persists_and_rejects_disabled_invocations() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(

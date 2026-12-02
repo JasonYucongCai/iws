@@ -20,6 +20,9 @@ IWS_SI/
     *_methodologies/
     local_map_tools/             Existing read-only map utility
     source_image_tools/          Existing read-only image utility
+  SI_construct_construction_tools/
+    _tools/                      Root-workspace library and iws-si-construct CLI
+    conversion_manifest.json     Input to the existing-corpus verifier
   runtime/
     bin/                         Installed executables
     file_map_sql.sqlite          Logical database/tool registry
@@ -36,7 +39,7 @@ The current SQL corpus tree contains 38 book databases: 33 CFA books/supplements
 
 ## Build
 
-Use a Rust toolchain supporting edition 2024 and the Windows native build tools. Crate lockfiles pin dependencies; SQLite is bundled into the executables.
+Use a Rust toolchain supporting edition 2024 and the Windows native build tools. The SI core and utility workspaces retain their lockfiles; `iws-si-construct` uses the repository root lockfile. SQLite is bundled into the executables.
 
 From the repository directory in PowerShell:
 
@@ -44,7 +47,15 @@ From the repository directory in PowerShell:
 & './IWS_SI/build.ps1'
 ```
 
-The script tests and builds only the IWS_SI crates, installs all six executables in `runtime/bin`, then initializes or updates `runtime/file_map_sql.sqlite`. It does not move or rewrite any corpus database. Mapped database paths are preserved when the map is rebuilt, so independent moves are managed explicitly with `set-database`.
+The script tests and builds the SI packages, installs seven executables in `runtime/bin` (including `iws-si-construct`), then initializes or updates `runtime/file_map_sql.sqlite`. It does not run corpus construction or verification, or move or rewrite any corpus database. Mapped database paths are preserved when the map is rebuilt, so independent moves are managed explicitly with `set-database`.
+
+For a build without installing executables or updating the file map, run
+`cargo build --locked --offline -p iws-si-construct` from the repository root.
+The [construction CLI](SI_construct_construction_tools/_tools/README.md) is
+operator-run, not a registered file-map tool. The IWS browser's SI verification
+action links the same Rust library in-process and uses the existing conversion
+manifest and data. It requires neither an installed CLI nor a crate-local
+`target` directory and does not expose `build-all`.
 
 ## Run
 

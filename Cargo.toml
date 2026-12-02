@@ -16,10 +16,12 @@ members = [
 	"IWS_System/IWS_System_settings",
 	"IWS_System/IWS_System_core",
 	"IWS_UI/IWS_UI_IPP_backend_connection",
+	"IWS_SI/SI_construct_construction_tools/_tools", # iws-si build construction tooling in the root workspace 2026-12-02-09-41
 	"IWS_Kernel/Utility_package",
 	"IWS_Kernel/Agentic_package",
 ]
 exclude = [
+	"IWS_SI/SI_core", # iws-si preserve the independent SI core workspace for the linked dependency 2026-12-02-09-44
 	"IWS_SI/SI_Utility_module",
 	"IWS_SI/SI_Utility_module/local_map_tools",
 	"IWS_Aresenal/recursive_improvement/_tools",
@@ -28,7 +30,6 @@ exclude = [
 	"IWS_Aresenal/news_monitor/_tools",
 	"IWS_Aresenal/news_monitor/_representations",
 	"IWS_Aresenal/knowledge_graph/_tools",
-	"IWS_SI/SI_construct_construction_tools/_tools",
 	"IWS_Spear/Spear",
 ]
 resolver = "2"

@@ -15,17 +15,21 @@ under `IWS_SI\SI_construct` and a copied source snapshot under
 - Read access to the GraphRAG database root specified in
   `_methodologies/source_plan.json`.
 
+The existing CLI is built by the root Cargo workspace and installed by the
+[SI build script](../build.ps1). IWS calls the linked verifier in-process;
+the workbench does not run the conversion command or need the CLI installed.
+
 ## Quick start
 
 Run from the IWS workspace root in PowerShell:
 
 ```powershell
-cargo run --offline --manifest-path .\IWS_SI\SI_construct_construction_tools\_tools\Cargo.toml -- build-all `
+cargo run --locked --offline -p iws-si-construct -- build-all `
   --database-root 'D:\path\to\GraphRAG\database' `
   --workspace-root . `
   --resume
 
-cargo run --offline --manifest-path .\IWS_SI\SI_construct_construction_tools\_tools\Cargo.toml -- verify-all `
+cargo run --locked --offline -p iws-si-construct -- verify-all `
   --workspace-root .
 ```
 
