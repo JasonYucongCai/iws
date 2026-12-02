@@ -588,6 +588,28 @@ struct PanicAvailabilityAfterAuthorizationObserver {
     authorizations: AtomicUsize,
 }
 
+struct DisableToolOnStartObserver { // iws-agent test dispatch-time tool revocation 2026-12-02-13-34
+    enabled: Arc<AtomicBool>, // iws-agent test dispatch-time tool revocation 2026-12-02-13-34
+} // iws-agent test dispatch-time tool revocation 2026-12-02-13-34
+
+#[async_trait] // iws-agent test dispatch-time tool revocation 2026-12-02-13-34
+impl TurnObserver for DisableToolOnStartObserver { // iws-agent test dispatch-time tool revocation 2026-12-02-13-34
+    async fn authorize( // iws-agent let the initial tool authorization succeed 2026-12-02-13-34
+        &self, // iws-agent retain the turn observer 2026-12-02-13-34
+        _call: &ToolCall, // iws-agent leave proposal identity unchanged 2026-12-02-13-34
+        _authority: &str, // iws-agent leave the declared authority unchanged 2026-12-02-13-34
+        _read_only: bool, // iws-agent leave the mode decision unchanged 2026-12-02-13-34
+    ) -> Result<(), ObjectFault> { // iws-agent return the initial authorization result 2026-12-02-13-34
+        Ok(()) // iws-agent isolate revocation to the dispatch boundary 2026-12-02-13-34
+    } // iws-agent finish the observer authorization callback 2026-12-02-13-34
+
+    fn started(&self, _call: &ToolCall) { // iws-agent revoke the tool after its Started event 2026-12-02-13-34
+        self.enabled.store(false, Ordering::Release); // iws-agent simulate dispatch-time revocation 2026-12-02-13-34
+    } // iws-agent finish the observer start callback 2026-12-02-13-34
+
+    fn finished(&self, _call_id: &str, _tool_id: &str, _result: &Value, _failed: bool) {} // iws-agent keep the test observer side-effect-free after completion 2026-12-02-13-34
+} // iws-agent finish the dispatch-time revocation observer 2026-12-02-13-34
+
 #[async_trait]
 impl TurnObserver for PanicAvailabilityAfterAuthorizationObserver {
     async fn authorize(
@@ -1689,6 +1711,58 @@ async fn tool_disabled_during_authorization_is_not_invoked() {
     )); // iws-agent finish the negative dispatch assertion 2026-12-02-00-08
     assert!(invocations.lock().await.is_empty());
 }
+
+#[tokio::test] // iws-agent test dispatch-time tool revocation 2026-12-02-13-34
+async fn tool_disabled_after_started_is_rejected_before_provider_dispatch() { // iws-agent prevent a revoked tool from running after its start callback 2026-12-02-13-34
+    let (mut runtime, manifest, backend, request) = // iws-agent build a deterministic tool turn 2026-12-02-13-34
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await; // iws-agent use a registered read tool for the regression 2026-12-02-13-34
+    let enabled = Arc::new(AtomicBool::new(true)); // iws-agent keep tool availability mutable for the test 2026-12-02-13-34
+    let invocations = Arc::new(Mutex::new(Vec::new())); // iws-agent record provider calls 2026-12-02-13-34
+    runtime.tools = Arc::new(SwitchableToolProvider { // iws-agent install the revocable provider 2026-12-02-13-34
+        inner: Arc::clone(&runtime.tools), // iws-agent retain the registered provider 2026-12-02-13-34
+        enabled: Arc::clone(&enabled), // iws-agent share current availability with the observer 2026-12-02-13-34
+        enabled_tool: "memory_read".to_owned(), // iws-agent scope revocation to the proposed tool 2026-12-02-13-34
+        disable_after_invoke: false, // iws-agent require the guard, not the provider, to catch revocation 2026-12-02-13-34
+        invocations: Arc::clone(&invocations), // iws-agent capture any dispatched call 2026-12-02-13-34
+    }); // iws-agent finish the revocable provider setup 2026-12-02-13-34
+    let audit = Arc::new(RecordingToolAuditStore::default()); // iws-agent record the terminal dispatch decision 2026-12-02-13-34
+    let observer: Arc<dyn TurnObserver> = Arc::new(DisableToolOnStartObserver { enabled }); // iws-agent revoke access after Started is recorded 2026-12-02-13-34
+    let context = tool_audit_context(); // iws-agent bind audit events to the originating invocation 2026-12-02-13-34
+
+    let response = TURN_OBSERVER // iws-agent run the model loop with the revocation observer 2026-12-02-13-34
+        .scope( // iws-agent scope observer state to this turn 2026-12-02-13-34
+            observer, // iws-agent install the deterministic late revocation 2026-12-02-13-34
+            runtime.with_audit_store(audit.clone()).run_with_context( // iws-agent enable tool audit during execution 2026-12-02-13-34
+                request, // iws-agent use the scripted proposal from the fixture 2026-12-02-13-34
+                &manifest, // iws-agent enforce the bound tool contract 2026-12-02-13-34
+                &backend, // iws-agent use the deterministic recording backend 2026-12-02-13-34
+                "session-1", // iws-agent retain the legacy session scope 2026-12-02-13-34
+                TurnControl::default(), // iws-agent provide an independent turn lifecycle 2026-12-02-13-34
+                &context, // iws-agent associate audit with the admitted invocation 2026-12-02-13-34
+            ), // iws-agent complete the scoped run future 2026-12-02-13-34
+        ) // iws-agent finish the observer-scoped execution 2026-12-02-13-34
+        .await // iws-agent wait for the denied proposal to continue through the loop 2026-12-02-13-34
+        .expect("a dispatch-time denial should return to the model"); // iws-agent require safe denial continuation 2026-12-02-13-34
+
+    assert_eq!(response.content, "Verified"); // iws-agent preserve the valid final response 2026-12-02-13-34
+    assert!(invocations.lock().await.is_empty()); // iws-agent prove the revoked tool was never called 2026-12-02-13-34
+    let observed = backend.observed.lock().await; // iws-agent inspect the model-facing denial result 2026-12-02-13-34
+    assert_eq!(observed.len(), 2); // iws-agent require a continuation round after denial 2026-12-02-13-34
+    assert!(matches!( // iws-agent verify the original proposal receives a failed result 2026-12-02-13-34
+        observed[1].2.last(), // iws-agent inspect the continuation's final message 2026-12-02-13-34
+        Some(TurnMessage::ToolResult { is_error: true, .. }) // iws-agent keep the denied result unsuccessful 2026-12-02-13-34
+    )); // iws-agent finish the continuation result assertion 2026-12-02-13-34
+    let events = audit.events(); // iws-agent verify the authorization and terminal audit sequence 2026-12-02-13-34
+    assert_eq!( // iws-agent ensure Started is closed by the late denial 2026-12-02-13-34
+        events.iter().map(|event| event.status).collect::<Vec<_>>(), // iws-agent inspect only recorded event states 2026-12-02-13-34
+        vec![ // iws-agent define the expected audit lifecycle 2026-12-02-13-34
+            AgentToolAuditStatus::AuthorizationAllowed, // iws-agent preserve the initial authorization record 2026-12-02-13-34
+            AgentToolAuditStatus::Started, // iws-agent record entry into the dispatch boundary 2026-12-02-13-34
+            AgentToolAuditStatus::AuthorizationDenied, // iws-agent record revocation before provider invocation 2026-12-02-13-34
+        ] // iws-agent finish the expected audit lifecycle 2026-12-02-13-34
+    ); // iws-agent finish the audit sequence assertion 2026-12-02-13-34
+    assert_eq!(events[2].detail_code.as_deref(), Some("AGENT_TOOL_NOT_AUTHORIZED")); // iws-agent retain a bounded revocation reason 2026-12-02-13-34
+} // iws-agent finish the dispatch-time revocation regression 2026-12-02-13-34
 
 #[tokio::test]
 async fn disabled_tool_is_removed_from_the_next_model_round() {

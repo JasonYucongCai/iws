@@ -756,6 +756,30 @@ impl ToolRouting<'_> {
         }
     }
 
+    async fn require_enabled_at_dispatch(&self, call: &ToolCall) -> Result<(), ObjectFault> { // iws-agent revalidate current tool availability at dispatch 2026-12-02-13-34
+        match query_tool_enabled(self.tools, &call.tool_id) { // iws-agent check the live provider binding after start callbacks 2026-12-02-13-34
+            Ok(true) => Ok(()), // iws-agent continue only while the tool remains available 2026-12-02-13-34
+            Ok(false) => { // iws-agent reject a revoked tool before provider invocation 2026-12-02-13-34
+                self.finish_audit( // iws-agent close the Started audit with a denial 2026-12-02-13-34
+                    call, // iws-agent retain the original proposal identity 2026-12-02-13-34
+                    AgentToolAuditStatus::AuthorizationDenied, // iws-agent record the late authorization denial 2026-12-02-13-34
+                    Some("AGENT_TOOL_NOT_AUTHORIZED"), // iws-agent expose only a bounded denial code 2026-12-02-13-34
+                ) // iws-agent finish the terminal denial audit 2026-12-02-13-34
+                .await?; // iws-agent require durable denial evidence before returning 2026-12-02-13-34
+                self.notify_finished( // iws-agent clear the visible running state 2026-12-02-13-34
+                    call, // iws-agent bind completion to the original proposal 2026-12-02-13-34
+                    &json!({"error": "AGENT_TOOL_NOT_AUTHORIZED"}), // iws-agent send a bounded failed result 2026-12-02-13-34
+                    true, // iws-agent mark the denied action unsuccessful 2026-12-02-13-34
+                )?; // iws-agent propagate observer failure explicitly 2026-12-02-13-34
+                Err(fault("AGENT_TOOL_NOT_AUTHORIZED")) // iws-agent return the ordinary nonterminal denial 2026-12-02-13-34
+            } // iws-agent finish late revocation handling 2026-12-02-13-34
+            Err(error) => { // iws-agent contain provider availability failures 2026-12-02-13-34
+                self.finished_with_error(call, &error.code).await?; // iws-agent close the Started audit as rejected 2026-12-02-13-34
+                Err(error) // iws-agent preserve the typed availability failure 2026-12-02-13-34
+            } // iws-agent finish availability failure handling 2026-12-02-13-34
+        } // iws-agent finish the dispatch-time availability check 2026-12-02-13-34
+    } // iws-agent finish late tool availability validation 2026-12-02-13-34
+
     pub async fn invoke(&self, call: ToolCall) -> Result<(Value, String, bool), ObjectFault> {
         self.control.set_state(WorkflowState::AwaitingAuthorization);
         let Some(descriptor) = self
@@ -841,6 +865,7 @@ impl ToolRouting<'_> {
             self.finished_with_error(&audit_call, &error.code).await?;
             return Err(error);
         }
+        self.require_enabled_at_dispatch(&audit_call).await?; // iws-agent reject tools revoked after Started but before dispatch 2026-12-02-13-34
         let tools = self.tools;
         let scope = self.scope;
         let tool_id = call.tool_id.clone();
