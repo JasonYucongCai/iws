@@ -450,7 +450,7 @@ impl RouterState {
         let context = InvocationContext {
             node_id: self.node_id.clone(),
             channel_id: edge.to.channel_id.clone(),
-            invocation_id: format!("{}:{}", message.context.invocation_id, edge.edge_id),
+            invocation_id: child_invocation_id(&message.context.invocation_id, "target", &edge.edge_id), // iws-ipp bind target invocation identity without delimiter ambiguity 2026-12-02-11-27
             correlation_id: Some(
                 message
                     .context
@@ -495,10 +495,7 @@ impl RouterState {
             let context = InvocationContext {
                 node_id: self.node_id.clone(),
                 channel_id: endpoint.channel_id.clone(),
-                invocation_id: format!(
-                    "{}:callback:{}",
-                    message.context.invocation_id, edge.edge_id
-                ),
+                invocation_id: child_invocation_id(&message.context.invocation_id, "callback", &edge.edge_id), // iws-ipp bind callback invocation identity without delimiter ambiguity 2026-12-02-11-27
                 correlation_id: Some(
                     message
                         .context
@@ -573,6 +570,16 @@ impl RouterState {
         Ok(())
     }
 }
+
+fn child_invocation_id(parent: &str, role: &str, edge_id: &str) -> String { // iws-ipp build an injective nested invocation identity 2026-12-02-11-27
+    let mut identity = String::from("ipp-route-v1:"); // iws-ipp namespace the structured runtime-only encoding 2026-12-02-11-27
+    for component in [parent, role, edge_id] { // iws-ipp retain each exact string as a separate identity component 2026-12-02-11-27
+        identity.push_str(&component.len().to_string()); // iws-ipp encode the UTF-8 byte length before each component 2026-12-02-11-27
+        identity.push(':'); // iws-ipp separate length metadata from the component bytes 2026-12-02-11-27
+        identity.push_str(component); // iws-ipp preserve delimiters inside the original component 2026-12-02-11-27
+    } // iws-ipp finish all length-prefixed identity components 2026-12-02-11-27
+    identity // iws-ipp return the unique encoded child invocation identifier 2026-12-02-11-27
+} // iws-ipp finish nested invocation identity construction 2026-12-02-11-27
 
 fn validate_acyclic(
     definition: &NodeDefinition,
@@ -908,7 +915,7 @@ mod tests {
         assert_eq!(requests[1].context, InvocationContext { // iws-ipp verify trusted internal source qualifiers 2026-12-02-03-53
             node_id: node_id.clone(), // iws-ipp retain the same node identity 2026-12-02-03-53
             channel_id: "target".to_owned(), // iws-ipp identify the destination channel 2026-12-02-03-53
-            invocation_id: "root:one:source-target".to_owned(), // iws-ipp bind the target invocation to its edge 2026-12-02-03-53
+            invocation_id: child_invocation_id("root:one", "target", "source-target"), // iws-ipp assert the length-prefixed target invocation identity 2026-12-02-11-27
             correlation_id: Some("session:one".to_owned()), // iws-ipp preserve the admitted request correlation 2026-12-02-03-53
             source: InputOrigin::Internal, // iws-ipp qualify the routed request as internal 2026-12-02-03-53
             source_node_id: Some(node_id.clone()), // iws-ipp bind the actual source node 2026-12-02-03-53
@@ -997,6 +1004,76 @@ mod tests {
             Ok(request.payload)
         }
     }
+
+    struct PausedTarget { // iws-ipp hold parallel route returns for an identity regression 2026-12-02-10-09
+        arrivals: Arc<Semaphore>, // iws-ipp count independently admitted target calls 2026-12-02-10-09
+        release: Arc<Semaphore>, // iws-ipp release held route calls after both arrive 2026-12-02-10-09
+        invocation_ids: Arc<Mutex<Vec<String>>>, // iws-ipp capture generated child identities 2026-12-02-10-09
+    } // iws-ipp finish the held target fixture 2026-12-02-10-09
+
+    #[async_trait] // iws-ipp implement a deterministic held route target 2026-12-02-10-09
+    impl ProcessingObject for PausedTarget { // iws-ipp capture request identities and hold completion 2026-12-02-10-09
+        async fn process(&self, request: ObjectRequest) -> Result<Value, ObjectFault> { // iws-ipp pause each target until the test releases it 2026-12-02-10-09
+            self.invocation_ids.lock().unwrap().push(request.context.invocation_id); // iws-ipp record each exact child invocation identity 2026-12-02-10-09
+            self.arrivals.add_permits(1); // iws-ipp signal that one target request is pending 2026-12-02-10-09
+            let permit = self.release.acquire().await.map_err(|_| ObjectFault { code: "TEST_RELEASE_CLOSED".to_owned() })?; // iws-ipp await controlled completion without a lost notification 2026-12-02-10-09
+            permit.forget(); // iws-ipp consume exactly one test release permit 2026-12-02-10-09
+            Ok(request.payload) // iws-ipp preserve the ordinary bounded test output 2026-12-02-10-09
+        } // iws-ipp finish the held target request 2026-12-02-10-09
+    } // iws-ipp finish the held target implementation 2026-12-02-10-09
+
+    #[tokio::test] // iws-ipp reject delimiter aliasing across nested route identities 2026-12-02-10-09
+    async fn nested_delimiter_ids_keep_parallel_route_returns_distinct() { // iws-ipp keep same-incidence fan-in requests independently addressable 2026-12-02-10-09
+        let mut definition = definition(FlowMode::NonBlocking); // iws-ipp reuse the deterministic offline node declaration 2026-12-02-10-09
+        let mut root = definition.channels[0].clone(); // iws-ipp create a shared fan-out source 2026-12-02-10-09
+        root.channel_id = "root".to_owned(); // iws-ipp name the flow root channel 2026-12-02-10-09
+        let mut left = root.clone(); // iws-ipp create the left branch channel 2026-12-02-10-09
+        left.channel_id = "left".to_owned(); // iws-ipp bind the left branch identity 2026-12-02-10-09
+        let mut right = root.clone(); // iws-ipp create the right branch channel 2026-12-02-10-09
+        right.channel_id = "right".to_owned(); // iws-ipp bind the right branch identity 2026-12-02-10-09
+        let mut middle = root.clone(); // iws-ipp create a common fan-in channel 2026-12-02-10-09
+        middle.channel_id = "middle".to_owned(); // iws-ipp bind the common fan-in identity 2026-12-02-10-09
+        let mut sink_channel = root.clone(); // iws-ipp create the held result channel 2026-12-02-10-09
+        sink_channel.channel_id = "sink".to_owned(); // iws-ipp bind the held target identity 2026-12-02-10-09
+        definition.channels = vec![root, left, right, middle, sink_channel]; // iws-ipp install a bounded acyclic fan-out/fan-in graph 2026-12-02-10-09
+        let edge = |from: &str, to: &str, edge_id: &str| InternalEdge { // iws-ipp construct exact route identifiers for the regression 2026-12-02-10-09
+            edge_id: edge_id.to_owned(), // iws-ipp preserve caller-selected route bytes exactly 2026-12-02-10-09
+            from: Endpoint { channel_id: from.to_owned(), port: PortDirection::Output }, // iws-ipp bind the source channel endpoint 2026-12-02-10-09
+            to: Endpoint { channel_id: to.to_owned(), port: PortDirection::Input }, // iws-ipp bind the target channel endpoint 2026-12-02-10-09
+            mode: FlowMode::NonBlocking, // iws-ipp keep both same-incidence return attempts outstanding 2026-12-02-10-09
+            timeout_ms: Some(1000), // iws-ipp bound each test route wait 2026-12-02-10-09
+            return_to: None, // iws-ipp avoid callback behavior in this request-key regression 2026-12-02-10-09
+        }; // iws-ipp finish the test route constructor 2026-12-02-10-09
+        definition.internal_topology = Some(iws_ipp::definition::InternalTopology { // iws-ipp replace the single fixture edge with a fan-in path 2026-12-02-10-09
+            edges: vec![ // iws-ipp define a deterministic acyclic path with colon-bearing identifiers 2026-12-02-10-09
+                edge("root", "left", "a"), // iws-ipp create the first route prefix 2026-12-02-10-09
+                edge("root", "right", "a:b"), // iws-ipp create the delimiter-bearing second prefix 2026-12-02-10-09
+                edge("left", "middle", "b:c"), // iws-ipp make the first nested invocation concatenate to root:a:b:c 2026-12-02-10-09
+                edge("right", "middle", "c"), // iws-ipp make the second nested invocation concatenate to the same legacy string 2026-12-02-10-09
+                edge("middle", "sink", "middle-sink"), // iws-ipp hold both matching downstream request keys 2026-12-02-10-09
+            ], // iws-ipp finish the fan-in route declarations 2026-12-02-10-09
+        }); // iws-ipp finish the regression graph 2026-12-02-10-09
+        let calls = Arc::new(Mutex::new(Vec::new())); // iws-ipp isolate ordinary echo-object observations 2026-12-02-10-09
+        let mut bindings = ["root", "left", "right", "middle"].into_iter().map(|channel| (channel.to_owned(), ChannelBinding { object: Arc::new(Echo(calls.clone())), policy: Arc::new(Allow) })).collect::<BTreeMap<_, _>>(); // iws-ipp bind all unblocked channels to deterministic echo handlers 2026-12-02-10-09
+        let sink = Arc::new(PausedTarget { arrivals: Arc::new(Semaphore::new(0)), release: Arc::new(Semaphore::new(0)), invocation_ids: Arc::new(Mutex::new(Vec::new())) }); // iws-ipp observe and hold both sink attempts 2026-12-02-10-09
+        bindings.insert("sink".to_owned(), ChannelBinding { object: sink.clone(), policy: Arc::new(Allow) }); // iws-ipp install the controlled final target 2026-12-02-10-09
+        let node = RuntimeNode::build(&definition, bindings, Arc::new(Log::default()), RoutingLimits { max_pending: 8, timeout: Duration::from_secs(2) }).unwrap(); // iws-ipp construct enough bounded capacity for the fan-in 2026-12-02-10-09
+        let result = node.invoke("root", "root:request".to_owned(), Some("conversation:one".to_owned()), json!({"value": 1})).await.unwrap(); // iws-ipp begin one incidence with delimiter-bearing IDs 2026-12-02-10-09
+        assert_eq!(result.dispatch_receipts.len(), 2); // iws-ipp confirm both root routes were accepted 2026-12-02-10-09
+        let arrivals = tokio::time::timeout(Duration::from_secs(1), sink.arrivals.acquire_many(2)).await; // iws-ipp wait for both same-incidence results to reach the sink 2026-12-02-10-09
+        let both_reached = match arrivals { // iws-ipp retain whether the pending return contracts stayed distinct 2026-12-02-10-09
+            Ok(Ok(permits)) => { permits.forget(); true }, // iws-ipp consume both arrival signals only after success 2026-12-02-10-09
+            _ => false, // iws-ipp keep the regression bounded when an alias rejects a route 2026-12-02-10-09
+        }; // iws-ipp finish the bounded arrival observation 2026-12-02-10-09
+        sink.release.add_permits(2); // iws-ipp unblock any accepted target before joining tasks 2026-12-02-10-09
+        let drained = node.drain().await; // iws-ipp join all supervised route work and surface failures 2026-12-02-10-09
+        assert!(both_reached, "both nested routes must retain distinct request identities"); // iws-ipp detect delimiter-based return-key aliasing 2026-12-02-10-09
+        assert!(drained.is_ok(), "an aliased return key must not fail the sibling route"); // iws-ipp require both bounded route tasks to settle 2026-12-02-10-09
+        assert!(node.router.pending.lock().unwrap().is_empty()); // iws-ipp prove both return reservations were cleaned 2026-12-02-10-09
+        let ids = sink.invocation_ids.lock().unwrap(); // iws-ipp inspect generated target request identifiers 2026-12-02-10-09
+        assert_eq!(ids.len(), 2); // iws-ipp require both branches to execute the target 2026-12-02-10-09
+        assert_ne!(ids[0], ids[1]); // iws-ipp forbid delimiter-joined child IDs from aliasing 2026-12-02-10-09
+    } // iws-ipp finish the nested route identity regression 2026-12-02-10-09
 
     #[tokio::test]
     async fn request_scoped_roots_with_reused_ids_complete_independently() {
