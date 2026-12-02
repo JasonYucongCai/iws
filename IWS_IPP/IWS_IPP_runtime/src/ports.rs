@@ -24,6 +24,8 @@ pub enum AuditStage {
 #[serde(deny_unknown_fields)]
 pub struct AuditEvent {
     pub event_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "IPP_incidence")] // iws-incidence audit identity 2026-12-01-22-16
+    pub incidence_number: Option<u64>, // iws-incidence audit identity 2026-12-01-22-16
     pub node_id: String,
     pub channel_id: String,
     pub invocation_id: String,
@@ -247,6 +249,10 @@ impl AgentModelRoundAuditEvent {
 #[async_trait]
 pub trait AuditStore: Send + Sync {
     async fn append(&self, event: AuditEvent) -> Result<AuditReceipt, AuditFault>;
+
+    async fn reserve_incidence(&self) -> Result<iws_ipp_incidence::Incidence, AuditFault> { // iws-incidence durable allocation 2026-12-01-22-14
+        iws_ipp_incidence::Incidence::allocate().ok_or(AuditFault::Unavailable) // iws-incidence durable allocation 2026-12-01-22-14
+    } // iws-incidence durable allocation 2026-12-01-22-14
 
     /// Stores Agent tool events in the same integrity chain. Unsupported stores fail closed.
     async fn append_agent_tool_event(

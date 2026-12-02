@@ -1,15 +1,16 @@
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::si_workbench::IwsSiTools;
 use iws_agent_core::instruction_pointer::AgentKind;
 use iws_agent_tools::{ReplayPolicy, ToolDescriptor, ToolFault, ToolProvider};
 use iws_agentic::manifest::{ToolContract, UntrustedInputKind};
+use iws_arsenal_ipp_coordination::Registry;
+use iws_ipp_runtime::ports::{ObjectFault, ProcessingObject};
+use iws_ipp_runtime::records::ObjectRequest;
+use iws_ipp_runtime::routing::ServiceCaller;
 use iws_knowledge_graph::{database as knowledge_graph_database, provider::KnowledgeGraphTools};
 use iws_multi_agent_construct::provider::IwsMultiAgentTools;
 use iws_news_monitor::{
@@ -36,6 +37,10 @@ const NEWS_MONITOR: &str = "arsenal_news_monitor";
 const KNOWLEDGE_GRAPH: &str = "arsenal_knowledge_graph";
 const SI_CONSTRUCT: &str = "arsenal_si_construct";
 const IWS_SI: &str = "iws_si";
+const SKILL: &str = "arsenal_skill";
+const CAPABILITY_IDS: [&str; 10] = [OCR, SPEAR, RECURSIVE_IMPROVEMENT, MEDICAL_IMAGE,
+    MULTI_AGENT_CONSTRUCT, NEWS_MONITOR, KNOWLEDGE_GRAPH, SI_CONSTRUCT, IWS_SI, SKILL];
+const WORKBENCH_ACTION: &str = "iws.local.workbench";
 const OCR_ROOT: &str = "IWS_Aresenal/OCR_module_arsenal";
 const OCR_RUNNER: &str = "RapidOCR_source_tools/rapidocr_tool.py";
 const OCR_CODE: &str = r#"
@@ -52,20 +57,41 @@ print(json.dumps({'text': result['text'][:12000], 'review_required': True}))
 
 pub(crate) struct Capabilities {
     store: Arc<SqliteAuditStore>,
+    services: Arc<CapabilityServices>,
+    registry: Registry,
+    arsenal_root: Option<PathBuf>,
+    updates: tokio::sync::Mutex<()>,
+}
+
+struct CapabilityServices {
     ocr_root: Option<PathBuf>,
+    skill_root: Option<PathBuf>,
     providers: Vec<(String, Arc<dyn ToolProvider>)>,
-    ocr: AtomicBool,
-    spear: AtomicBool,
-    recursive_improvement: AtomicBool,
-    medical_image: AtomicBool,
-    multi_agent_construct: AtomicBool,
-    news_monitor: AtomicBool,
-    knowledge_graph: AtomicBool,
-    si_construct: AtomicBool,
-    iws_si: AtomicBool,
     si_workbench: Option<Arc<IwsSiTools>>,
     news_monitor_state: Option<NewsAppState>,
-    updates: tokio::sync::Mutex<()>,
+}
+
+struct CapabilityObject {
+    id: &'static str,
+    services: Arc<CapabilityServices>,
+}
+
+#[async_trait::async_trait]
+impl ProcessingObject for CapabilityObject {
+    async fn process(&self, request: ObjectRequest) -> Result<Value, ObjectFault> {
+        let tool = request.payload["tool_id"].as_str().ok_or(ToolFault::InvalidRequest);
+        let arguments = request.payload["arguments"].clone();
+        let result = match tool {
+            Ok(WORKBENCH_ACTION) if request.context.correlation_id.is_some() => Err(ToolFault::PermissionDenied),
+            Ok(WORKBENCH_ACTION) => match arguments["input"].as_str() {
+                Some(input) => self.services.run(self.id, input).await,
+                None => Err(ToolFault::InvalidRequest),
+            },
+            Ok(tool) => self.services.invoke_tool(self.id, request.context.correlation_id.as_deref(), tool, arguments).await,
+            Err(error) => Err(error),
+        };
+        result.map(|value| json!({"result": value})).map_err(|error| ObjectFault { code: error.protocol_code().into() })
+    }
 }
 
 impl Capabilities {
@@ -115,115 +141,112 @@ impl Capabilities {
                 providers.push((SI_CONSTRUCT.to_owned(), provider));
             }
         }
-        Ok(Self {
-            ocr: AtomicBool::new(store.local_preference(OCR.into()).await?),
-            spear: AtomicBool::new(store.local_preference(SPEAR.into()).await?),
-            recursive_improvement: AtomicBool::new(
-                store.local_preference(RECURSIVE_IMPROVEMENT.into()).await?,
-            ),
-            medical_image: AtomicBool::new(store.local_preference(MEDICAL_IMAGE.into()).await?),
-            multi_agent_construct: AtomicBool::new(
-                store.local_preference(MULTI_AGENT_CONSTRUCT.into()).await?,
-            ),
-            news_monitor: AtomicBool::new(store.local_preference(NEWS_MONITOR.into()).await?),
-            knowledge_graph: AtomicBool::new(store.local_preference(KNOWLEDGE_GRAPH.into()).await?),
-            si_construct: AtomicBool::new(store.local_preference(SI_CONSTRUCT.into()).await?),
-            iws_si: AtomicBool::new(store.local_preference(IWS_SI.into()).await?),
-            si_workbench,
-            news_monitor_state,
-            store,
-            ocr_root,
-            providers,
-            updates: tokio::sync::Mutex::new(()),
-        })
-    }
-
-    fn available(&self, id: &str) -> bool {
-        match id {
-            OCR => self.ocr_root.is_some(),
-            SPEAR => true,
-            RECURSIVE_IMPROVEMENT
-            | MEDICAL_IMAGE
-            | MULTI_AGENT_CONSTRUCT
-            | NEWS_MONITOR
-            | KNOWLEDGE_GRAPH
-            | SI_CONSTRUCT
-            | IWS_SI => self.provider_for_capability(id).is_some(),
-            _ => false,
+        let skill_root = workspace.and_then(crate::skill_arsenal::workspace_arsenal_root);
+        let services = Arc::new(CapabilityServices { si_workbench, news_monitor_state, ocr_root, providers, skill_root });
+        let mut registry = Registry::default();
+        for id in CAPABILITY_IDS {
+            let object = services.available(id).then(|| {
+                Arc::new(CapabilityObject { id, services: services.clone() }) as Arc<dyn ProcessingObject>
+            });
+            let declaration = capability_declaration(id).ok_or(UiApplicationError::Unavailable)?;
+            let enabled = store.local_preference(id.into()).await?;
+            registry.register(id, declaration, object, store.clone(), enabled)
+                .map_err(|_| UiApplicationError::Unavailable)?;
         }
-    }
-
-    fn flag(&self, id: &str) -> Option<&AtomicBool> {
-        match id {
-            OCR => Some(&self.ocr),
-            SPEAR => Some(&self.spear),
-            RECURSIVE_IMPROVEMENT => Some(&self.recursive_improvement),
-            MEDICAL_IMAGE => Some(&self.medical_image),
-            MULTI_AGENT_CONSTRUCT => Some(&self.multi_agent_construct),
-            NEWS_MONITOR => Some(&self.news_monitor),
-            KNOWLEDGE_GRAPH => Some(&self.knowledge_graph),
-            SI_CONSTRUCT => Some(&self.si_construct),
-            IWS_SI => Some(&self.iws_si),
-            _ => None,
-        }
+        Ok(Self { store, services, registry, arsenal_root: workspace.map(|root| root.join("IWS_Aresenal")), updates: tokio::sync::Mutex::new(()) })
     }
 
     pub(crate) fn enabled(&self, id: &str) -> bool {
-        self.available(id)
-            && self
-                .flag(id)
-                .is_some_and(|flag| flag.load(Ordering::Acquire))
+        self.registry.enabled(id)
+    }
+
+    pub(crate) fn arsenal_inventory(&self) -> Result<Value, UiApplicationError> {
+        let root = self.arsenal_root.as_ref().ok_or(UiApplicationError::Unavailable)?;
+        let mut inventory = iws_arsenal_ipp_coordination::discover(root).map_err(|_| UiApplicationError::Unavailable)?;
+        for item in inventory.as_array_mut().ok_or(UiApplicationError::Unavailable)? {
+            let id = item["capability"].as_str().unwrap_or_default();
+            let available = self.registry.available(id).unwrap_or(false);
+            let enabled = self.registry.enabled(id);
+            item["available"] = json!(available);
+            item["enabled"] = json!(enabled);
+        }
+        Ok(inventory)
     }
 
     pub fn status(&self) -> Value {
         json!(
-            [
-                OCR,
-                SPEAR,
-                RECURSIVE_IMPROVEMENT,
-                MEDICAL_IMAGE,
-                MULTI_AGENT_CONSTRUCT,
-                NEWS_MONITOR,
-                KNOWLEDGE_GRAPH,
-                SI_CONSTRUCT,
-                IWS_SI
-            ]
+            CAPABILITY_IDS
             .map(
-                |id| json!({"id": id, "available": self.available(id), "enabled": self.enabled(id)})
+                |id| json!({"id": id, "available": self.registry.available(id).unwrap_or(false), "enabled": self.enabled(id)})
             )
         )
     }
 
     pub async fn set(&self, id: String, enabled: bool) -> Result<Value, UiApplicationError> {
-        let flag = self.flag(&id).ok_or(UiApplicationError::NotFound)?;
-        if enabled && !self.available(&id) {
+        let available = self.registry.available(&id).ok_or(UiApplicationError::NotFound)?;
+        if enabled && !available {
             return Err(UiApplicationError::Unavailable);
         }
         let _update = self.updates.lock().await;
-        self.store.set_local_preference(id, enabled).await?;
-        flag.store(enabled, Ordering::Release);
+        self.store.set_local_preference(id.clone(), enabled).await?;
+        self.registry.set_exposure(&id, enabled);
         Ok(self.status())
     }
 
     pub async fn run(&self, id: &str, input: &str) -> Result<Value, UiApplicationError> {
-        let result = match id {
+        if !matches!(id, OCR | SPEAR | NEWS_MONITOR | KNOWLEDGE_GRAPH | SI_CONSTRUCT | IWS_SI | SKILL) {
+            return Err(UiApplicationError::NotFound);
+        }
+        if self.registry.available(id) != Some(true) {
+            return Err(UiApplicationError::Unavailable);
+        }
+        let result = self.invoke(id, None, WORKBENCH_ACTION, json!({"input": input}), None).await;
+        match result {
+            Err(ToolFault::PermissionDenied) => Err(UiApplicationError::Unavailable),
+            result => Ok(result.unwrap_or_else(|error| json!({"error": error.to_string()}))),
+        }
+    }
+
+    async fn invoke(&self, id: &str, scope: Option<&str>, tool_id: &str, arguments: Value, caller: Option<&ServiceCaller>) -> Result<Value, ToolFault> {
+        let payload = json!({"tool_id": tool_id, "arguments": arguments});
+        let outcome = match caller {
+            Some(caller) => self.registry.invoke_bound(id, caller, scope.ok_or(ToolFault::PermissionDenied)?, payload).await,
+            None => self.registry.invoke(id, scope, payload).await,
+        };
+        let mut result = outcome.ok_or(ToolFault::NotFound)?.map_err(ToolFault::from_execute_fault)?;
+        result.as_object_mut().and_then(|object| object.remove("result")).ok_or(ToolFault::InvalidResult)
+    }
+}
+
+impl CapabilityServices {
+    fn available(&self, id: &str) -> bool {
+        match id {
+            OCR => self.ocr_root.is_some(),
+            SKILL => self.skill_root.is_some(),
+            SPEAR => true,
+            _ => self.provider_for_capability(id).is_some(),
+        }
+    }
+
+    async fn run(&self, id: &str, input: &str) -> Result<Value, ToolFault> {
+        match id {
             OCR => {
                 recognize(
                     self.ocr_root
                         .as_deref()
-                        .ok_or(UiApplicationError::Unavailable)?,
+                        .ok_or(ToolFault::NotFound)?,
                     input,
                 )
                 .await
             }
             SPEAR => self.run_spear(input).await,
+            SKILL => crate::skill_arsenal::prepare(self.skill_root.as_deref().ok_or(ToolFault::NotFound)?, input).await,
             NEWS_MONITOR => self.run_news_monitor(input).await,
             KNOWLEDGE_GRAPH => self.run_knowledge_graph(input).await,
             SI_CONSTRUCT => self.run_si_construct(input).await,
             IWS_SI => self.run_iws_si(input).await,
-            _ => return Err(UiApplicationError::NotFound),
-        };
-        Ok(result.unwrap_or_else(|error| json!({"error": error.to_string()})))
+            _ => Err(ToolFault::NotFound),
+        }
     }
 
     fn provider_for_capability(&self, capability: &str) -> Option<&Arc<dyn ToolProvider>> {
@@ -239,10 +262,37 @@ impl Capabilities {
         tool_id: &str,
         request: Value,
     ) -> Result<Value, ToolFault> {
-        let provider = self
-            .provider_for_capability(capability)
-            .ok_or(ToolFault::NotFound)?;
-        provider.invoke(tool_id, request).await
+        self.invoke_tool(capability, None, tool_id, request).await
+    }
+
+    async fn invoke_tool(&self, capability: &str, scope: Option<&str>, tool_id: &str, request: Value) -> Result<Value, ToolFault> {
+        let built_in = local_tool_descriptors().into_iter().find(|desc| capability == tool_id && desc.tool_id == tool_id);
+        let provider = self.provider_for_capability(capability);
+        let descriptor = match &built_in {
+            Some(descriptor) => descriptor,
+            None => provider.and_then(|provider| provider.descriptors().iter().find(|desc| desc.tool_id == tool_id)).ok_or(ToolFault::NotFound)?,
+        };
+        if built_in.is_none() && !provider.is_some_and(|provider| provider.is_enabled(tool_id)) {
+            return Err(ToolFault::PermissionDenied);
+        }
+        if !jsonschema::is_valid(&descriptor.request_schema, &request) {
+            return Err(ToolFault::InvalidRequest);
+        }
+        let result = match tool_id {
+            OCR if capability == OCR => recognize(self.ocr_root.as_deref().ok_or(ToolFault::NotFound)?, request["filename"].as_str().ok_or(ToolFault::InvalidRequest)?).await?,
+            SPEAR if capability == SPEAR => spear(request["catalog"].as_str().ok_or(ToolFault::InvalidRequest)?)?,
+            _ => {
+                let provider = provider.ok_or(ToolFault::NotFound)?;
+                match scope {
+                    Some(scope) => provider.invoke_in(scope, tool_id, request).await?,
+                    None => provider.invoke(tool_id, request).await?,
+                }
+            }
+        };
+        if !jsonschema::is_valid(&descriptor.result_schema, &result) {
+            return Err(ToolFault::InvalidResult);
+        }
+        Ok(result)
     }
 
     async fn run_news_monitor(&self, action: &str) -> Result<Value, ToolFault> {
@@ -265,13 +315,6 @@ impl Capabilities {
         let result = self
             .invoke_provider(NEWS_MONITOR, tool_id, json!({}))
             .await?;
-        if action == "dashboard" {
-            let html = result
-                .get("html")
-                .and_then(Value::as_str)
-                .ok_or(ToolFault::InvalidResult)?;
-            return Ok(json!({"text":html}));
-        }
         Ok(
             json!({"text":serde_json::to_string_pretty(&result).map_err(|_| ToolFault::InvalidResult)?}),
         )
@@ -362,6 +405,7 @@ pub(crate) struct CapabilityTools {
     state: Arc<Capabilities>,
     providers: Vec<(String, Arc<dyn ToolProvider>)>,
     descriptors: Vec<ToolDescriptor>,
+    caller: Option<ServiceCaller>,
 }
 
 impl CapabilityTools {
@@ -371,23 +415,8 @@ impl CapabilityTools {
         manifest: &mut iws_agentic::manifest::AgentManifest,
     ) -> Self {
         let mut descriptors = inner.descriptors().to_vec();
-        let providers = state.providers.clone();
-        for descriptor in [
-            descriptor(
-                OCR,
-                "Extract text from an image in the local OCR inbox. Input is a filename, not a path.",
-                "filename",
-                json!({"type":"string","minLength":1,"maxLength":200}),
-                "text",
-            ),
-            descriptor(
-                SPEAR,
-                "Read Spear's local data source catalog. This does not fetch live data or run forecasts.",
-                "catalog",
-                json!({"enum":["overview","usa","china","global","realtime"]}),
-                "markdown",
-            ),
-        ] {
+        let providers = state.services.providers.clone();
+        for descriptor in local_tool_descriptors() {
             register_tool_contract(manifest, &descriptor);
             descriptors.push(descriptor);
         }
@@ -412,7 +441,13 @@ impl CapabilityTools {
             state,
             providers,
             descriptors,
+            caller: None,
         }
+    }
+
+    pub(crate) fn with_caller(mut self, caller: ServiceCaller) -> Self {
+        self.caller = Some(caller);
+        self
     }
 
     fn provider_for<'a>(&'a self, tool_id: &str) -> Option<(&'a str, &'a Arc<dyn ToolProvider>)> {
@@ -426,6 +461,31 @@ impl CapabilityTools {
             })
             .map(|(capability, provider)| (capability.as_str(), provider))
     }
+}
+
+fn local_tool_descriptors() -> [ToolDescriptor; 2] {
+    [
+        descriptor(OCR, "Extract text from a file in the local OCR inbox.", "filename",
+            json!({"type":"string","minLength":1,"maxLength":200}), "text"),
+        descriptor(SPEAR, "Read Spear's local data source catalog without fetching live data.",
+            "catalog", json!({"enum":["overview","usa","china","global","realtime"]}), "markdown"),
+    ]
+}
+
+fn capability_declaration(id: &str) -> Option<&'static str> {
+    Some(match id {
+        OCR => include_str!("../../../IWS_Aresenal/OCR_module_arsenal/_shared_system_and_IPP/ipp.node.json"),
+        RECURSIVE_IMPROVEMENT => include_str!("../../../IWS_Aresenal/recursive_improvement/_shared_system_and_IPP/ipp.node.json"),
+        MEDICAL_IMAGE => include_str!("../../../IWS_Aresenal/medical_image/_shared_system_and_IPP/ipp.node.json"),
+        MULTI_AGENT_CONSTRUCT => include_str!("../../../IWS_Aresenal/multi_agent_constract/_shared_system_and_IPP/ipp.node.json"),
+        NEWS_MONITOR => include_str!("../../../IWS_Aresenal/news_monitor/_shared_system_and_IPP/ipp.node.json"),
+        KNOWLEDGE_GRAPH => include_str!("../../../IWS_Aresenal/knowledge_graph/_shared_system_and_IPP/ipp.node.json"),
+        SPEAR => include_str!("../../../IWS_Spear/ipp.node.json"),
+        IWS_SI => include_str!("../../../IWS_SI/ipp.node.json"),
+        SI_CONSTRUCT => include_str!("../../../IWS_SI/SI_construct_construction_tools/ipp.node.json"),
+        SKILL => include_str!("../../../IWS_Aresenal/skill_arsenal/_shared_system_and_IPP/ipp.node.json"),
+        _ => return None,
+    })
 }
 
 fn build_multi_agent_tools() -> IwsMultiAgentTools {
@@ -458,6 +518,9 @@ async fn open_news_monitor(workspace: &Path) -> Option<NewsAppState> {
 }
 
 fn open_knowledge_graph(workspace: &Path) -> Option<Arc<dyn ToolProvider>> {
+    if !workspace.join("IWS_Aresenal/knowledge_graph/_tools/Cargo.toml").is_file() {
+        return None;
+    }
     let construct_root = workspace.join("IWS_SI/SI_construct").canonicalize().ok()?;
     let database_path = construct_root.join("_CFA/L1_V1/corpus.sqlite").canonicalize().ok()?;
     if !database_path.starts_with(&construct_root) || !database_path.is_file() {
@@ -557,25 +620,9 @@ impl ToolProvider for CapabilityTools {
             return Err(ToolFault::PermissionDenied);
         }
         match id {
-            OCR => {
-                recognize(
-                    self.state
-                        .ocr_root
-                        .as_deref()
-                        .ok_or(ToolFault::PermissionDenied)?,
-                    request["filename"]
-                        .as_str()
-                        .ok_or(ToolFault::InvalidRequest)?,
-                )
-                .await
-            }
-            SPEAR => spear(
-                request["catalog"]
-                    .as_str()
-                    .ok_or(ToolFault::InvalidRequest)?,
-            ),
+            OCR | SPEAR => self.state.invoke(id, Some(scope), id, request, self.caller.as_ref()).await,
             _ => match self.provider_for(id) {
-                Some((_, provider)) => provider.invoke_in(scope, id, request).await,
+                Some((capability, _)) => self.state.invoke(capability, Some(scope), id, request, self.caller.as_ref()).await,
                 None => self.inner.invoke_in(scope, id, request).await,
             },
         }
@@ -702,6 +749,18 @@ pub async fn recognize_ocr_inbox(workspace: &Path, filename: &str) -> Result<Val
 mod tests {
     use super::*;
 
+    #[test]
+    fn capability_registry_has_exact_schema_valid_module_declarations() {
+        for id in CAPABILITY_IDS {
+            let declaration = capability_declaration(id).unwrap();
+            let definition = iws_ipp::validation::validate_json(declaration.as_bytes()).unwrap().definition;
+            assert_eq!(definition.node_id, id);
+            assert_eq!(definition.channels.len(), 1);
+            assert_eq!(definition.channels[0].channel_id, "invoke");
+        }
+        assert!(capability_declaration("unknown").is_none());
+    }
+
     #[tokio::test]
     async fn spear_tool_gate_persists_and_rejects_disabled_invocations() {
         let directory = tempfile::tempdir().unwrap();
@@ -717,12 +776,14 @@ mod tests {
         let tools = CapabilityTools::attach(inner, state.clone(), &mut manifest);
         let request = json!({"catalog": "global"});
         assert!(!tools.is_enabled(SPEAR));
+        assert!(matches!(state.run(SPEAR, "global").await, Err(UiApplicationError::Unavailable)));
         assert_eq!(
             tools.invoke(SPEAR, request.clone()).await,
             Err(ToolFault::PermissionDenied)
         );
         state.set(SPEAR.into(), true).await.unwrap();
         assert!(tools.is_enabled(SPEAR));
+        assert!(state.run(SPEAR, "global").await.unwrap()["markdown"].is_string());
         assert!(
             tools.invoke(SPEAR, request.clone()).await.unwrap()["markdown"]
                 .as_str()
@@ -736,6 +797,7 @@ mod tests {
                 .enabled(SPEAR)
         );
         state.set(SPEAR.into(), false).await.unwrap();
+        assert!(matches!(state.run(SPEAR, "global").await, Err(UiApplicationError::Unavailable)));
         assert_eq!(
             tools.invoke(SPEAR, request).await,
             Err(ToolFault::PermissionDenied)

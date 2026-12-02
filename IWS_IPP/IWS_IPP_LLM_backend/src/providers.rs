@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::borrow::Cow; // iws-deepseek function wire aliases 2026-12-01-23-06
+use std::collections::{HashMap, HashSet}; // iws-deepseek function wire aliases 2026-12-01-23-06
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -6,6 +7,7 @@ use iws_ipp::validation::{parse_json_strict, validate_payload};
 use iws_utility::secret::SecretResolver;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256}; // iws-deepseek function wire aliases 2026-12-01-23-06
 
 use crate::turns::{ModelTurn, ToolCall, TurnMessage, TurnResponse};
 use crate::{
@@ -393,6 +395,23 @@ pub struct ProviderBackend {
 }
 
 impl ProviderBackend {
+    fn wire_tool_name<'name>(&self, name: &'name str) -> Cow<'name, str> { // iws-deepseek function wire aliases 2026-12-01-23-06
+        const PREFIX: &str = "iws_fn_"; // iws-deepseek reserve alias namespace 2026-12-01-23-06
+        if self.kind != ProviderKind::Deepseek || (!name.is_empty() && name.len() <= 128 // iws-deepseek function wire aliases 2026-12-01-23-06
+            && !name.starts_with(PREFIX) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))) { // iws-deepseek function wire aliases 2026-12-01-23-06
+            return Cow::Borrowed(name); // iws-deepseek preserve valid function names 2026-12-01-23-06
+        } // iws-deepseek function wire aliases 2026-12-01-23-06
+        Cow::Owned(format!("{PREFIX}{:x}", Sha256::digest(name.as_bytes()))) // iws-deepseek stable bounded function alias 2026-12-01-23-06
+    } // iws-deepseek function wire aliases 2026-12-01-23-06
+
+    fn wire_tool_description<'description>(&self, tool: &'description crate::turns::ModelTool) -> Cow<'description, str> { // iws-deepseek retain local tool labels 2026-12-01-23-08
+        if self.wire_tool_name(&tool.name) == tool.name { // iws-deepseek retain local tool labels 2026-12-01-23-08
+            Cow::Borrowed(&tool.description) // iws-deepseek retain local tool labels 2026-12-01-23-08
+        } else { // iws-deepseek retain local tool labels 2026-12-01-23-08
+            Cow::Owned(format!("IWS tool ID: {}. {}", tool.name, tool.description)) // iws-deepseek retain local tool labels 2026-12-01-23-08
+        } // iws-deepseek retain local tool labels 2026-12-01-23-08
+    } // iws-deepseek retain local tool labels 2026-12-01-23-08
+
     pub fn new(
         kind: ProviderKind,
         mut config: OpenAiCompatibleConfig,
@@ -469,7 +488,7 @@ impl ProviderBackend {
                 TurnMessage::Assistant { content, tool_calls, continuation } => {
                     let mut message = json!({"role": "assistant", "content": content});
                     if !tool_calls.is_empty() {
-                        message["tool_calls"] = json!(tool_calls.iter().map(|call| json!({"id": call.call_id, "type": "function", "function": {"name": call.tool_id, "arguments": call.arguments.to_string()}})).collect::<Vec<_>>());
+                        message["tool_calls"] = json!(tool_calls.iter().map(|call| json!({"id": call.call_id, "type": "function", "function": {"name": self.wire_tool_name(&call.tool_id), "arguments": call.arguments.to_string()}})).collect::<Vec<_>>()); // iws-deepseek replay function alias 2026-12-01-23-06
                     }
                     if self.kind == ProviderKind::Deepseek && continuation.is_string() {
                         message["reasoning_content"] = continuation.clone();
@@ -507,7 +526,7 @@ impl ProviderBackend {
         if !turn.tools.is_empty() {
             body["tools"] = json!(turn.tools.iter().map(|tool| {
                 if anthropic { json!({"name": tool.name, "description": tool.description, "input_schema": tool.parameters}) }
-                else { json!({"type": "function", "function": {"name": tool.name, "description": tool.description, "parameters": tool.parameters}}) }
+                else { json!({"type": "function", "function": {"name": self.wire_tool_name(&tool.name), "description": self.wire_tool_description(tool), "parameters": tool.parameters}}) } // iws-deepseek chat function alias 2026-12-01-23-08
             }).collect::<Vec<_>>());
         }
         if let Some(schema) = &request.response_schema {
@@ -578,7 +597,7 @@ impl ProviderBackend {
                             json!({
                                 "type": "function_call",
                                 "call_id": call.call_id,
-                                "name": call.tool_id,
+                                "name": self.wire_tool_name(&call.tool_id), // iws-deepseek replay function alias 2026-12-01-23-06
                                 "arguments": call.arguments.to_string()
                             })
                         }));
@@ -627,8 +646,8 @@ impl ProviderBackend {
                     .iter()
                     .map(|tool| json!({
                         "type": "function",
-                        "name": tool.name,
-                        "description": tool.description,
+                        "name": self.wire_tool_name(&tool.name), // iws-deepseek Responses function alias 2026-12-01-23-06
+                        "description": self.wire_tool_description(tool), // iws-deepseek retain local tool labels 2026-12-01-23-08
                         "parameters": tool.parameters,
                         "strict": false
                     }))
@@ -707,6 +726,12 @@ impl ModelBackend for ProviderBackend {
     }
 
     async fn complete_turn(&self, turn: ModelTurn) -> Result<TurnResponse, ModelFault> {
+        let mut offered = HashMap::new(); // iws-deepseek bind function aliases to offered tools 2026-12-01-23-06
+        for tool in &turn.tools { // iws-deepseek bind function aliases to offered tools 2026-12-01-23-06
+            if offered.insert(self.wire_tool_name(&tool.name), tool.name.as_str()).is_some() { // iws-deepseek reject ambiguous function alias 2026-12-01-23-06
+                return Err(ModelFault::InvalidRequest("duplicate provider function name".to_owned())); // iws-deepseek reject ambiguous function alias 2026-12-01-23-06
+            } // iws-deepseek reject ambiguous function alias 2026-12-01-23-06
+        } // iws-deepseek bind function aliases to offered tools 2026-12-01-23-06
         let body = self.body(&turn)?;
         let encoded = serde_json::to_vec(&body).map_err(|_| ModelFault::InvalidResponse)?;
         let value = self
@@ -717,21 +742,22 @@ impl ModelBackend for ProviderBackend {
                 self.kind == ProviderKind::Anthropic,
             )
             .await?;
-        let response = decode_with_api_type(
+        let mut response = decode_with_api_type( // iws-deepseek restore Executor tool IDs 2026-12-01-23-06
             self.kind,
             self.transport.config.api_type,
             &turn.request.request_id,
             value,
         )?;
         let mut ids = HashSet::new();
-        for call in &response.tool_calls {
+        for call in &mut response.tool_calls { // iws-deepseek restore Executor tool IDs 2026-12-01-23-06
             if call.call_id.is_empty()
                 || !ids.insert(&call.call_id)
                 || !call.arguments.is_object()
-                || !turn.tools.iter().any(|tool| tool.name == call.tool_id)
             {
                 return Err(ModelFault::InvalidResponse);
             }
+            let tool_id = offered.get(call.tool_id.as_str()).ok_or(ModelFault::InvalidResponse)?; // iws-deepseek reject unoffered provider tool calls 2026-12-01-23-06
+            call.tool_id = (*tool_id).to_owned(); // iws-deepseek restore Executor tool IDs 2026-12-01-23-06
         }
         Ok(response)
     }
@@ -1196,6 +1222,40 @@ mod tests {
         assert_eq!(decoded.tool_calls[0].arguments["path"], "a.txt");
         assert_eq!(decoded.response.usage.unwrap().input_tokens, 9);
     }
+
+    #[tokio::test] // iws-deepseek namespaced tool regression 2026-12-01-23-08
+    async fn deepseek_responses_accepts_namespaced_tools_and_replays_the_alias() { // iws-deepseek namespaced tool regression 2026-12-01-23-08
+        use axum::{Json, Router, http::StatusCode, routing::post}; // iws-deepseek namespaced tool regression 2026-12-01-23-08
+        let router = Router::new().route("/responses", post(async |Json(body): Json<Value>| { // iws-deepseek namespaced tool regression 2026-12-01-23-08
+            let tool = &body["tools"][0]; // iws-deepseek namespaced tool regression 2026-12-01-23-08
+            let alias = tool["name"].as_str().unwrap_or_default(); // iws-deepseek namespaced tool regression 2026-12-01-23-08
+            if alias.is_empty() || alias.len() > 128 || !alias.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')) { // iws-deepseek reproduce provider 400 2026-12-01-23-08
+                return (StatusCode::BAD_REQUEST, Json(json!({}))); // iws-deepseek reproduce provider 400 2026-12-01-23-08
+            } // iws-deepseek reproduce provider 400 2026-12-01-23-08
+            let input = body["input"].as_array().unwrap(); // iws-deepseek namespaced tool regression 2026-12-01-23-08
+            if input.iter().any(|item| item["type"] == "function_call_output") { // iws-deepseek verify provider continuation 2026-12-01-23-08
+                assert!(input.iter().any(|item| item["type"] == "function_call" && item["name"] == alias && item["call_id"] == "fixture-call")); // iws-deepseek verify provider continuation 2026-12-01-23-08
+                return (StatusCode::OK, Json(json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"done"}]}]}))); // iws-deepseek verify provider continuation 2026-12-01-23-08
+            } // iws-deepseek verify provider continuation 2026-12-01-23-08
+            let name = if alias == "read_file" { "iws_fn_not_offered" } else { alias }; // iws-deepseek reject unoffered alias regression 2026-12-01-23-08
+            (StatusCode::OK, Json(json!({"status":"completed","output":[{"type":"function_call","call_id":"fixture-call","name":name,"arguments":"{}"}]}))) // iws-deepseek namespaced tool regression 2026-12-01-23-08
+        })); // iws-deepseek namespaced tool regression 2026-12-01-23-08
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // iws-deepseek namespaced tool regression 2026-12-01-23-08
+        let endpoint = format!("http://{}", listener.local_addr().unwrap()); // iws-deepseek namespaced tool regression 2026-12-01-23-08
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }); // iws-deepseek namespaced tool regression 2026-12-01-23-08
+        let mut config = backend(ProviderKind::Deepseek, endpoint).transport.config; // iws-deepseek namespaced tool regression 2026-12-01-23-08
+        config.api_type = ApiType::Responses; // iws-deepseek match failing managed profile 2026-12-01-23-08
+        let backend = ProviderBackend::new(ProviderKind::Deepseek, config, Arc::new(TestSecret)).unwrap(); // iws-deepseek namespaced tool regression 2026-12-01-23-08
+        let mut request = turn(); // iws-deepseek namespaced tool regression 2026-12-01-23-08
+        assert_eq!(backend.complete_turn(request.clone()).await.unwrap_err(), ModelFault::InvalidResponse); // iws-deepseek reject unoffered alias regression 2026-12-01-23-08
+        request.tools[0].name = "iws_si.catalog".to_owned(); // iws-deepseek reproduce namespaced SI tool 2026-12-01-23-08
+        let first = backend.complete_turn(request.clone()).await.unwrap(); // iws-deepseek namespaced tool regression 2026-12-01-23-08
+        assert_eq!(first.tool_calls[0].tool_id, "iws_si.catalog"); // iws-deepseek verify Executor receives exact identifier 2026-12-01-23-08
+        request.conversation.push(TurnMessage::Assistant { content: first.response.content, tool_calls: first.tool_calls, continuation: first.continuation }); // iws-deepseek verify provider continuation 2026-12-01-23-08
+        request.conversation.push(TurnMessage::ToolResult { call_id: "fixture-call".to_owned(), content: "{}".to_owned(), is_error: false }); // iws-deepseek verify provider continuation 2026-12-01-23-08
+        assert_eq!(backend.complete_turn(request).await.unwrap().response.content, "done"); // iws-deepseek verify provider continuation 2026-12-01-23-08
+        server.abort(); // iws-deepseek namespaced tool regression 2026-12-01-23-08
+    } // iws-deepseek namespaced tool regression 2026-12-01-23-08
 
     #[test]
     fn models_reject_undeclared_reasoning_effort() {

@@ -230,7 +230,7 @@ async fn prepare_with_fallback(
     } else {
         iws_agent_automations::AutomationStore::new(legacy_automations)
     };
-    let mut application = SystemApplication::new(audit, executor, node_id, channel_id.clone())
+    let mut application = SystemApplication::new(audit.clone(), executor, node_id, channel_id.clone())
         .map_err(SystemError::ApplicationConfiguration)?
         .with_max_concurrent_tasks(settings.limits.max_concurrent_tasks)
         .map_err(SystemError::ApplicationConfiguration)?
@@ -243,7 +243,7 @@ async fn prepare_with_fallback(
     if let Some(capabilities) = capabilities {
         application = application.with_capabilities(capabilities);
     }
-    let application = Arc::new(application);
+    let application = Arc::new(application.with_service_nodes(audit)?);
 
     let listener = TcpListener::bind((settings.server.host.as_str(), settings.server.port))
         .await

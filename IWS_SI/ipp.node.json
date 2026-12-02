@@ -1,0 +1,17 @@
+{
+  "$schema": "https://github.com/JasonYucongCai/iws/blob/main/IWS_Kernel/IPP_specification/IPP_v0.3.1_Specification.md", "ipp_version": "0.3.1", "node_id": "iws_si",
+  "channels": [{"channel_id": "invoke",
+    "ipp_object": {
+      "input": {"logical_type": "iws.tool.request.v1", "description": "Invoke a bound SI workbench action.", "core_flow": {"payload": {}, "metadata": {}, "control_status": {}}, "accommodation": {"routing": {}, "policies_qos": {}}, "template": {"schema": {"type": "object", "required": ["tool_id", "arguments"], "additionalProperties": false, "properties": {"tool_id": {"type": "string", "minLength": 1, "maxLength": 256}, "arguments": {"type": "object"}}}}},
+      "process": {"description": "Read through the existing guarded SI workbench without authorizing corpus construction."},
+      "output": {"logical_type": "iws.tool.result.v1", "description": "The bound SI workbench result.", "core_flow": {"payload": {}, "metadata": {}, "control_status": {}}, "accommodation": {"routing": {}, "policies_qos": {}}, "template": {"schema": {"type": "object", "required": ["result"], "additionalProperties": false, "properties": {"result": true}}}}
+    },
+    "ipp_executor": {
+      "integrity": {"checksum_algorithm": "sha256", "signature_required": false, "verification_endpoint": null, "payload_validation_schema": null},
+      "policy": {"max_cost_per_call_usd": 0, "max_latency_ms": 120000, "rate_limit_rps": 0, "security_clearance": "local", "retry_policy": {"max_retries": 0, "backoff_strategy": "constant"}},
+      "provenance": {"audit_level": "full", "log_endpoint": "local://audit", "chain_of_custody": true},
+      "error_handling": {"fallback_nodes": [], "circuit_breaker": {"failure_threshold": 1, "recovery_timeout_ms": 1000}, "escalation_policy": {"max_escalation_depth": 0, "escalation_delay_ms": 0}},
+      "edge_capabilities": {"upstream_compatible": [], "downstream_compatible": [], "routing_modes": ["unicast"], "constraint_envelope": {"max_parallel_edges": 1, "acknowledgment": "unsupported", "backpressure_modes": ["buffer"], "resolution_policy": "open"}}
+    }
+  }], "internal_topology": {"edges": []}
+}

@@ -1,0 +1,18 @@
+[package]
+name = "iws-arsenal-ipp-coordination"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+
+[dependencies]
+async-trait.workspace = true
+iws-ipp-runtime.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

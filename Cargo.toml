@@ -2,6 +2,7 @@
 members = [
 	"IWS_IPP/IWS_IPP_core",
 	"IWS_IPP/IWS_IPP_runtime",
+	"IWS_IPP/IWS_IPP_incidence",
 	"IWS_IPP/IWS_IPP_LLM_backend",
 	"IWS_IPP/IWS_IPP_system_settings",
 	"IWS_Agent/IWS_IPP_Agent_core",
@@ -10,6 +11,7 @@ members = [
 	"IWS_Agent/IWS_IPP_Agent_basic_tools",
 	"IWS_Agent/IWS_IPP_Agent_mcp",
 	"IWS_Aresenal/IWS_Agent_Advanced_Tools",
+	"IWS_Aresenal/IWS_Arsenal_IPP_coordination",
 	"IWS_System/IWS_System_utility",
 	"IWS_System/IWS_System_settings",
 	"IWS_System/IWS_System_core",
@@ -71,6 +73,7 @@ iws-agent-history = { path = "IWS_Agent/IWS_IPP_Agent_chat_history" }
 iws-agent-automations = { path = "IWS_Agent/IWS_IPP_Agent_Automations" }
 iws-agent-tools = { path = "IWS_Agent/IWS_IPP_Agent_basic_tools" }
 iws-agent-advanced-tools = { path = "IWS_Aresenal/IWS_Agent_Advanced_Tools" }
+iws-arsenal-ipp-coordination = { path = "IWS_Aresenal/IWS_Arsenal_IPP_coordination" }
 iws-recursive-improvement = { path = "IWS_Aresenal/recursive_improvement/_tools" }
 medical-image-graph = { path = "IWS_Aresenal/medical_image/_tools" }
 iws-multi-agent-construct = { path = "IWS_Aresenal/multi_agent_constract/multi_agent_construct_tools", features = ["iws-agent"] }
@@ -82,6 +85,7 @@ si-local-map = { path = "IWS_SI/SI_Utility_module/local_map_tools" }
 iws-si-system-core = { path = "IWS_SI/SI_core/system-core" }
 iws-ipp = { path = "IWS_IPP/IWS_IPP_core" }
 iws-ipp-runtime = { path = "IWS_IPP/IWS_IPP_runtime" }
+iws-ipp-incidence = { path = "IWS_IPP/IWS_IPP_incidence" }
 iws-llm = { path = "IWS_IPP/IWS_IPP_LLM_backend" }
 iws-settings = { path = "IWS_IPP/IWS_IPP_system_settings" }
 iws-system-utility = { path = "IWS_System/IWS_System_utility" }

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://github.com/JasonYucongCai/iws/blob/main/IWS_Kernel/IPP_specification/IPP_v0.3.1_Specification.md",
+  "ipp_version": "0.3.1",
+  "node_id": "iws-llm-backend",
+  "channels": [{
+    "channel_id": "complete",
+    "ipp_object": {
+      "input": {"logical_type": "iws.llm.request.v1", "description": "Buffered request for a bound model.", "core_flow": {"payload": {}, "metadata": {}, "control_status": {}}, "accommodation": {"routing": {}, "policies_qos": {}}, "template": {"schema": {"type": "object", "required": ["request_id", "model_id", "messages", "max_output_tokens"], "additionalProperties": false, "properties": {"request_id": {"type": "string", "minLength": 1}, "model_id": {"type": "string", "minLength": 1}, "messages": {"type": "array", "minItems": 1}, "max_output_tokens": {"type": "integer", "minimum": 1}, "reasoning_effort": {"type": ["string", "null"]}, "response_schema": {"type": ["object", "boolean", "null"]}}}}},
+      "process": {"description": "Invoke only the deployment-bound ModelBackend and check response correlation."},
+      "output": {"logical_type": "iws.llm.response.v1", "description": "Buffered result for the addressed request.", "core_flow": {"payload": {}, "metadata": {}, "control_status": {}}, "accommodation": {"routing": {}, "policies_qos": {}}, "template": {"schema": {"type": "object", "required": ["request_id", "content", "finish_reason", "usage"], "additionalProperties": false, "properties": {"request_id": {"type": "string", "minLength": 1}, "content": {"type": "string"}, "finish_reason": {"enum": ["stop", "length", "refusal"]}, "usage": {"type": ["object", "null"]}}}}}
+    },
+    "ipp_executor": {
+      "integrity": {"checksum_algorithm": "sha256", "signature_required": false, "verification_endpoint": null, "payload_validation_schema": null},
+      "policy": {"max_cost_per_call_usd": 0, "max_latency_ms": 120000, "rate_limit_rps": 0, "security_clearance": "local", "retry_policy": {"max_retries": 0, "backoff_strategy": "constant"}},
+      "provenance": {"audit_level": "full", "log_endpoint": "local://audit", "chain_of_custody": true},
+      "error_handling": {"fallback_nodes": [], "circuit_breaker": {"failure_threshold": 1, "recovery_timeout_ms": 1000}, "escalation_policy": {"max_escalation_depth": 0, "escalation_delay_ms": 0}},
+      "edge_capabilities": {"upstream_compatible": [], "downstream_compatible": [], "routing_modes": ["unicast"], "constraint_envelope": {"max_parallel_edges": 1, "acknowledgment": "unsupported", "backpressure_modes": ["buffer"], "resolution_policy": "open"}}
+    }
+  }],
+  "internal_topology": {"edges": []}
+}

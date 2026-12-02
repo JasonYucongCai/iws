@@ -1,6 +1,6 @@
 {
-  "$schema": "https://ipp-spec.org/v0.3.0/schema.json",
-  "ipp_version": "0.3.0",
+  "$schema": "https://github.com/JasonYucongCai/iws/blob/main/IWS_Kernel/IPP_specification/IPP_v0.3.1_Specification.md",
+  "ipp_version": "0.3.1",
   "node_id": "iws-agents",
   "channels": [
     {
@@ -797,7 +797,7 @@
       {
         "supplement_id": "ipp.supplement.agentic",
         "version": "0.01",
-        "path": "../../../IWS_Kernel/IPP_specification/Agentic_System_Supplement_v0.01.md",
+        "path": "../../../IWS_Kernel/IPP_specification/IPP_specification_history/Agentic_System_Supplement_v0.01.md",
         "channel_ids": [
           "claude",
           "codex",

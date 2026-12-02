@@ -87,6 +87,7 @@ function App() {
   const [view, setView] = useState<View>("chat");
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [incidenceSession, setIncidenceSession] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
   const [createProject, setCreateProject] = useState(false);
@@ -104,6 +105,8 @@ function App() {
     (profile) => profile.id === modelProfileId,
   );
   const activeProvider = selectedModelProfile?.provider ?? runtime?.provider ?? "Unavailable";
+  const offlineProfile = runtime?.model_profiles?.find((profile) => profile.id === runtime.default_model_profile_id && profile.provider === "deterministic") // iws-chat explicit Offline recovery 2026-12-01-22-41
+    ?? runtime?.model_profiles?.find((profile) => profile.provider === "deterministic" || profile.provider === "offline"); // iws-chat explicit Offline recovery 2026-12-01-22-41
   const activeModel = selectedModelProfile?.model_name ?? selectedModelProfile?.model ?? runtime?.model ?? "Model unavailable";
   const attachment = attachments[activeSession ?? ""];
   const visibleMessages = pendingMessage?.session_id === (activeSession ?? "")
@@ -676,6 +679,7 @@ function App() {
                         <code className="message-outcome-code">{message.outcome.reason_code}</code>
                       )}
                       {message.role === "assistant" ? <MarkdownContent text={message.content} /> : <p>{message.content}</p>}
+                      {message.outcome?.status === "failed" && ["LLM_UNAVAILABLE", "LLM_REJECTED"].includes(message.outcome.reason_code ?? "") && offlineProfile && modelProfileId !== offlineProfile.id && <button type="button" className="panel-button" disabled={busy} onClick={() => { setModelProfileId(offlineProfile.id); setReasoningEffort(""); setError(null); composerInput.current?.focus(); }}>Use Offline</button>}{/* iws-chat explicit Offline recovery 2026-12-01-22-41 */}
                     </div>
                   </article>
                   {(visibleActivity?.turn_id === message.message_id || pendingMessage?.message_id === message.message_id || traces[message.message_id]) && <TurnDiagnostics
@@ -735,7 +739,10 @@ function App() {
                 </div>
               </div>
             </form>
-            <p className="composer-disclaimer">{activeProvider === "deterministic" ? "Offline profile" : "Remote model requests use the configured provider."}</p>
+            <div className="incidence-composer-footer">
+              <p className="composer-disclaimer">{activeProvider === "deterministic" ? "Offline profile" : "Remote model requests use the configured provider."}</p>
+              <button type="button" className="quiet-button" disabled={!activeSession} onClick={() => setIncidenceSession(activeSession)}><Activity size={15} />IPP_Incidence</button>
+            </div>
           </div>
         </section>
         {attachment && <CapabilityWorkbench key={`${activeSession ?? "new"}:${attachment.view}`} view={attachment.view} initialInput={attachment.input} onInputChange={(input) => setAttachment({ ...attachment, input })} activity={activity?.sessionId === activeSession ? activity.data : undefined} detach={() => setAttachment()} agentBusy={busy} askAgent={(prompt) => { setDraft(prompt); composerInput.current?.focus(); }} />}
@@ -751,13 +758,15 @@ function App() {
           <dl className="runtime-facts"><div><dt>Agent</dt><dd>{agentChannel}</dd></div><div><dt>Provider</dt><dd>{activeProvider}</dd></div><div><dt>Model</dt><dd>{activeModel}</dd></div><div><dt>History</dt><dd>SQLite</dd></div></dl>
         </div>
         <div className="details-section">
-          <div className="details-section-title"><span>Execution path</span><span className="mono-label">IPP 0.3.0</span></div>
+          <div className="details-section-title"><span>Execution path</span><span className="mono-label">IPP</span></div>
           <ol className="execution-list"><li><span className="execution-mark checked"><ShieldCheck size={13} /></span><div><strong>Input guard</strong><span>Schema and origin checked</span></div></li><li><span className="execution-mark checked"><ShieldCheck size={13} /></span><div><strong>Policy</strong><span>Local request authorized</span></div></li><li><span className="execution-mark checked"><ShieldCheck size={13} /></span><div><strong>Audit</strong><span>Persisted before dispatch</span></div></li></ol>
         </div>
         <div className="runtime-note"><Command size={14} /><span>{activeSession ? `Session ${activeSession.slice(0, 8)}` : "No session selected"}</span></div>
       </aside>
       <HistoryActions menu={historyMenu} closeMenu={() => setHistoryMenu(null)} create={createProject} projects={projects} done={refreshWorkspace} finishCreate={() => setCreateProject(false)} />
       {settingsOpen && <BackendDialog close={() => setSettingsOpen(false)} runtime={runtime} changed={refreshRuntime} />}
+      {/* iws-incidence session fetch 2026-12-01-22-12 */}
+      {incidenceSession && incidenceSession === activeSession && view === "chat" && !approval && <IncidenceDialog key={incidenceSession} session={incidenceSession} refresh={messages.length} close={() => setIncidenceSession(null)} />}
       {approval && <WorkspaceDialog key={approval.id} title="Guardrail approval" close={() => void decideApproval(false)} busy={approvalBusy}>
         <div className="panel-form"><p><strong>{Object.values(capabilityInfo).find((tool) => tool.id === approval.tool)?.name ?? approval.tool}</strong> · {approval.authority}</p>
           {approval.input ? <p>{approval.input}</p> : <div className="tool-result"><pre>{JSON.stringify(approval.arguments, null, 2)}</pre></div>}
@@ -767,6 +776,45 @@ function App() {
       </WorkspaceDialog>}
     </div>
   );
+}
+
+function IncidenceDialog({ session, refresh, close }: { session: string; refresh: number; close: () => void }) { // iws-incidence session fetch 2026-12-01-22-12
+  const [records, setRecords] = useState<Array<{ message_id: string; diagnostics: TurnTrace }>>(); // iws-incidence session fetch 2026-12-01-22-12
+  const [error, setError] = useState(false); // iws-incidence session fetch 2026-12-01-22-12
+  useEffect(() => { // iws-incidence session fetch 2026-12-01-22-12
+    let active = true; // iws-incidence session fetch 2026-12-01-22-12
+    void api.turnDiagnostics(session, 100).then((loaded) => { if (active) { setRecords(loaded); setError(false); } }) // iws-incidence session fetch 2026-12-01-22-12
+      .catch(() => { if (active) setError(true); }); // iws-incidence session fetch 2026-12-01-22-12
+    return () => { active = false; }; // iws-incidence session fetch 2026-12-01-22-12
+  }, [session, refresh]); // iws-incidence session fetch 2026-12-01-22-12
+  const entries = records?.flatMap(({ message_id, diagnostics }) => diagnostics.incidence ? [{ key: message_id, incidence: diagnostics.incidence }] : []).reverse(); // iws-incidence session fetch 2026-12-01-22-12
+  return <WorkspaceDialog title="IPP Incidence" close={close}>{/* iws-incidence session fetch 2026-12-01-22-12 */}
+    {error ? <p role="alert" className="error-banner">Could not read the recorded IPP traces.</p> : !entries ? <p role="status">Loading IPP traces…</p> : <IncidenceHistory entries={entries} />}{/* iws-incidence session fetch 2026-12-01-22-12 */}
+  </WorkspaceDialog>; // iws-incidence session fetch 2026-12-01-22-12
+} // iws-incidence session fetch 2026-12-01-22-12
+
+function IncidenceHistory({ entries }: { entries: Array<{ key: string; incidence: NonNullable<TurnTrace["incidence"]> }> }) {
+  if (!entries.length) return <p className="panel-empty">No saved incidence evidence in the recent turn history. Older turns may predate incidence recording; their identifiers cannot be recovered from chat text.</p>; // iws-incidence legacy evidence 2026-12-01-22-12
+  return <div className="panel-list incidence-traces">{entries.map(({ key, incidence }, index) => {
+    const flow = incidence.events.filter((event) => event.stage === "received");
+    return <details key={key} open={index === 0 || undefined}>
+      <summary>Incidence {incidence.IPP_incidence}</summary>
+      {incidence.graph && <>
+        <h3>Installed graph</h3>
+        <p><code>{incidence.graph.node}</code> · {incidence.graph.channels.join(", ")}</p>
+        {incidence.graph.routes.length ? <ul>{incidence.graph.routes.map((route, offset) => <li key={offset}><code>{route.from}</code> → <code>{route.to}</code> · {route.mode}</li>)}</ul> : <p>No installed routes.</p>}
+        {incidence.graph.truncated && <p>Additional graph entries not retained.</p>}
+      </>}
+      <h3>Observed flow</h3>
+      <ul>{flow.map((event, offset) => <li key={offset}>
+        {event.from_channel && <><code>{event.from_channel}</code> <span aria-label="to">→</span> </>}
+        <code>{event.node}/{event.channel}</code>{event.edge && <> · <code>{event.edge}</code></>}
+      </li>)}</ul>
+      <h3>Executor events</h3>
+      <ol>{incidence.events.map((event, offset) => <li key={offset}><code>{event.channel}</code> · {event.stage.replaceAll("_", " ")}</li>)}</ol>
+      {incidence.truncated && <p>Additional events not retained.</p>}
+    </details>;
+  })}</div>;
 }
 
 function TurnDiagnostics({ activity, trace, pending, stopping }: { activity?: ToolActivity; trace?: TurnTrace; pending: boolean; stopping: boolean }) {

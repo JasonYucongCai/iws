@@ -85,11 +85,19 @@ export interface RuntimeInfo {
 }
 
 export type Capability = { id: string; enabled: boolean; available: boolean };
+export type ArsenalEntry = { folder: string; capability: string | null; declares_node: boolean; available: boolean; enabled: boolean };
 export type PermissionMode = "manual" | "allow_all" | "assisted";
 export type WorkbenchAttachment = { tool: "arsenal_ocr" | "spear_catalog" | "arsenal_recursive_improvement" | "arsenal_medical_image" | "arsenal_multi_agent_construct" | "arsenal_news_monitor" | "arsenal_knowledge_graph" | "arsenal_si_construct"; input?: string };
 export type CapabilityOutput = { text?: string; markdown?: string; review_required?: boolean; error?: string };
+export type IncidenceTrace = {
+  IPP_incidence: number;
+  truncated: boolean;
+  events: Array<{ node: string; channel: string; stage: string; from_channel: string | null; edge: string | null }>;
+  graph?: { node: string; channels: string[]; routes: Array<{ from: string; to: string; edge: string; mode: string }>; truncated: boolean } | null;
+};
 export type TurnTrace = {
   turn_id?: string;
+  incidence?: IncidenceTrace;
   model_round?: number;
   max_rounds?: number;
   tool_calls?: number;
@@ -359,6 +367,7 @@ const HISTORY_PAGE_SIZE = 100;
 
 export const api = {
   capabilities: () => request<Capability[]>("/api/v1/capabilities"),
+  arsenalInventory: () => request<ArsenalEntry[]>("/api/v1/arsenal/inventory"),
   setCapability: (id: string, enabled: boolean) => write<Capability[]>(`/api/v1/capabilities/${encodeURIComponent(id)}`, "PATCH", { enabled }),
   runCapability: (id: string, input: string) => write<CapabilityOutput>(`/api/v1/capabilities/${encodeURIComponent(id)}/run`, "POST", { input }),
   toolActivity: (sessionId: string) => request<ToolActivity>(`/api/v2/sessions/${encodeURIComponent(sessionId)}/activity`),

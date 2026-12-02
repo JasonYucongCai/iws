@@ -158,6 +158,8 @@ pub trait ToolProvider: Send + Sync {
     }
 }
 
+pub mod ipp_node;
+
 pub struct ToolTurn {
     scope: String,
     _lease: Box<dyn Send + Sync>,

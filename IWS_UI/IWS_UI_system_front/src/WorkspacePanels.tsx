@@ -14,7 +14,7 @@ import knowledgeGraphHtml from "../../../IWS_Aresenal/knowledge_graph/_represent
 import knowledgeGraphCss from "../../../IWS_Aresenal/knowledge_graph/_representations/style.css?raw";
 import knowledgeGraphScript from "../../../IWS_Aresenal/knowledge_graph/_representations/app.js?raw";
 import { ocrRepresentation } from "../../../IWS_Aresenal/OCR_module_arsenal/OCR_module_representations/ocr-view";
-import { api, ApiError, type ApiType, type BackendSpec, type Capability, type CapabilityOutput, type ManagedBackend, type ModelProfileDiagnosticCode, type Provider, type ReasoningEffort, type RuntimeInfo, type ToolActivity } from "./api";
+import { api, ApiError, type ApiType, type ArsenalEntry, type BackendSpec, type Capability, type CapabilityOutput, type ManagedBackend, type ModelProfileDiagnosticCode, type Provider, type ReasoningEffort, type RuntimeInfo, type ToolActivity } from "./api";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { MarkdownContent } from "./MarkdownContent";
 
@@ -102,9 +102,13 @@ export function CapabilityView({ view, attach, onOpen }: { view: CapabilityViewI
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [opened, setOpened] = useState<CapabilityViewId | null>(null);
+  const [inventory, setInventory] = useState<ArsenalEntry[]>([]);
+  const [showSkills, setShowSkills] = useState(false);
+  const [inventoryRevision, refreshInventory] = useState(0);
   const displayedViews = view === "arsenal" ? arsenalCapabilityViews : [view];
   const info = capabilityInfo[view];
   const Heading = info.heading;
+  const skill = capabilities?.find((item) => item.id === "arsenal_skill"); // iws-skill exposure 2026-12-01-22-10
 
   useEffect(() => {
     let current = true;
@@ -113,10 +117,18 @@ export function CapabilityView({ view, attach, onOpen }: { view: CapabilityViewI
     return () => { current = false; };
   }, []);
 
-  async function toggle(capabilityView: CapabilityViewId, enabled: boolean) {
+  useEffect(() => {
+    if (view !== "arsenal") return;
+    let active = true;
+    void api.arsenalInventory().then((items) => { if (active && Array.isArray(items)) setInventory(items); })
+      .catch(() => { if (active) setError("Could not load Arsenal inventory."); });
+    return () => { active = false; };
+  }, [view, inventoryRevision]);
+
+  async function toggle(capabilityView: CapabilityViewId | "skill", enabled: boolean) { // iws-skill exposure 2026-12-01-22-10
     setPending(true);
     setError("");
-    try { setCapabilities(await api.setCapability(capabilityInfo[capabilityView].id, enabled)); }
+    try { setCapabilities(await api.setCapability(capabilityView === "skill" ? "arsenal_skill" : capabilityInfo[capabilityView].id, enabled)); } // iws-skill exposure 2026-12-01-22-10
     catch (caught) { setError(errorText(caught, "Could not save the capability setting.")); }
     finally { setPending(false); }
   }
@@ -136,12 +148,61 @@ export function CapabilityView({ view, attach, onOpen }: { view: CapabilityViewI
             </label>
             <button className="icon-button" type="button" title={`Open ${capability.name}`} aria-label={`Open ${capability.name}`} disabled={!status?.available} onClick={() => onOpen ? onOpen(capabilityView) : setOpened((current) => current === capabilityView ? null : capabilityView)}><PanelRightOpen size={17} /></button>
           </div>
-          {!onOpen && opened === capabilityView && <CapabilityWorkbench key={capabilityView} view={capabilityView} attach={(input) => attach(capabilityView, input)} />}
+          {!onOpen && opened === capabilityView && <CapabilityWorkbench key={capabilityView} view={capabilityView} attach={(input) => attach(capabilityView, input)} panelExposure={capabilityView === "spear" ? status : undefined} />}{/* iws-spear shared panel state 2026-12-01-22-43 */}
         </Fragment>;
       })}
+      {view === "arsenal" && <>
+        <div className="panel-record"><div className="record-icon"><Sparkles size={19} /></div><div className="record-copy"><strong>Skill</strong><code className="record-folder">IWS_Aresenal/skill_arsenal</code></div>
+          {/* iws-skill exposure 2026-12-01-22-10 */}
+          <label className="capability-switch"><input type="checkbox" role="switch" aria-label="Enable Skill" checked={Boolean(skill?.enabled)} disabled={pending || !skill?.available} onChange={(event) => void toggle("skill", event.target.checked)} /><span>{skill?.available ? skill.enabled ? "On" : "Off" : "Unavailable"}</span></label>{/* iws-skill exposure 2026-12-01-22-10 */}
+          <button type="button" className="icon-button" aria-label="Open Skill" title="Open Skill" onClick={() => setShowSkills(true)}><PanelRightOpen size={17} /></button>
+        </div>
+        {inventory.filter((entry) => entry.capability !== "arsenal_skill" && !Object.values(capabilityInfo).some((item) => item.id === entry.capability)).map((entry) => <div className="panel-record" key={entry.folder}>
+          <div className="record-icon"><Archive size={19} /></div><div className="record-copy"><strong>{entry.folder}</strong><span>{entry.available ? entry.enabled ? "On" : "Off" : "Unbound"}</span></div>
+        </div>)}
+      </>}
     </div>
     {error && <p className="error-banner" role="alert">{error}</p>}
+    {showSkills && <SkillDialog close={() => setShowSkills(false)} enabled={Boolean(skill?.enabled)} available={Boolean(skill?.available)} toggle={async (checked) => setCapabilities(await api.setCapability("arsenal_skill", checked))} changed={() => refreshInventory((value) => value + 1)} />}{/* iws-skill exposure 2026-12-01-22-10 */}
   </section>;
+}
+
+function SkillDialog({ close, enabled, available, toggle, changed }: { close: () => void; enabled: boolean; available: boolean; toggle: (enabled: boolean) => Promise<void>; changed: () => void }) {
+  const [name, setName] = useState("");
+  const [source, setSource] = useState("");
+  const [file, setFile] = useState<File>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState("");
+
+  async function prepare(event: FormEvent) {
+    event.preventDefault();
+    if (!enabled || busy || (!file && !source.trim())) return;
+    setBusy(true); setError(""); setResult("");
+    try {
+      if (file && file.size > 12_000) throw new Error("Choose a Markdown file no larger than 12 KB.");
+      const input = file ? { name, markdown: await file.text() } : { name, source: source.trim() };
+      const response = await api.runCapability("arsenal_skill", JSON.stringify(input));
+      if (response.error) throw new Error(response.error);
+      setResult(response.text ?? "Draft prepared."); changed();
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not prepare Skill."); }
+    finally { setBusy(false); }
+  }
+
+  return <WorkspaceDialog title="Skill" close={close} busy={busy}>
+    <form className="panel-form" onSubmit={(event) => void prepare(event)}>
+      <label className="capability-switch"><input type="checkbox" role="switch" aria-label="Enable Skill staging" checked={enabled} disabled={!available || busy} onChange={(event) => {
+        setBusy(true); setError("");
+        void toggle(event.target.checked).catch(() => setError("Could not update Skill exposure.")).finally(() => setBusy(false));
+      }} /><span>Skill staging</span></label>
+      <label>Draft name<input required pattern="[a-z0-9\-]{1,48}" maxLength={48} value={name} onChange={(event) => setName(event.target.value)} /></label>
+      <label>Pinned raw GitHub URL<input type="url" maxLength={512} disabled={Boolean(file)} value={source} onChange={(event) => setSource(event.target.value)} /></label>
+      <label>Markdown methodology<input type="file" accept=".md,text/markdown" onChange={(event) => setFile(event.target.files?.[0])} /></label>
+      {error && <p className="error-banner" role="alert">{error}</p>}
+      {result && <p role="status">{result}</p>}
+      <div className="form-actions"><button type="submit" className="panel-button primary-panel-button" disabled={!enabled || busy || !name || (!source.trim() && !file)}>Prepare draft</button></div>
+    </form>
+  </WorkspaceDialog>;
 }
 
 function CapabilityResult({ view, output }: { view: CapabilityViewId; output: CapabilityOutput }) {
@@ -154,7 +215,7 @@ function CapabilityResult({ view, output }: { view: CapabilityViewId; output: Ca
   return <div className="tool-result"><pre>{output.text ?? ""}</pre></div>;
 }
 
-export function CapabilityWorkbench({ view, initialInput, activity, attach, detach, askAgent, agentBusy, onInputChange }: {
+export function CapabilityWorkbench({ view, initialInput, activity, attach, detach, askAgent, agentBusy, onInputChange, panelExposure }: { // iws-spear shared panel state 2026-12-01-22-43
   view: CapabilityViewId;
   initialInput?: string;
   activity?: ToolActivity;
@@ -163,6 +224,7 @@ export function CapabilityWorkbench({ view, initialInput, activity, attach, deta
   askAgent?: (prompt: string) => void;
   agentBusy?: boolean;
   onInputChange?: (input: string) => void;
+  panelExposure?: Capability; // iws-spear shared panel state 2026-12-01-22-43
 }) {
   const info = capabilityInfo[view];
   const Icon = info.icon;
@@ -171,6 +233,25 @@ export function CapabilityWorkbench({ view, initialInput, activity, attach, deta
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const events = activity?.events.filter((event) => event.tool === info.id) ?? [];
+  const [spearStatus, setSpearStatus] = useState<Capability>(); // iws-spear exposure 2026-12-01-22-38
+  const [savingSpear, setSavingSpear] = useState(false); // iws-spear exposure 2026-12-01-22-38
+  const isSpearAttached = view === "spear" && Boolean(detach); // iws-spear shared panel state 2026-12-01-22-43
+  const spearExposure = isSpearAttached ? spearStatus : panelExposure; // iws-spear shared panel state 2026-12-01-22-43
+
+  useEffect(() => { // iws-spear exposure 2026-12-01-22-38
+    if (!isSpearAttached) return; // iws-spear shared panel state 2026-12-01-22-43
+    let active = true; // iws-spear exposure 2026-12-01-22-38
+    void api.capabilities().then((items) => { if (active) setSpearStatus(items.find((entry) => entry.id === capabilityInfo.spear.id)); }) // iws-spear exposure 2026-12-01-22-38
+      .catch(() => { if (active) setError("Could not load Spear exposure."); }); // iws-spear exposure 2026-12-01-22-38
+    return () => { active = false; }; // iws-spear exposure 2026-12-01-22-38
+  }, [isSpearAttached]); // iws-spear shared panel state 2026-12-01-22-43
+
+  async function toggleSpear(enabled: boolean) { // iws-spear exposure 2026-12-01-22-38
+    setSavingSpear(true); setError(""); // iws-spear exposure 2026-12-01-22-38
+    try { setSpearStatus((await api.setCapability(capabilityInfo.spear.id, enabled)).find((entry) => entry.id === capabilityInfo.spear.id)); } // iws-spear exposure 2026-12-01-22-38
+    catch (caught) { setError(errorText(caught, "Could not save Spear exposure.")); } // iws-spear exposure 2026-12-01-22-38
+    finally { setSavingSpear(false); } // iws-spear exposure 2026-12-01-22-38
+  } // iws-spear exposure 2026-12-01-22-38
 
   function updateInput(value: string) {
     setInput(value);
@@ -179,24 +260,32 @@ export function CapabilityWorkbench({ view, initialInput, activity, attach, deta
 
   async function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (agentOnlyViews.includes(view) || pending || !input.trim()) return;
+    if (agentOnlyViews.includes(view) || pending || !input.trim() || (view === "spear" && (!spearExposure?.enabled || savingSpear))) return; // iws-spear shared panel state 2026-12-01-22-43
     setOutput(undefined);
     setError("");
     setPending(true);
     try { setOutput(await api.runCapability(info.id, input.trim())); }
-    catch (caught) { setError(errorText(caught, "The local tool could not be run.")); }
+    catch (caught) { // iws-spear exposure 2026-12-01-22-38
+      if (view === "spear") { // iws-spear exposure 2026-12-01-22-38
+        const status = await api.capabilities().then((items) => items.find((entry) => entry.id === info.id)).catch(() => undefined); // iws-spear exposure 2026-12-01-22-38
+        if (status) setSpearStatus(status); // iws-spear exposure 2026-12-01-22-38
+        setError(status?.available && !status.enabled ? "Spear is off. Enable it before opening the catalog." : errorText(caught, "Spear could not complete the request.")); // iws-spear exposure 2026-12-01-22-38
+      } else setError(errorText(caught, "The local tool could not be run.")); // iws-spear exposure 2026-12-01-22-38
+    } // iws-spear exposure 2026-12-01-22-38
     finally { setPending(false); }
   }
 
   const [knowledgeAction, ...knowledgeParts] = input.split(":");
   const knowledgeQuery = knowledgeParts.join(":");
   const inputIsValid = view === "knowledge_graph" ? Boolean(knowledgeQuery.trim()) : Boolean(input.trim());
+  const exposureBlocked = view === "spear" && (!spearExposure?.enabled || savingSpear); // iws-spear shared panel state 2026-12-01-22-43
 
   return <section className={`tool-workbench${detach ? " is-attached" : ""}`} aria-label={`${info.title} workbench`}>
     <div className="tool-heading"><Icon size={18} /><h2>{info.name}</h2>
       {detach && <button type="button" className="icon-button" aria-label={`Detach ${info.title}`} title={`Detach ${info.title}`} onClick={detach}><X size={17} /></button>}
       {attach && <button type="button" className="panel-button" onClick={() => attach(input.trim())}><Sparkles size={15} /> Open with agent</button>}
     </div>
+    {isSpearAttached && <label className="capability-switch"><input type="checkbox" role="switch" aria-label="Enable Spear workbench" checked={Boolean(spearExposure?.enabled)} disabled={savingSpear || pending || !spearExposure?.available} onChange={(event) => void toggleSpear(event.target.checked)} /><span>{spearExposure?.available ? spearExposure.enabled ? "On" : "Off" : "Unavailable"}</span></label>}{/* iws-spear shared panel state 2026-12-01-22-43 */}
     <form className="panel-form tool-form" onSubmit={(event) => void run(event)}>
       {view === "arsenal" ? <label>{ocrRepresentation.inputLabel}<input value={input} maxLength={200} onChange={(event) => updateInput(event.target.value)} required placeholder="scan.png" title={ocrRepresentation.inbox} /></label>
         : view === "spear" ? <label>Source catalog<select value={input} onChange={(event) => updateInput(event.target.value)}>{Object.entries(spearCatalogs).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
@@ -209,8 +298,8 @@ export function CapabilityWorkbench({ view, initialInput, activity, attach, deta
                     : view === "medical_image" ? <label>OpenMedical analysis JSON<textarea value={input} maxLength={65536} onChange={(event) => updateInput(event.target.value)} required placeholder="Paste a CTAnalysisTool result" /></label>
                       : <label>IPP declaration or workflow JSON<textarea value={input} maxLength={65536} onChange={(event) => updateInput(event.target.value)} required placeholder="Paste the declaration or workflow to validate" /></label>}
       <div className="tool-actions">
-        {!agentOnlyViews.includes(view) && <button type="submit" className="panel-button" disabled={pending || !inputIsValid}><Play size={14} />{pending ? "Running…" : view === "arsenal" ? "Extract text" : view === "spear" ? input.startsWith("fetch:") ? "Fetch public sample" : "View catalog" : view === "news_monitor" ? input === "fetch" ? "Fetch once" : input === "status" ? "Read status" : "List sources" : view === "knowledge_graph" ? knowledgeAction === "view" ? "Open graph" : "Search corpus" : "Verify corpora"}</button>}
-        {askAgent && <button type="button" className="panel-button" disabled={agentBusy || !inputIsValid} onClick={() => askAgent(capabilityPrompt(view, input.trim()))}><Sparkles size={15} /> Ask agent</button>}
+        {!agentOnlyViews.includes(view) && <button type="submit" className="panel-button" disabled={pending || !inputIsValid || exposureBlocked}><Play size={14} />{pending ? "Running…" : view === "arsenal" ? "Extract text" : view === "spear" ? input.startsWith("fetch:") ? "Fetch public sample" : "View catalog" : view === "news_monitor" ? input === "fetch" ? "Fetch once" : input === "status" ? "Read status" : "List sources" : view === "knowledge_graph" ? knowledgeAction === "view" ? "Open graph" : "Search corpus" : "Verify corpora"}</button>}{/* iws-spear exposure 2026-12-01-22-38 */}
+        {askAgent && <button type="button" className="panel-button" disabled={agentBusy || !inputIsValid || exposureBlocked} onClick={() => askAgent(capabilityPrompt(view, input.trim()))}><Sparkles size={15} /> Ask agent</button>}{/* iws-spear exposure 2026-12-01-22-38 */}
       </div>
     </form>
     {error && <p className="error-banner" role="alert">{error}</p>}

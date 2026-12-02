@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod authority_management;
+
 use std::path::PathBuf;
 
 use iws_llm::providers::{ApiType, ProviderKind, ReasoningEffort, ReasoningEffortFormat};

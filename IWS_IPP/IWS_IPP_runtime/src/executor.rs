@@ -13,11 +13,24 @@ use crate::ports::{
     PolicyFault, PolicyGuard, ProcessingObject,
 };
 use crate::records::{
-    DispatchMessage, ExecutionResult, IncidenceId, InputOrigin, InvocationContext, InvocationInput,
+    DispatchMessage, ExecutionResult, Incidence, InputOrigin, InvocationContext, InvocationInput,
     ObjectRequest,
 };
 
 const FAILURE_FINALIZATION_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Clone)]
+pub(crate) struct ActiveObjectCall {
+    pub(crate) node: String,
+    pub(crate) channel: String,
+    pub(crate) incidence: Incidence,
+    pub(crate) deadline: tokio::time::Instant,
+}
+
+tokio::task_local! {
+    pub(crate) static ACTIVE_OBJECT_CALL: ActiveObjectCall;
+    static AUDIT_INCIDENCE: Option<u64>; // iws-incidence audit identity 2026-12-01-22-16
+}
 
 #[derive(Clone, Debug)]
 pub struct ExecutorConfig {
@@ -36,6 +49,7 @@ pub struct Executor {
     policy: Arc<dyn PolicyGuard>,
     audit: Arc<dyn AuditStore>,
     dispatcher: Arc<dyn OutputDispatcher>,
+    installed_graph: Option<Arc<iws_ipp_incidence::InstalledGraph>>,
 }
 
 impl Executor {
@@ -68,7 +82,13 @@ impl Executor {
             policy,
             audit,
             dispatcher,
+            installed_graph: None,
         })
+    }
+
+    pub(crate) fn with_installed_graph(mut self, graph: Arc<iws_ipp_incidence::InstalledGraph>) -> Self {
+        self.installed_graph = Some(graph);
+        self
     }
 
     /// Runs one invocation with a shared deadline for all awaited execution stages.
@@ -76,25 +96,43 @@ impl Executor {
     /// Dropping this future or reaching its deadline does not roll back work already
     /// accepted by the audit store or dispatcher.
     pub async fn execute(&self, input: InvocationInput) -> Result<ExecutionResult, ExecuteFault> {
-        self.execute_with_incidence(input, None).await
+        self.execute_traced(input).await.0
+    }
+
+    pub async fn execute_traced(&self, input: InvocationInput) -> (Result<ExecutionResult, ExecuteFault>, Option<iws_ipp_incidence::Snapshot>) {
+        let mut trace = None;
+        let result = self.execute_with_incidence(input, None, None, &mut trace).await;
+        (result, trace.map(|trace| {
+            let mut snapshot = trace.snapshot();
+            snapshot.graph = self.installed_graph.clone();
+            snapshot
+        }))
     }
 
     pub(crate) async fn execute_continuation(
         &self,
         input: InvocationInput,
-        incidence: IncidenceId,
+        incidence: Incidence,
     ) -> Result<ExecutionResult, ExecuteFault> {
-        self.execute_with_incidence(input, Some(incidence)).await
+        self.execute_with_incidence(input, Some(incidence), None, &mut None).await
+    }
+
+    pub(crate) async fn execute_bound_service(&self, input: InvocationInput, caller: ActiveObjectCall) -> Result<ExecutionResult, ExecuteFault> {
+        self.execute_with_incidence(input, Some(caller.incidence), Some(caller.deadline), &mut None).await
     }
 
     async fn execute_with_incidence(
         &self,
         input: InvocationInput,
-        incidence: Option<IncidenceId>,
+        incidence: Option<Incidence>,
+        parent_deadline: Option<tokio::time::Instant>,
+        observed: &mut Option<Incidence>,
     ) -> Result<ExecutionResult, ExecuteFault> {
         let deadline = tokio::time::Instant::now()
             .checked_add(self.config.max_latency)
             .ok_or(ExecuteFault::Timeout)?;
+        let deadline = parent_deadline.map_or(deadline, |parent| parent.min(deadline));
+        if deadline <= tokio::time::Instant::now() { return Err(ExecuteFault::Timeout); }
         if input.context.node_id != self.config.node_id
             || input.context.channel_id != self.config.channel_id
         {
@@ -112,7 +150,8 @@ impl Executor {
                 )
                 .await;
         }
-        if (input.context.source == InputOrigin::Internal) != incidence.is_some() {
+        let expects_continuation = input.context.source == InputOrigin::Internal || parent_deadline.is_some();
+        if expects_continuation != incidence.is_some() {
             return self
                 .finalize_failure(
                     &input.context,
@@ -124,10 +163,30 @@ impl Executor {
                 )
                 .await;
         }
-        let incidence = incidence.or_else(IncidenceId::allocate).ok_or_else(|| {
-            ExecuteFault::InvalidContext("incidence namespace exhausted".to_owned())
-        })?;
+        let incidence = match incidence { // iws-incidence durable allocation 2026-12-01-22-14
+            Some(admitted) => admitted, // iws-incidence durable allocation 2026-12-01-22-14
+            None => tokio::time::timeout_at(deadline, self.audit.reserve_incidence()).await // iws-incidence durable allocation 2026-12-01-22-14
+                .map_err(|_| ExecuteFault::Timeout)?.map_err(ExecuteFault::Audit)?, // iws-incidence durable allocation 2026-12-01-22-14
+        }; // iws-incidence durable allocation 2026-12-01-22-14
+        *observed = Some(incidence.clone());
+        let context = input.context.clone();
+        let record = |stage| incidence.record(&context.node_id, &context.channel_id, stage,
+            context.source_channel_id.as_deref(), context.edge_id.as_deref());
+        use iws_ipp_incidence::Stage;
+        record(Stage::Received);
+        let result = AUDIT_INCIDENCE.scope(Some(incidence.id().number()), self.run_guarded(input, incidence.clone(), deadline, &record)).await; // iws-incidence audit identity 2026-12-01-22-16
+        record(if result.is_ok() { Stage::Completed } else { Stage::Failed });
+        result
+    }
 
+    async fn run_guarded(
+        &self,
+        input: InvocationInput,
+        incidence: Incidence,
+        deadline: tokio::time::Instant,
+        record: &(impl Fn(iws_ipp_incidence::Stage) + Sync),
+    ) -> Result<ExecutionResult, ExecuteFault> {
+        use iws_ipp_incidence::Stage;
         let input_bytes =
             canonical_json(&input.payload).map_err(|_| ExecuteFault::IntegrityEncoding)?;
         let input_digest = digest(self.config.checksum_algorithm, &input_bytes);
@@ -161,8 +220,9 @@ impl Executor {
         }
 
         match tokio::time::timeout_at(deadline, self.policy.authorize(&input.context)).await {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => record(Stage::Authorized),
             Ok(Err(fault)) => {
+                record(Stage::PolicyDenied);
                 let code = match &fault {
                     PolicyFault::Denied => "IPP_POLICY_DENIED",
                     PolicyFault::Unavailable => "IPP_POLICY_UNAVAILABLE",
@@ -196,8 +256,9 @@ impl Executor {
             context: input.context.clone(),
             payload: input.payload,
         };
+        let caller = ActiveObjectCall { node: input.context.node_id.clone(), channel: input.context.channel_id.clone(), incidence: incidence.clone(), deadline };
         let output =
-            match tokio::time::timeout_at(deadline, self.object.process(object_request)).await {
+            match tokio::time::timeout_at(deadline, ACTIVE_OBJECT_CALL.scope(caller, self.object.process(object_request))).await {
                 Ok(Ok(output)) => output,
                 Ok(Err(fault)) => {
                     let code = fault.code.clone();
@@ -266,6 +327,7 @@ impl Executor {
                 .await;
         }
 
+        record(Stage::Dispatched);
         let dispatch = match tokio::time::timeout_at(
             deadline,
             self.dispatcher.dispatch(DispatchMessage {
@@ -413,6 +475,7 @@ impl Executor {
             .try_into()
             .map_err(|_| ExecuteFault::ClockRange)?;
         Ok(AuditEvent {
+            incidence_number: AUDIT_INCIDENCE.try_with(|number| *number).ok().flatten(), // iws-incidence audit identity 2026-12-01-22-16
             event_id: format!("{}:{stage:?}", context.invocation_id),
             node_id: context.node_id.clone(),
             channel_id: context.channel_id.clone(),
@@ -694,6 +757,27 @@ mod tests {
             payload: json!({"value": "request"}),
             expected_digest: None,
         }
+    }
+
+    #[tokio::test]
+    async fn internal_origin_requires_a_runtime_bound_incidence() {
+        let audit = Arc::new(TestAudit::default());
+        let dispatcher = Arc::new(TestDispatcher::default());
+        let executor = executor(
+            audit.clone(),
+            dispatcher.clone(),
+            json!({"type": "object"}),
+            json!({"type": "object"}),
+        );
+        let mut input = invocation();
+        input.context.source = InputOrigin::Internal;
+        input.context.source_node_id = Some("node".to_owned());
+        input.context.source_channel_id = Some("source".to_owned());
+        input.context.edge_id = Some("route".to_owned());
+        let result = executor.execute(input).await;
+        assert!(matches!(result, Err(ExecuteFault::InvalidContext(code)) if code == "incidence_mismatch"));
+        assert!(dispatcher.calls.lock().unwrap().is_empty());
+        assert_eq!(audit.events.lock().unwrap()[0].detail_code.as_deref(), Some("IPP_INCIDENCE_MISMATCH"));
     }
 
     #[tokio::test]

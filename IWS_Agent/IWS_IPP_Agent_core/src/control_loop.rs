@@ -1198,7 +1198,19 @@ impl AgentRuntime {
             for call in turn.tool_calls {
                 let is_completion_tool = call.tool_id == "task_complete";
                 let call_id = call.call_id.clone();
-                let (result, content, is_error) = routing.invoke(call).await?;
+                let (result, content, is_error) = match routing.invoke(call).await { // iws-agent preserve the turn on tool denial 2026-12-02-00-03
+                    Ok(outcome) => outcome, // iws-agent preserve normal tool results 2026-12-02-00-03
+                    Err(error) if error.code == "AGENT_TOOL_NOT_AUTHORIZED" => { // iws-agent recover only from tool authorization denial 2026-12-02-00-03
+                        control.set_state(WorkflowState::Observing); // iws-agent observe a blocked tool without dispatch 2026-12-02-00-03
+                        conversation.push(TurnMessage::ToolResult { // iws-agent return the denial to the model 2026-12-02-00-03
+                            call_id, // iws-agent correlate the denial to its proposal 2026-12-02-00-03
+                            content: serde_json::json!({"error": error.code}).to_string(), // iws-agent encode only the bounded denial code 2026-12-02-00-03
+                            is_error: true, // iws-agent mark the tool call unsuccessful 2026-12-02-00-03
+                        }); // iws-agent complete the denied call result 2026-12-02-00-03
+                        continue; // iws-agent leave completion evidence unchanged and route remaining calls 2026-12-02-00-03
+                    } // iws-agent limit recovery to the denied call 2026-12-02-00-03
+                    Err(error) => return Err(error), // iws-agent preserve terminal handling for other faults 2026-12-02-00-03
+                }; // iws-agent resume normal observation for dispatched tools 2026-12-02-00-03
                 completed = false;
                 used_tools = true;
                 if result["requires_input"] == true {

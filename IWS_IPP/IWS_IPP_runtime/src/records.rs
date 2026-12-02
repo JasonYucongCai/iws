@@ -1,26 +1,9 @@
-use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use iws_ipp::definition::ChecksumAlgorithm;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct IncidenceId(NonZeroU64);
-
-impl IncidenceId {
-    pub(crate) fn allocate() -> Option<Self> {
-        const MAX_JSON_INTEGER: u64 = 9_007_199_254_740_991;
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let value = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                (next <= MAX_JSON_INTEGER).then_some(next + 1)
-            })
-            .ok()?;
-        NonZeroU64::new(value).map(Self)
-    }
-}
+pub(crate) use iws_ipp_incidence::{Incidence, IncidenceId};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -109,7 +92,7 @@ pub struct ObjectRequest {
 
 #[derive(Clone, Debug)]
 pub struct DispatchMessage {
-    pub(crate) incidence: IncidenceId,
+    pub(crate) incidence: Incidence,
     pub context: InvocationContext,
     pub payload: Value,
     pub encoded_payload: Vec<u8>,

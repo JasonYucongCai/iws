@@ -1836,6 +1836,8 @@ dependencies = [
 name = "iws-agent-automations"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "iws-ipp-runtime",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1899,6 +1901,8 @@ dependencies = [
  "async-trait",
  "diffy",
  "globset",
+ "iws-ipp",
+ "iws-ipp-runtime",
  "jsonschema",
  "regex",
  "serde",
@@ -1907,6 +1911,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -1921,6 +1926,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "iws-arsenal-ipp-coordination"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "iws-ipp-runtime",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "iws-ipp"
 version = "0.1.0"
 dependencies = [
@@ -1931,12 +1948,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "iws-ipp-incidence"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "iws-ipp-runtime"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "blake3",
  "iws-ipp",
+ "iws-ipp-incidence",
  "jsonschema",
  "serde",
  "serde_json",
@@ -1972,11 +1997,13 @@ dependencies = [
  "futures-util",
  "iws-agentic",
  "iws-ipp",
+ "iws-ipp-runtime",
  "iws-utility",
  "jsonschema",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror",
  "tokio",
  "url",
@@ -2121,6 +2148,7 @@ dependencies = [
  "iws-agent-history",
  "iws-agent-tools",
  "iws-agentic",
+ "iws-arsenal-ipp-coordination",
  "iws-ipp",
  "iws-ipp-runtime",
  "iws-knowledge-graph",
@@ -2138,6 +2166,7 @@ dependencies = [
  "iws-utility",
  "jsonschema",
  "medical-image-graph",
+ "reqwest",
  "rpassword",
  "rusqlite",
  "serde",
@@ -2173,6 +2202,7 @@ dependencies = [
  "dotenvy",
  "iws-agent-history",
  "iws-ipp",
+ "iws-ipp-incidence",
  "iws-ipp-runtime",
  "iws-utility",
  "keyring",

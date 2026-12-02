@@ -9,12 +9,29 @@ use crate::definition::{NodeDefinition, SupplementId};
 use crate::obligation::{ConstructionObligation, ObligationStatus};
 
 const CORE_SCHEMA_SOURCE: &str = include_str!("../schemas/ipp_v0_3_0.schema.json");
+pub const SCHEMA_URI: &str = "https://github.com/JasonYucongCai/iws/blob/main/IWS_Kernel/IPP_specification/IPP_v0.3.1_Specification.md";
+pub const IPP_VERSION: &str = "0.3.1";
 
-static CORE_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> = LazyLock::new(|| {
-    let schema = serde_json::from_str(CORE_SCHEMA_SOURCE)
+pub fn current_schema() -> Result<Value, serde_json::Error> {
+    let mut schema: Value = serde_json::from_str(CORE_SCHEMA_SOURCE)?;
+    schema["$id"] = Value::from(SCHEMA_URI);
+    schema["title"] = Value::from("IPP v0.3.1");
+    schema["properties"]["$schema"]["const"] = Value::from(SCHEMA_URI);
+    schema["properties"]["ipp_version"]["const"] = Value::from(IPP_VERSION);
+    Ok(schema)
+}
+
+fn compile_schema(schema: Result<Value, serde_json::Error>) -> Result<jsonschema::Validator, String> {
+    let schema = schema
         .map_err(|error| format!("bundled IPP schema is invalid JSON: {error}"))?;
     jsonschema::validator_for(&schema)
         .map_err(|error| format!("bundled IPP schema cannot be compiled: {error}"))
+}
+
+static CORE_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> =
+    LazyLock::new(|| compile_schema(current_schema()));
+static LEGACY_VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> = LazyLock::new(|| {
+    compile_schema(serde_json::from_str(CORE_SCHEMA_SOURCE))
 });
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -151,7 +168,12 @@ pub fn validate_json(bytes: &[u8]) -> Result<DeclarationValidation, Vec<Validati
 }
 
 pub fn validate_value(value: &Value) -> Result<DeclarationValidation, Vec<ValidationIssue>> {
-    let validator = CORE_VALIDATOR.as_ref().map_err(|error| {
+    let selected = if value.get("ipp_version").and_then(Value::as_str) == Some("0.3.0") {
+        &LEGACY_VALIDATOR
+    } else {
+        &CORE_VALIDATOR
+    };
+    let validator = selected.as_ref().map_err(|error| {
         vec![ValidationIssue {
             path: "$schema".to_owned(),
             message: error.clone(),

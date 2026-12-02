@@ -215,7 +215,7 @@ fn bundled_schema_matches_the_normative_specification_block() {
     let crate_directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let specification_path = crate_directory
         .join("../..")
-        .join("IWS_Kernel/IPP_specification/IPP_v0.3.0_Specification.md");
+        .join("IWS_Kernel/IPP_specification/IPP_v0.3.1_Specification.md");
     let specification = std::fs::read_to_string(specification_path)
         .expect("normative IPP specification is present")
         .replace("\r\n", "\n");
@@ -231,11 +231,21 @@ fn bundled_schema_matches_the_normative_specification_block() {
         .nth(1)
         .and_then(|block| block.split("\n```").next())
         .expect("normative schema JSON block exists");
-    let bundled_schema: Value =
-        serde_json::from_str(include_str!("../schemas/ipp_v0_3_0.schema.json"))
-            .expect("bundled schema is valid JSON");
+    let bundled_schema = iws_ipp::validation::current_schema().expect("bundled schema is valid JSON");
     let normative_schema: Value =
         serde_json::from_str(normative_schema).expect("normative schema is valid JSON");
 
     assert_eq!(bundled_schema, normative_schema);
+}
+
+#[test]
+fn schema_uri_and_protocol_version_must_match() {
+    use iws_ipp::validation::{IPP_VERSION, SCHEMA_URI, validate_value};
+    let mut declaration: Value = serde_json::from_str(include_str!("../../../examples/ipp.offline.json")).unwrap();
+    declaration["ipp_version"] = json!(IPP_VERSION);
+    assert!(validate_value(&declaration).is_err());
+    declaration["$schema"] = json!(SCHEMA_URI);
+    assert!(validate_value(&declaration).is_ok());
+    declaration["ipp_version"] = json!("0.3.0");
+    assert!(validate_value(&declaration).is_err());
 }

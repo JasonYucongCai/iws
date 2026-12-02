@@ -1,0 +1,23 @@
+{
+  "$schema": "https://github.com/JasonYucongCai/iws/blob/main/IWS_Kernel/IPP_specification/IPP_v0.3.1_Specification.md",
+  "ipp_version": "0.3.1",
+  "node_id": "iws-agents",
+  "channels": [{
+    "channel_id": "assistant",
+    "ipp_object": {
+      "input": {"logical_type": "iws.chat.request.v1", "description": "User chat message and bounded prior history.", "core_flow": {"payload": {}, "metadata": {}, "control_status": {}}, "accommodation": {"routing": {}, "policies_qos": {}}, "template": {"schema": {"type": "object", "required": ["message", "history"], "properties": {"message": {"type": "string", "minLength": 1}, "reasoning_effort": {"enum": ["minimal", "low", "medium", "high", "max"]}, "history": {"type": "array", "maxItems": 20, "items": {"type": "object", "required": ["role", "content"], "properties": {"role": {"enum": ["user", "assistant"]}, "content": {"type": "string", "maxLength": 65536}}, "additionalProperties": false}}}, "additionalProperties": false}}},
+      "process": {"description": "Bind a versioned Agent Object and return a typed chat response."},
+      "output": {"logical_type": "iws.chat.response.v2", "description": "Validated assistant message, terminal outcome, and provider usage metadata.", "core_flow": {"payload": {}, "metadata": {}, "control_status": {}}, "accommodation": {"routing": {}, "policies_qos": {}}, "template": {"schema": {"type": "object", "required": ["message", "finish_reason", "usage", "outcome"], "properties": {"message": {"type": "string"}, "finish_reason": {"enum": ["stop", "length", "refusal"]}, "outcome": {"type": "object", "required": ["version", "status"], "properties": {"version": {"const": 1}, "status": {"enum": ["completed", "escalated"]}, "reason_code": {"type": "string", "pattern": "^[A-Z0-9_]{1,64}$"}}, "additionalProperties": false}, "usage": {"type": ["object", "null"], "required": ["input_tokens", "output_tokens"], "properties": {"input_tokens": {"type": "integer", "minimum": 0}, "output_tokens": {"type": "integer", "minimum": 0}}, "additionalProperties": false}}, "additionalProperties": false}}},
+      "activation": {"mode": "input"}
+    },
+    "ipp_executor": {
+      "integrity": {"checksum_algorithm": "sha256", "signature_required": false, "verification_endpoint": null, "payload_validation_schema": null},
+      "policy": {"max_cost_per_call_usd": 0.1, "max_latency_ms": 30000, "rate_limit_rps": 0, "security_clearance": "local", "retry_policy": {"max_retries": 0, "backoff_strategy": "constant"}},
+      "provenance": {"audit_level": "full", "log_endpoint": "local://audit", "chain_of_custody": true},
+      "error_handling": {"fallback_nodes": [], "circuit_breaker": {"failure_threshold": 3, "recovery_timeout_ms": 30000}, "escalation_policy": {"max_escalation_depth": 0, "escalation_delay_ms": 0}},
+      "edge_capabilities": {"upstream_compatible": [], "downstream_compatible": [], "routing_modes": ["unicast"], "constraint_envelope": {"max_parallel_edges": 1, "acknowledgment": "unsupported", "backpressure_modes": ["buffer"], "resolution_policy": "open"}}
+    }
+  }],
+  "internal_topology": {"edges": []},
+  "system_engineering": {"supplements": [{"supplement_id": "ipp.supplement.agentic", "version": "0.01", "path": "../../IWS_Kernel/IPP_specification/Agentic_System_Supplement_v0.02.md", "channel_ids": ["assistant"]}]}
+}

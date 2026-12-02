@@ -32,6 +32,7 @@ type UtilityEntry = {
 type SiCatalog = {
   protocol: string;
   databases: DatabaseEntry[];
+  unavailable_mappings?: Array<{ database_key: string; title: string }>; // iws-si corpus inventory 2026-12-01-22-41
   utilities: UtilityEntry[];
 };
 
@@ -68,6 +69,8 @@ function parseCatalog(output: CapabilityOutput): SiCatalog {
       && typeof entry.collection === "string"
       && typeof entry.constructed === "boolean"
       && (entry.document_count === undefined || typeof entry.document_count === "number"))
+    || (value.unavailable_mappings !== undefined && (!Array.isArray(value.unavailable_mappings) // iws-si corpus inventory 2026-12-01-22-41
+      || !value.unavailable_mappings.every((entry) => isRecord(entry) && typeof entry.database_key === "string" && typeof entry.title === "string"))) // iws-si corpus inventory 2026-12-01-22-41
     || !Array.isArray(value.utilities)
     || !value.utilities.every((entry) => isRecord(entry)
       && typeof entry.id === "string"
@@ -127,14 +130,16 @@ export function SIWorkbench() {
     let current = true;
     setLoading(true);
     setError("");
-    void Promise.all([
-      api.capabilities(),
-      api.runCapability("iws_si", JSON.stringify({ action: "catalog" })),
-    ]).then(([loadedCapabilities, output]) => {
+    void api.capabilities().then((loadedCapabilities) => {
+      if (current) setCapabilities(loadedCapabilities);
+      return api.runCapability("iws_si", JSON.stringify({ action: "catalog" }));
+    }).then((output) => {
       const loadedCatalog = parseCatalog(output);
       if (!current) return;
-      setCapabilities(loadedCapabilities);
       setCatalog(loadedCatalog);
+      if (loadedCatalog.databases.length && loadedCatalog.databases.every((entry) => entry.constructed)) { // iws-si stale catalog 2026-12-01-22-07
+        setCatalogTab((tab) => tab === "corpora" ? "constructs" : tab); // iws-si stale catalog 2026-12-01-22-30
+      } // iws-si stale catalog 2026-12-01-22-07
       setSelectedDatabaseKey((selected) => loadedCatalog.databases.some((entry) => entry.database_key === selected)
         ? selected : loadedCatalog.databases[0]?.database_key ?? "");
     }).catch((caught: unknown) => {
@@ -166,7 +171,7 @@ export function SIWorkbench() {
   async function toggleAgentAccess(enabled: boolean) {
     setSavingCapability(true);
     setError("");
-    try { setCapabilities(await api.setCapability("iws_si", enabled)); }
+    try { setCapabilities(await api.setCapability("iws_si", enabled)); if (enabled) setRefreshVersion((version) => version + 1); }
     catch (caught) { setError(caught instanceof Error ? caught.message : "Could not update IWS_SI agent access."); }
     finally { setSavingCapability(false); }
   }
@@ -214,13 +219,21 @@ export function SIWorkbench() {
   }
 
   async function verifyConstructs() {
-    if (pending) return;
+    if (pending || !construction?.enabled) return;
     setPending(true);
     setResult("");
     setError("");
     try { setResult(showOutput(await api.runCapability("arsenal_si_construct", "verify"))); }
     catch (caught) { setError(caught instanceof Error ? caught.message : "Could not verify constructed corpora."); }
     finally { setPending(false); }
+  }
+
+  async function toggleVerifier(enabled: boolean) {
+    setSavingCapability(true);
+    setError("");
+    try { setCapabilities(await api.setCapability("arsenal_si_construct", enabled)); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : "Could not update SI verification access."); }
+    finally { setSavingCapability(false); }
   }
 
   return <section className="workspace-panel si-workspace-panel" aria-labelledby="si-title">
@@ -251,12 +264,13 @@ export function SIWorkbench() {
     {loading && !catalog && <p className="panel-empty" role="status">Loading SI catalog...</p>}
     {!loading && !catalog && !error && <p className="panel-empty">The local SI router is not available.</p>}
 
-    {catalog && <>
-      <div className="si-summary-row">
-        <span><Database size={15} />{catalog.databases.length} corpora</span>
+    {(catalog || capabilities) && <>
+      {catalog && <div className="si-summary-row">
+        <span><Database size={15} />{catalog.databases.length} readable corpora</span>{/* iws-si corpus inventory 2026-12-01-22-41 */}
         <span><Wrench size={15} />{catalog.utilities.length} read-only utilities</span>
         <span className="si-protocol">{catalog.protocol}</span>
-      </div>
+      </div>}
+      {!!catalog?.unavailable_mappings?.length && <details className="si-reader-map"><summary>{catalog.unavailable_mappings.length} unavailable mappings</summary><ul>{catalog.unavailable_mappings.map((entry) => <li key={entry.database_key}>{entry.title} · <code>{entry.database_key}</code></li>)}</ul></details>}{/* iws-si corpus inventory 2026-12-01-22-41 */}
       <div className="settings-tabs si-catalog-tabs" role="tablist" aria-label="SI catalog views">
         {catalogTabs.map(({ id, label }) => <button
           key={id}
@@ -272,20 +286,21 @@ export function SIWorkbench() {
 
       <div id="si-catalog-panel" className={`si-catalog-layout${catalogTab === "utilities" ? " is-utilities" : ""}`} role="tabpanel" aria-labelledby={`si-tab-${catalogTab}`}>
         {catalogTab === "utilities" ? <div className="si-utility-list">
-          {catalog.utilities.map((utility) => <article className="si-utility-row" key={utility.id}>
+          {catalog?.utilities.map((utility) => <article className="si-utility-row" key={utility.id}>
             <div className="record-icon"><Wrench size={17} /></div>
             <div className="record-copy"><strong>{utility.name}</strong><span>{utility.operations.map((entry) => entry[0]?.toUpperCase() + entry.slice(1)).join(" · ")}</span></div>
             {utility.read_only && <span className="si-readonly-mark"><ShieldCheck size={14} />Read only</span>}
           </article>)}
-          <article className="si-utility-row">
-            <div className="record-icon"><Check size={17} /></div>
-            <div className="record-copy"><strong>Construction tools</strong><span>Verify converted corpora</span></div>
-            <button type="button" className="panel-button" disabled={pending || !construction?.available} onClick={() => void verifyConstructs()}>Verify corpora</button>
-          </article>
-          {result && <div className="si-result" aria-live="polite"><div className="si-result-heading">Verification result</div><pre>{result}</pre></div>}
           <p className="si-utility-note">Corpus writing and conversion remain operator-managed.</p>
         </div> : <>
           <aside className="si-catalog-browser" aria-label={catalogTab === "constructs" ? "SI Construct corpora" : "Mapped SI corpora"}>
+            {catalogTab === "constructs" && <div className="si-reader-actions">
+              <label className="capability-switch">
+                <input role="switch" type="checkbox" aria-label="Enable SI Construct verifier" checked={Boolean(construction?.enabled)} disabled={savingCapability || pending || !construction?.available} onChange={(event) => void toggleVerifier(event.target.checked)} />
+                <span>Verifier</span>
+              </label>
+              <button type="button" className="panel-button" disabled={pending || !construction?.enabled} onClick={() => void verifyConstructs()}><Check size={14} />Verify corpora</button>
+            </div>}
             <label className="panel-search"><Search size={16} /><input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter corpora" aria-label="Filter corpora" /></label>
             <div className="si-database-list">
               {visibleDatabases.map((entry) => <button
@@ -345,7 +360,10 @@ export function SIWorkbench() {
                 </details>}
               </article>}
               {operation !== "read" && result && <div className="si-result" aria-live="polite"><div className="si-result-heading">Utility result</div><pre>{result}</pre></div>}
-            </> : <p className="panel-empty">Select a corpus to open its SI utilities.</p>}
+            </> : <>
+              <p className="panel-empty">Select a corpus to open its SI utilities.</p>
+              {catalogTab === "constructs" && result && <div className="si-result" aria-live="polite"><pre>{result}</pre></div>}
+            </>}
           </div>
         </>}
       </div>

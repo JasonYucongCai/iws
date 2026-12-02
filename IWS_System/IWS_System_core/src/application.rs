@@ -60,6 +60,8 @@ pub struct SystemApplication {
     model: Arc<str>,
     capabilities: Option<Arc<crate::capabilities::Capabilities>>,
     automations: Option<Arc<AutomationStore>>,
+    automation_catalog: Option<Arc<iws_agent_automations::ipp_node::AutomationCatalogNode>>,
+    system_node: Option<iws_ipp_runtime::routing::RuntimeNode>,
     backend_settings: Option<Arc<crate::backend_settings::BackendSettings>>,
     turn_activities: Arc<crate::turn_activity::TurnActivities>,
     system_settings_path: Option<Arc<std::path::PathBuf>>,
@@ -114,6 +116,8 @@ impl SystemApplication {
             model: Arc::from("offline"),
             capabilities: None,
             automations: None,
+            automation_catalog: None,
+            system_node: None,
             backend_settings: None,
             turn_activities: Arc::default(),
             system_settings_path: None,
@@ -132,6 +136,17 @@ impl SystemApplication {
     pub(crate) fn with_automations(mut self, store: AutomationStore) -> Self {
         self.automations = Some(Arc::new(store));
         self
+    }
+
+    pub(crate) fn with_service_nodes(
+        mut self,
+        audit: Arc<dyn iws_ipp_runtime::ports::AuditStore>,
+    ) -> Result<Self, iws_ipp_runtime::routing::ConstructionError> {
+        if let Some(store) = &self.automations {
+            self.automation_catalog = Some(Arc::new(iws_agent_automations::ipp_node::AutomationCatalogNode::bind(store.clone(), audit.clone())?));
+        }
+        self.system_node = Some(crate::ipp_node::bind(self.capabilities.clone(), audit)?);
+        Ok(self)
     }
 
     pub(crate) fn with_backend_settings(
@@ -254,6 +269,10 @@ impl UiApplication for SystemApplication {
             .map_or_else(|| json!([]), |capabilities| capabilities.status())
     }
 
+    fn arsenal_inventory(&self) -> Result<serde_json::Value, UiApplicationError> {
+        self.capabilities.as_ref().ok_or(UiApplicationError::Unavailable)?.arsenal_inventory()
+    }
+
     async fn set_capability(
         &self,
         id: String,
@@ -268,6 +287,13 @@ impl UiApplication for SystemApplication {
 
     fn automations(&self) -> Option<&AutomationStore> {
         self.automations.as_deref()
+    }
+
+    async fn list_automation_catalog(&self) -> Result<Vec<Automation>, UiApplicationError> {
+        match &self.automation_catalog {
+            Some(catalog) => catalog.list().await.map_err(|_| UiApplicationError::Unavailable),
+            None => self.automations().ok_or(UiApplicationError::Unavailable)?.list().await.map_err(Into::into),
+        }
     }
 
     async fn automation_folders(&self) -> Result<Vec<String>, UiApplicationError> {
@@ -351,6 +377,11 @@ impl UiApplication for SystemApplication {
                 }
             }
         }
+        let ipp_nodes = match &self.system_node {
+            Some(node) => node.invoke("status", uuid::Uuid::new_v4().to_string(), None, serde_json::Value::Null)
+                .await.ok().map(|execution| execution.output),
+            None => None,
+        };
         json!({
             "channels": self.runtime_node.as_ref().map(|node| node.channel_ids()).unwrap_or_else(|| vec![self.channel_id.to_string()]),
             "default_channel": self.channel_id.as_ref(),
@@ -358,7 +389,8 @@ impl UiApplication for SystemApplication {
             "model": self.model.as_ref(),
             "model_profiles": profiles,
             "default_model_profile_id": self.default_model_profile_id.as_deref().unwrap_or(""),
-            "unavailable_model_profiles": self.model_profile_diagnostics.as_ref()
+            "unavailable_model_profiles": self.model_profile_diagnostics.as_ref(),
+            "ipp_nodes": ipp_nodes
         })
     }
 
@@ -834,8 +866,8 @@ impl SystemApplication {
         if let Some(reasoning_effort) = reasoning_effort {
             payload["reasoning_effort"] = json!(reasoning_effort);
         }
-        let execution = executor
-            .execute(InvocationInput {
+        let (execution, incidence) = executor
+            .execute_traced(InvocationInput {
                 context: InvocationContext {
                     node_id: self.node_id.to_string(),
                     channel_id: channel_id.to_owned(),
@@ -869,6 +901,8 @@ impl SystemApplication {
                     Some("LLM_REQUEST_TOO_LARGE") => "This turn's conversation outgrew the model's input limit because earlier tool output is re-sent each round. Start a new conversation or ask for smaller outputs (for example a narrower search scope). Earlier authorized actions may already have taken effect.".to_owned(), //DeepSeek-V4-flash
                     Some("LLM_AUTHENTICATION_FAILED") => "The model provider did not accept the API key. Replace the key for this backend in Local profile settings.".to_owned(),
                     Some("LLM_ACCESS_DENIED") => "The model provider denied access. Check that the API key has access to this endpoint and model.".to_owned(),
+                    Some("LLM_UNAVAILABLE") => "The selected model backend did not respond successfully. Check its endpoint, network, or service status, or choose Offline and send again. IWS did not retry the turn.".to_owned(), // iws-llm failure recovery 2026-12-01-22-10
+                    Some("LLM_REJECTED") => "The selected provider rejected the request. Check the endpoint, model name, account access, and billing, or choose Offline for a local turn. IWS did not retry.".to_owned(), // iws-llm distinguish provider request rejection 2026-12-01-22-41
                     _ => turn_outcome_message(outcome.status),
                 };
                 (message, outcome)
@@ -890,7 +924,10 @@ impl SystemApplication {
             .map_err(history_error)?;
         // Persist the turn's thinking/tool trace against the assistant message so //DeepSeek-V4-flash
         // the UI can still expand it after the run finishes. //DeepSeek-V4-flash
-        let diagnostics = self.turn_activities.diagnostics(session_id.as_str(), turn_id);
+        let mut diagnostics = self.turn_activities.diagnostics(session_id.as_str(), turn_id);
+        if let Some(incidence) = incidence {
+            diagnostics["incidence"] = json!(incidence);
+        }
         if let Err(error) =
             self //DeepSeek-V4-flash
                 .history //DeepSeek-V4-flash
@@ -1383,9 +1420,16 @@ mod tests {
             Arc::new(DeterministicBackend::echo_user("Offline response: ")),
             manifest,
         );
-        let application = SystemApplication::new(audit, executor, "node", "assistant")
+        let application = SystemApplication::new(audit.clone(), executor, "node", "assistant")
             .unwrap()
-            .with_automations(store);
+            .with_automations(store)
+            .with_service_nodes(audit)
+            .unwrap();
+        let catalog = application.list_automation_catalog().await.unwrap();
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].id, task.id);
+        assert!(catalog[0].run_history.is_empty());
+        assert_eq!(application.runtime_info().await["ipp_nodes"], json!([]));
         let session = application.create_session().await.unwrap();
         let result = application
             .run_automation(
@@ -1403,9 +1447,7 @@ mod tests {
             result.outcome
         );
         let record = application
-            .automations()
-            .unwrap()
-            .list()
+            .list_automation_catalog()
             .await
             .unwrap()
             .remove(0);
@@ -1568,6 +1610,9 @@ mod tests {
             .await
             .expect("selected profile runs");
         assert_eq!(response.content, "deepseek: hello");
+        let diagnostics = application.turn_diagnostics(&session.session_id, 10).await.unwrap(); // iws-incidence chat regression 2026-12-01-22-17
+        assert_eq!(diagnostics[0].message_id, response.message_id); // iws-incidence chat regression 2026-12-01-22-17
+        assert!(diagnostics[0].diagnostics["incidence"]["IPP_incidence"].as_u64().unwrap() >= 1_000_000_000_000); // iws-incidence chat regression 2026-12-01-22-17
         let runtime = application.runtime_info().await;
         assert_eq!(runtime["default_model_profile_id"], "offline");
         assert_eq!(runtime["model_profiles"].as_array().unwrap().len(), 2);

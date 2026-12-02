@@ -453,6 +453,11 @@ pub(crate) async fn construct_node(
                 WorkspaceTools::open(tool_set(kind), tool_workspace, permissions)
                     .map_err(|error| SystemError::AgentBinding(error.to_string()))?,
             );
+            let basic_tools = Arc::new(iws_agent_tools::ipp_node::BasicToolNode::bind_for(
+                basic_tools, audit.clone(), Some(iws_ipp_runtime::routing::ServiceCaller::new(
+                    definition.node_id.clone(), channel_id.clone(),
+                )),
+            )?);
             let advanced_tools = Arc::new(AgentAdvancedTools::open(tool_set(kind), permissions));
             let tools = CompositeToolProvider::new(basic_tools, advanced_tools)
                 .map_err(|error| SystemError::AgentBinding(error.to_string()))?;
@@ -462,7 +467,7 @@ pub(crate) async fn construct_node(
                     tools,
                     state.clone(),
                     &mut manifest,
-                )),
+                ).with_caller(iws_ipp_runtime::routing::ServiceCaller::new(definition.node_id.clone(), channel_id.clone()))),
                 None => tools,
             };
             Some(
@@ -485,10 +490,9 @@ pub(crate) async fn construct_node(
                 channel_id.clone(),
                 ChannelBinding {
                     object: Arc::new(agent),
-                    policy: Arc::new(LocalPolicy {
-                        node_id: definition.node_id.clone(),
-                        channel_id,
-                    }),
+                    policy: Arc::new(LocalPolicy(iws_settings::authority_management::Grant::channel(
+                        definition.node_id.clone(), channel_id,
+                    ))),
                 },
             )
             .is_some()
@@ -643,14 +647,12 @@ async fn bind_model(
     }
 }
 
-struct LocalPolicy {
-    node_id: String,
-    channel_id: String,
-}
+struct LocalPolicy(iws_settings::authority_management::Grant);
 #[async_trait::async_trait]
 impl PolicyGuard for LocalPolicy {
     async fn authorize(&self, context: &InvocationContext) -> Result<(), PolicyFault> {
-        if context.node_id == self.node_id && context.channel_id == self.channel_id {
+        if self.0.allows(iws_settings::authority_management::Operation::Invoke,
+            &context.node_id, &context.channel_id, &[], std::time::Instant::now()) {
             Ok(())
         } else {
             Err(PolicyFault::Denied)
@@ -757,7 +759,7 @@ pub fn initialize_profiles(directory: &Path, workspace: &Path) -> Result<(), Sys
     let system_data_relative =
         relative_path(&directory, &system_data).unwrap_or_else(|| system_data.clone());
     let mut definition: NodeDefinition =
-        serde_json::from_str(include_str!("../../../examples/ipp.offline.json"))
+        serde_json::from_str(iws_agent_core::instruction_pointer::IPP_NODE_DECLARATION)
             .map_err(SystemError::ManifestDecode)?;
     definition.node_id = "iws-agents".to_owned();
     let template_channel = definition.channels[0].clone();
@@ -821,7 +823,7 @@ pub fn initialize_profiles(directory: &Path, workspace: &Path) -> Result<(), Sys
                 .map(|kind| kind.id().to_owned())
                 .collect();
             selection.path = workspace_relative
-                .join("IWS_Kernel/IPP_specification/Agentic_System_Supplement_v0.01.md")
+                .join("IWS_Kernel/IPP_specification/IPP_specification_history/Agentic_System_Supplement_v0.01.md")
                 .to_string_lossy()
                 .replace('\\', "/");
         }

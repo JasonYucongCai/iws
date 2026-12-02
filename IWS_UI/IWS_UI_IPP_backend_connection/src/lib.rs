@@ -104,6 +104,9 @@ pub trait UiApplication: Send + Sync {
     fn capabilities(&self) -> serde_json::Value {
         json!([])
     }
+    fn arsenal_inventory(&self) -> Result<serde_json::Value, UiApplicationError> {
+        Ok(json!([]))
+    }
     async fn set_capability(
         &self,
         _id: String,
@@ -113,6 +116,9 @@ pub trait UiApplication: Send + Sync {
     }
     fn automations(&self) -> Option<&iws_agent_automations::AutomationStore> {
         None
+    }
+    async fn list_automation_catalog(&self) -> Result<Vec<iws_agent_automations::Automation>, UiApplicationError> {
+        self.automations().ok_or(UiApplicationError::Unavailable)?.list().await.map_err(Into::into)
     }
     async fn automation_folders(&self) -> Result<Vec<String>, UiApplicationError> {
         Err(UiApplicationError::Unavailable)
@@ -448,6 +454,7 @@ pub fn router_with_sign_in_token(
             post(cancel_turn),
         )
         .route("/api/v1/capabilities", get(get_capabilities))
+        .route("/api/v1/arsenal/inventory", get(get_arsenal_inventory))
         .route(
             "/api/v1/capabilities/{id}",
             axum::routing::patch(set_capability),
@@ -972,7 +979,11 @@ async fn run_capability(
     Path(id): Path<String>,
     Json(request): Json<CapabilityInput>,
 ) -> Result<Json<serde_json::Value>, ApiResponseError> {
-    let max_input_bytes = if id == "iws_si" { 8192 } else { 200 };
+    let max_input_bytes = match id.as_str() {
+        "iws_si" => 8192,
+        "arsenal_skill" => 16384,
+        _ => 200,
+    };
     if request.input.is_empty() || request.input.len() > max_input_bytes {
         return Err(UiApplicationError::InvalidRequest.into());
     }
@@ -983,6 +994,10 @@ async fn run_capability(
 
 async fn runtime_info(State(state): State<ApiState>) -> Json<serde_json::Value> {
     Json(state.application.runtime_info().await)
+}
+
+async fn get_arsenal_inventory(State(state): State<ApiState>) -> Result<Json<serde_json::Value>, ApiResponseError> {
+    Ok(Json(state.application.arsenal_inventory()?))
 }
 
 async fn get_capabilities(State(state): State<ApiState>) -> Json<serde_json::Value> {
@@ -1031,12 +1046,7 @@ fn automation_store(state: &ApiState) -> Result<&AutomationStore, UiApplicationE
 async fn list_automations(
     State(state): State<ApiState>,
 ) -> Result<Json<Vec<Automation>>, ApiResponseError> {
-    Ok(Json(
-        automation_store(&state)?
-            .list()
-            .await
-            .map_err(UiApplicationError::from)?,
-    ))
+    Ok(Json(state.application.list_automation_catalog().await?))
 }
 
 async fn list_automation_folders(

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub const INSTRUCTION_DIRECTORY: &str = "IWS_Agent/IWS_IPP_and_Agent_instructions";
+pub const IPP_NODE_DECLARATION: &str = include_str!("../../IWS_IPP_and_Agent_instructions/ipp.node.json");
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod providers;
+pub mod ipp_node;
 pub mod turns;
 
 use async_trait::async_trait;
@@ -864,6 +865,18 @@ mod tests {
         assert_eq!(state.calls.load(Ordering::SeqCst), 1);
         server.abort();
     }
+
+    #[tokio::test] // iws-llm provider status regression 2026-12-01-22-49
+    async fn provider_rejection_is_distinct_from_service_unavailability() { // iws-llm provider status regression 2026-12-01-22-49
+        for (status, expected) in [(StatusCode::NOT_FOUND, ModelFault::Rejected), (StatusCode::SERVICE_UNAVAILABLE, ModelFault::Unavailable)] { // iws-llm provider status regression 2026-12-01-22-49
+            let (backend, state, server) = mock_backend_with_response(MockResponseFixture { // iws-llm provider status regression 2026-12-01-22-49
+                status, body: MockBody::Bytes(Vec::new()), content_length: None, delay: Duration::ZERO, // iws-llm provider status regression 2026-12-01-22-49
+            }, 2_000, 16 * 1024).await; // iws-llm provider status regression 2026-12-01-22-49
+            assert_eq!(backend.complete(model_request("status-check", None)).await, Err(expected)); // iws-llm provider status regression 2026-12-01-22-49
+            assert_eq!(state.calls.load(Ordering::SeqCst), 1); // iws-llm provider status regression 2026-12-01-22-49
+            server.abort(); // iws-llm provider status regression 2026-12-01-22-49
+        } // iws-llm provider status regression 2026-12-01-22-49
+    } // iws-llm provider status regression 2026-12-01-22-49
 }
 
 #[derive(Clone, Debug)]
@@ -1174,6 +1187,7 @@ impl OpenAiCompatibleBackend {
                 403 => ModelFault::AccessDenied,
                 408 | 504 => ModelFault::Timeout,
                 429 => ModelFault::RateLimited,
+                400..=499 => ModelFault::Rejected, // iws-llm distinguish provider request rejection 2026-12-01-22-41
                 _ => ModelFault::Unavailable,
             });
         }

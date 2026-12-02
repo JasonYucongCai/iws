@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf}; // iws-si live discovery 2026-12-01-22-40
 use std::process::Command;
 
 use async_trait::async_trait;
@@ -24,14 +24,12 @@ const MAX_CONSTRUCT_DATABASES: usize = 512;
 const MAX_TOOL_OUTPUT_BYTES: usize = 1_048_576;
 
 struct ConstructDatabase {
-    path: PathBuf,
     title: String,
 }
 
 pub(crate) struct IwsSiTools {
     map: FileMap,
     construct_root: Option<PathBuf>,
-    construct_databases: BTreeMap<String, ConstructDatabase>,
     core_basic_executable: PathBuf,
     core_utility_executable: PathBuf,
     descriptors: Vec<ToolDescriptor>,
@@ -44,15 +42,10 @@ impl IwsSiTools {
         let (_, core_basic_executable) = map.tool("core_basic").ok()?;
         let (_, core_utility_executable) = map.tool("core_utility").ok()?;
         let construct_root = si_root.join("SI_construct").canonicalize().ok();
-        let construct_databases = construct_root
-            .as_deref()
-            .map(discover_construct_databases)
-            .unwrap_or_default();
 
         Some(Self {
             map,
             construct_root,
-            construct_databases,
             core_basic_executable,
             core_utility_executable,
             descriptors: tool_descriptors(),
@@ -150,12 +143,13 @@ impl IwsSiTools {
     }
 
     fn catalog(&self) -> Result<Value, ToolFault> {
-        let mut databases = self
+        let (mapped, missing): (Vec<_>, Vec<_>) = self // iws-si corpus inventory 2026-12-01-22-40
             .map
             .databases()
             .map_err(|_| ToolFault::ReadFailed)?
             .into_iter()
-            .map(|entry| DatabaseSummary {
+            .partition(|entry| self.map.database_path(&entry.database_key).is_ok()); // iws-si corpus inventory 2026-12-01-22-40
+        let mut databases = mapped.into_iter().map(|entry| DatabaseSummary { // iws-si corpus inventory 2026-12-01-22-40
                 database_key: entry.database_key.clone(),
                 title: entry.title,
                 collection: entry
@@ -170,7 +164,7 @@ impl IwsSiTools {
             .collect::<Vec<_>>();
 
         databases.extend(
-            self.construct_databases
+            self.construct_root.as_deref().map(discover_construct_databases).unwrap_or_default() // iws-si live discovery 2026-12-01-22-40
                 .iter()
                 .map(|(key, entry)| DatabaseSummary {
                     database_key: key.clone(),
@@ -190,6 +184,7 @@ impl IwsSiTools {
         Ok(json!({
             "protocol": "SL_V3.0.9",
             "databases": databases,
+            "unavailable_mappings": missing.into_iter().map(|entry| json!({"database_key": entry.database_key, "title": entry.title})).collect::<Vec<_>>(), // iws-si corpus inventory 2026-12-01-22-40
             "utilities": [
                 {"id":"core_basic", "name":"Core Basic Reader", "operations":["read", "search"], "read_only":true},
                 {"id":"core_utility", "name":"Core Utility", "operations":["inspect", "verify"], "read_only":true}
@@ -238,17 +233,10 @@ impl IwsSiTools {
     }
 
     pub(crate) fn database_path(&self, key: &str) -> Result<PathBuf, ToolFault> {
-        if let Some(database) = self.construct_databases.get(key) {
-            let root = self.construct_root.as_ref().ok_or(ToolFault::NotFound)?;
-            let path = database
-                .path
-                .canonicalize()
-                .map_err(|_| ToolFault::NotFound)?;
-            if !path.starts_with(root) || !path.is_file() {
-                return Err(ToolFault::NotFound);
-            }
-            return Ok(path);
-        }
+        if let Some(relative) = key.strip_prefix("SI_construct/") { // iws-si live discovery 2026-12-01-22-40
+            let root = self.construct_root.as_ref().ok_or(ToolFault::NotFound)?; // iws-si live discovery 2026-12-01-22-40
+            return resolve_construct_database(root, relative); // iws-si live discovery 2026-12-01-22-40
+        } // iws-si live discovery 2026-12-01-22-40
         self.map.database_path(key).map_err(|_| ToolFault::NotFound)
     }
 }
@@ -458,6 +446,18 @@ fn bounded_text(value: String, max_chars: usize) -> Result<String, ToolFault> {
     Ok(trimmed.to_owned())
 }
 
+fn resolve_construct_database(root: &Path, relative: &str) -> Result<PathBuf, ToolFault> { // iws-si live discovery 2026-12-01-22-40
+    if relative.is_empty() || relative.contains(['\\', ':']) || relative.split('/').any(|part| part.is_empty() || part == "." || part == "..") { // iws-si live discovery 2026-12-01-22-40
+        return Err(ToolFault::InvalidRequest); // iws-si live discovery 2026-12-01-22-40
+    } // iws-si live discovery 2026-12-01-22-40
+    let relative_path = Path::new(relative); // iws-si live discovery 2026-12-01-22-40
+    if !relative_path.components().all(|part| matches!(part, Component::Normal(_))) { return Err(ToolFault::InvalidRequest); } // iws-si live discovery 2026-12-01-22-40
+    let candidate = root.join(relative_path).join("corpus.sqlite"); // iws-si live discovery 2026-12-01-22-40
+    let path = candidate.canonicalize().map_err(|_| ToolFault::NotFound)?; // iws-si live discovery 2026-12-01-22-40
+    if path != candidate || !path.is_file() { return Err(ToolFault::NotFound); } // iws-si live discovery 2026-12-01-22-40
+    Ok(path) // iws-si live discovery 2026-12-01-22-40
+} // iws-si live discovery 2026-12-01-22-40
+
 fn discover_construct_databases(root: &Path) -> BTreeMap<String, ConstructDatabase> {
     let mut pending = vec![(root.to_path_buf(), 0usize)];
     let mut databases = BTreeMap::new();
@@ -513,7 +513,7 @@ fn discover_construct_databases(root: &Path) -> BTreeMap<String, ConstructDataba
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            databases.insert(database_key, ConstructDatabase { path, title });
+            databases.insert(database_key, ConstructDatabase { title }); // iws-si live discovery 2026-12-01-22-41
         }
     }
     databases
@@ -610,5 +610,9 @@ mod tests {
 
         assert_eq!(discovered.len(), 1);
         assert!(discovered.contains_key("SI_construct/_CFA/L1_V1"));
+        let canonical = root.canonicalize().unwrap(); // iws-si live discovery regression 2026-12-01-22-41
+        assert_eq!(resolve_construct_database(&canonical, "_CFA/L1_V1").unwrap(), corpus.canonicalize().unwrap()); // iws-si live discovery regression 2026-12-01-22-41
+        assert_eq!(resolve_construct_database(&canonical, "../elsewhere"), Err(ToolFault::InvalidRequest)); // iws-si live discovery regression 2026-12-01-22-41
+        assert_eq!(resolve_construct_database(&canonical, "missing"), Err(ToolFault::NotFound)); // iws-si live discovery regression 2026-12-01-22-41
     }
 }

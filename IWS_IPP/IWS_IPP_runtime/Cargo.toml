@@ -9,6 +9,7 @@ async-trait.workspace = true
 blake3.workspace = true
 jsonschema.workspace = true
 iws-ipp.workspace = true
+iws-ipp-incidence.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

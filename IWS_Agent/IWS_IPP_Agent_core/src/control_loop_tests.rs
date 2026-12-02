@@ -1637,7 +1637,7 @@ async fn tool_disabled_during_model_response_is_not_invoked() {
         enabled,
     };
 
-    let error = runtime
+    runtime // iws-agent require continuation after an advertised endpoint is disabled 2026-12-02-00-08
         .run(
             request,
             &manifest,
@@ -1646,12 +1646,12 @@ async fn tool_disabled_during_model_response_is_not_invoked() {
             TurnControl::default(),
         )
         .await
-        .expect_err("a tool disabled during model execution is rejected");
+        .expect("a disabled tool must not terminate the turn"); // iws-agent keep a dynamic endpoint denial local 2026-12-02-00-08
 
-    assert_eq!(error.code, "AGENT_TOOL_NOT_AUTHORIZED");
     let observed = backend.inner.observed.lock().await;
-    assert_eq!(observed.len(), 1);
+    assert_eq!(observed.len(), 2); // iws-agent verify the next round after endpoint denial 2026-12-02-00-08
     assert!(observed[0].1.iter().any(|tool| tool == "memory_read"));
+    assert!(!observed[1].1.iter().any(|tool| tool == "memory_read")); // iws-agent keep the disabled endpoint out of the next tool list 2026-12-02-00-08
     assert!(invocations.lock().await.is_empty());
 }
 
@@ -1670,7 +1670,7 @@ async fn tool_disabled_during_authorization_is_not_invoked() {
     });
     let runtime = runtime.with_hooks(Arc::new(DisableDuringAuthorizationHook { enabled }));
 
-    let error = runtime
+    runtime // iws-agent require continuation after late authorization revocation 2026-12-02-00-08
         .run(
             request,
             &manifest,
@@ -1679,9 +1679,14 @@ async fn tool_disabled_during_authorization_is_not_invoked() {
             TurnControl::default(),
         )
         .await
-        .expect_err("a tool disabled during authorization is rejected");
+        .expect("authorization revocation must not terminate the turn"); // iws-agent keep late endpoint denial local 2026-12-02-00-08
 
-    assert_eq!(error.code, "AGENT_TOOL_NOT_AUTHORIZED");
+    let observed = backend.observed.lock().await; // iws-agent inspect the continuation after revocation 2026-12-02-00-08
+    assert_eq!(observed.len(), 2); // iws-agent verify the updated authorization allows another model round 2026-12-02-00-08
+    assert!(matches!( // iws-agent check the revoked call produced a failed result 2026-12-02-00-08
+        observed[1].2.last(), // iws-agent inspect the result delivered to the next model round 2026-12-02-00-08
+        Some(TurnMessage::ToolResult { is_error: true, .. }) // iws-agent distinguish denial from successful execution 2026-12-02-00-08
+    )); // iws-agent finish the negative dispatch assertion 2026-12-02-00-08
     assert!(invocations.lock().await.is_empty());
 }
 
@@ -3829,9 +3834,10 @@ async fn invalid_tool_proposals_are_rejected_in_model_round_audit_before_dispatc
 }
 
 #[tokio::test]
-async fn denied_tool_authorization_is_audited_without_invoking_the_tool() {
+async fn denied_tool_authorization_is_audited_and_returns_to_the_model() { // iws-agent cover nonterminal tool denial 2026-12-02-00-03
     let (mut runtime, manifest, backend, request) =
         fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
+    let denied_call_id = backend.turns.lock().await[0][0].call_id.clone(); // iws-agent capture the denied proposal identity 2026-12-02-00-03
     let invocations = Arc::new(Mutex::new(Vec::new()));
     let inner = Arc::clone(&runtime.tools);
     runtime.tools = Arc::new(RecordingDenyToolProvider {
@@ -3841,7 +3847,7 @@ async fn denied_tool_authorization_is_audited_without_invoking_the_tool() {
     let audit = Arc::new(RecordingToolAuditStore::default());
     let scoped_observer: Arc<dyn TurnObserver> = Arc::new(DenyToolObserver);
     let context = tool_audit_context();
-    let error = TURN_OBSERVER
+    let response = TURN_OBSERVER // iws-agent require the original turn to complete 2026-12-02-00-03
         .scope(
             scoped_observer,
             runtime.with_audit_store(audit.clone()).run_with_context(
@@ -3854,9 +3860,15 @@ async fn denied_tool_authorization_is_audited_without_invoking_the_tool() {
             ),
         )
         .await
-        .expect_err("denied authorization fails the Agent turn");
+        .expect("denied authorization must not fail the Agent turn"); // iws-agent reject turn failure after denial 2026-12-02-00-03
 
-    assert_eq!(error.code, "AGENT_TOOL_NOT_AUTHORIZED");
+    assert_eq!(response.content, backend.response_content); // iws-agent verify the next round's final answer 2026-12-02-00-03
+    let observed = backend.observed.lock().await; // iws-agent inspect the model continuation 2026-12-02-00-03
+    assert_eq!(observed.len(), 2); // iws-agent require a second model round in the same turn 2026-12-02-00-03
+    assert!(observed[1].2.iter().any(|message| matches!(message, // iws-agent verify the model receives the denial 2026-12-02-00-03
+        TurnMessage::ToolResult { call_id, content, is_error: true } // iws-agent require an unsuccessful result 2026-12-02-00-03
+            if call_id == &denied_call_id && content == r#"{"error":"AGENT_TOOL_NOT_AUTHORIZED"}"# // iws-agent enforce the call binding and bounded error content 2026-12-02-00-03
+    ))); // iws-agent check the correlated denial before audit assertions 2026-12-02-00-03
     assert_eq!(
         audit
             .events()

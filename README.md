@@ -165,6 +165,9 @@ and volatile, separate from persisted chat history.
 
 Named agents load their family instructions at startup from the matching
 `<family>_prompt.md` in [the agent instructions folder](IWS_Agent/IWS_IPP_and_Agent_instructions).
+
+See the [IPP node map](IWS_System/IPP_NODES.md) for node declarations, binding
+points, and what System capability exposure does and does not authorize.
 The Markdown is added as trusted family instructions alongside the manifest's
 role. Restart the Rust service after editing it. Missing, blank, or oversized
 prompt files prevent the corresponding deployment from loading.
@@ -173,8 +176,9 @@ The browser uses the v2 message API, which returns versioned terminal outcomes
 (`completed`, `escalated`, `cancelled`, `budget_exhausted`, or `failed`) with
 safe reason codes. Assistant history persists these outcomes; the v1 message
 routes retain their legacy response shape. Browser tool approvals pause the
-active turn until the decision or the turn deadline; they are not durable or
-resumable across process restarts.
+active turn until the decision or the turn deadline. **Deny** blocks that tool
+call and returns a failed tool result to the agent in the same turn; it does not
+cancel the turn. Approvals are not durable or resumable across process restarts.
 
 The browser backend menu lists the active deployment and configured provider
 models from `.env.json`. The Offline profile remains available as a deterministic

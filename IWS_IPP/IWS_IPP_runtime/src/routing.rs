@@ -10,7 +10,7 @@ use serde_json::Value;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::executor::{ExecuteFault, Executor, ExecutorConfig};
+use crate::executor::{ACTIVE_OBJECT_CALL, ExecuteFault, Executor, ExecutorConfig};
 use crate::ports::{
     AuditEvent, AuditStage, AuditStore, DispatchFault, OutputDispatcher, PolicyGuard,
     ProcessingObject,
@@ -25,6 +25,28 @@ pub struct ChannelBinding {
     pub policy: Arc<dyn PolicyGuard>,
 }
 
+pub struct ServiceCaller {
+    node: String,
+    channel: String,
+}
+
+impl ServiceCaller {
+    pub fn new(node: String, channel: String) -> Self { Self { node, channel } }
+
+    pub async fn invoke(&self, target: &RuntimeNode, channel: &str, invocation_id: String, correlation_id: Option<String>, payload: Value) -> Result<ExecutionResult, ExecuteFault> {
+        let caller = ACTIVE_OBJECT_CALL.try_with(|active| {
+            (active.node == self.node && active.channel == self.channel).then(|| active.clone())
+        }).ok().flatten().ok_or(ExecuteFault::Policy(crate::ports::PolicyFault::Denied))?;
+        let executor = target.executors.get(channel).ok_or(ExecuteFault::ForeignChannel)?;
+        executor.execute_bound_service(InvocationInput {
+            context: InvocationContext { node_id: target.node_id.clone(), channel_id: channel.to_owned(), invocation_id,
+                correlation_id, source: InputOrigin::External, source_node_id: Some(caller.node.clone()),
+                source_channel_id: Some(caller.channel.clone()), edge_id: None },
+            payload, expected_digest: None,
+        }, caller).await
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct RoutingLimits {
     pub max_pending: usize,
@@ -35,6 +57,8 @@ pub struct RoutingLimits {
 pub enum ConstructionError {
     #[error("node declaration is invalid or has unresolved construction obligations")]
     InvalidDeclaration,
+    #[error("invalid node declaration at {path}: {message}")]
+    DeclarationIssue { path: String, message: String },
     #[error("channel Object/policy bindings must exactly match the declared channels")]
     MissingBinding,
     #[error("routing limits must be positive")]
@@ -53,6 +77,34 @@ pub struct RuntimeNode {
 }
 
 impl RuntimeNode {
+    pub fn bind_local(
+        declaration: &str,
+        node_id: &str,
+        channel_id: &str,
+        binding: ChannelBinding,
+        audit: Arc<dyn AuditStore>,
+        timeout: Duration,
+    ) -> Result<Self, ConstructionError> {
+        let definition = iws_ipp::validation::validate_json(declaration.as_bytes())
+            .map_err(|_| ConstructionError::InvalidDeclaration)?
+            .definition;
+        if definition.node_id != node_id
+            || definition.channels.len() != 1
+            || definition.channels[0].channel_id != channel_id
+            || definition.internal_topology.as_ref().is_some_and(|topology| !topology.edges.is_empty())
+            || !definition.channels[0].ipp_executor.edge_capabilities.upstream_compatible.is_empty()
+            || !definition.channels[0].ipp_executor.edge_capabilities.downstream_compatible.is_empty()
+        {
+            return Err(ConstructionError::InvalidDeclaration);
+        }
+        Self::build(
+            &definition,
+            BTreeMap::from([(channel_id.to_owned(), binding)]),
+            audit,
+            RoutingLimits { max_pending: 1, timeout },
+        )
+    }
+
     pub fn build(
         definition: &NodeDefinition,
         mut bindings: BTreeMap<String, ChannelBinding>,
@@ -64,8 +116,11 @@ impl RuntimeNode {
         }
         let encoded =
             serde_json::to_vec(definition).map_err(|_| ConstructionError::InvalidDeclaration)?;
-        let validated = iws_ipp::validation::validate_json(&encoded)
-            .map_err(|_| ConstructionError::InvalidDeclaration)?;
+        let validated = iws_ipp::validation::validate_json(&encoded).map_err(|issues| {
+            issues.into_iter().next().map_or(ConstructionError::InvalidDeclaration, |issue| {
+                ConstructionError::DeclarationIssue { path: issue.path, message: issue.message }
+            })
+        })?;
         if validated
             .obligations
             .iter()
@@ -102,6 +157,19 @@ impl RuntimeNode {
             }
         }
         validate_acyclic(definition, &edges)?;
+        let installed_graph = Arc::new(iws_ipp_incidence::InstalledGraph::bounded(
+            &definition.node_id,
+            &definition.channels.iter().map(|channel| channel.channel_id.as_str()).collect::<Vec<_>>(),
+            &edges.iter().map(|edge| {
+                let mode = match edge.mode {
+                    FlowMode::Blocking => "blocking",
+                    FlowMode::NonBlocking => "non_blocking",
+                    FlowMode::Callback => "callback",
+                    FlowMode::RequestScoped => "request_scoped",
+                };
+                (edge.from.channel_id.as_str(), edge.to.channel_id.as_str(), edge.edge_id.as_str(), mode)
+            }).collect::<Vec<_>>(),
+        ));
         let router = Arc::new(RouterState {
             node_id: definition.node_id.clone(),
             executors: RwLock::new(BTreeMap::new()),
@@ -144,7 +212,8 @@ impl RuntimeNode {
                     Arc::clone(&audit),
                     dispatcher,
                 )
-                .map_err(|_| ConstructionError::Executor)?,
+                .map_err(|_| ConstructionError::Executor)?
+                .with_installed_graph(installed_graph.clone()),
             );
             executors.insert(channel.channel_id.clone(), executor);
         }
@@ -291,7 +360,7 @@ impl OutputDispatcher for RoutingDispatcher {
                 .try_acquire_owned()
                 .map_err(|_| DispatchFault::Rejected)?;
             let key = RouteKey {
-                incidence: message.incidence,
+                incidence: message.incidence.id(),
                 channel_id: message.context.channel_id.clone(),
                 invocation_id: message.context.invocation_id.clone(),
                 edge_id: edge.edge_id.clone(),
@@ -311,7 +380,7 @@ impl OutputDispatcher for RoutingDispatcher {
                 key,
             };
             self.router
-                .event(&message.context, edge, AuditStage::RouteAccepted)
+                .event(&message.context, message.incidence.id(), edge, AuditStage::RouteAccepted) // iws-incidence route audit 2026-12-01-22-16
                 .await?;
             if matches!(edge.mode, FlowMode::NonBlocking | FlowMode::Callback) {
                 let router = Arc::clone(&self.router);
@@ -395,19 +464,19 @@ impl RouterState {
                     payload: message.payload,
                     expected_digest: None,
                 },
-                message.incidence,
+                message.incidence.clone(),
             ),
         )
         .await;
         let result = match outcome {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => {
-                self.event(&message.context, &edge, AuditStage::RouteFailed)
+                self.event(&message.context, message.incidence.id(), &edge, AuditStage::RouteFailed) // iws-incidence route audit 2026-12-01-22-16
                     .await?;
                 return Err(DispatchFault::Rejected);
             }
             Err(_) => {
-                self.event(&message.context, &edge, AuditStage::RouteTimedOut)
+                self.event(&message.context, message.incidence.id(), &edge, AuditStage::RouteTimedOut) // iws-incidence route audit 2026-12-01-22-16
                     .await?;
                 return Err(DispatchFault::Unavailable);
             }
@@ -443,24 +512,25 @@ impl RouterState {
                             payload: result.output,
                             expected_digest: None,
                         },
-                        message.incidence,
+                        message.incidence.clone(),
                     )
                 )
                 .await,
                 Ok(Ok(_))
             ) {
-                self.event(&message.context, &edge, AuditStage::RouteFailed)
+                self.event(&message.context, message.incidence.id(), &edge, AuditStage::RouteFailed) // iws-incidence route audit 2026-12-01-22-16
                     .await?;
                 return Err(DispatchFault::Rejected);
             }
         }
-        self.event(&message.context, &edge, AuditStage::RouteCompleted)
+        self.event(&message.context, message.incidence.id(), &edge, AuditStage::RouteCompleted) // iws-incidence route audit 2026-12-01-22-16
             .await
     }
 
     async fn event(
         &self,
         context: &InvocationContext,
+        incidence: IncidenceId, // iws-incidence route audit 2026-12-01-22-16
         edge: &InternalEdge,
         stage: AuditStage,
     ) -> Result<(), DispatchFault> {
@@ -471,6 +541,7 @@ impl RouterState {
             .as_millis() as u64;
         self.audit
             .append(AuditEvent {
+                incidence_number: Some(incidence.number()), // iws-incidence route audit 2026-12-01-22-16
                 event_id: format!(
                     "route:{timestamp_unix_ms}:{}",
                     SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -782,5 +853,26 @@ mod tests {
                 .is_err()
         );
         assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn traced_root_separates_installed_graph_from_actual_route_events() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bindings = ["source", "target"].into_iter().map(|channel| (channel.to_owned(), ChannelBinding {
+            object: Arc::new(Echo(calls.clone())), policy: Arc::new(Allow),
+        })).collect();
+        let definition = definition(FlowMode::RequestScoped);
+        let node = RuntimeNode::build(&definition, bindings, Arc::new(Log::default()), RoutingLimits {
+            max_pending: 8, timeout: Duration::from_secs(2),
+        }).unwrap();
+        let (result, snapshot) = node.executor("source").unwrap().execute_traced(InvocationInput {
+            context: InvocationContext { node_id: definition.node_id, channel_id: "source".into(), invocation_id: "root".into(),
+                correlation_id: None, source: InputOrigin::Local, source_node_id: None, source_channel_id: None, edge_id: None },
+            payload: json!({"value": 1}), expected_digest: None,
+        }).await;
+        assert!(result.is_ok());
+        let snapshot = snapshot.unwrap();
+        assert_eq!(snapshot.graph.unwrap().routes[0].to, "target");
+        assert!(snapshot.events.iter().any(|event| event.channel == "target" && event.from_channel.as_deref() == Some("source")));
     }
 }

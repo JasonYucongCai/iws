@@ -58,6 +58,23 @@ desktop.ini
 # Ignore these project trees while retaining their directory placeholders.
 /IWS_Aresenal/**
 !/IWS_Aresenal/.gitkeep
+!/IWS_Aresenal/IWS_Arsenal_IPP_coordination/
+!/IWS_Aresenal/IWS_Arsenal_IPP_coordination/Cargo.toml
+!/IWS_Aresenal/IWS_Arsenal_IPP_coordination/ipp.node.json
+!/IWS_Aresenal/IWS_Arsenal_IPP_coordination/ready.json
+!/IWS_Aresenal/IWS_Arsenal_IPP_coordination/src/
+!/IWS_Aresenal/IWS_Arsenal_IPP_coordination/src/lib.rs
+!/IWS_Aresenal/OCR_module_arsenal/
+!/IWS_Aresenal/OCR_module_arsenal/_shared_system_and_IPP/
+!/IWS_Aresenal/OCR_module_arsenal/_shared_system_and_IPP/ipp.node.json
+!/IWS_Aresenal/skill_arsenal/
+!/IWS_Aresenal/skill_arsenal/skill_arsenal.md
+!/IWS_Aresenal/skill_arsenal/_shared_system_and_IPP/
+!/IWS_Aresenal/skill_arsenal/_shared_system_and_IPP/ipp.node.json
+!/IWS_Aresenal/skill_arsenal/_methodologies/
+!/IWS_Aresenal/skill_arsenal/_methodologies/README.md
+!/IWS_Aresenal/skill_arsenal/_tools/
+!/IWS_Aresenal/skill_arsenal/_tools/README.md
 /IWS_Kernel/**
 !/IWS_Kernel/.gitkeep
 

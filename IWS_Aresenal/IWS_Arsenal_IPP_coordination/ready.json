@@ -1,0 +1,9 @@
+{
+  "OCR_module_arsenal": "arsenal_ocr",
+  "knowledge_graph": "arsenal_knowledge_graph",
+  "medical_image": "arsenal_medical_image",
+  "multi_agent_constract": "arsenal_multi_agent_construct",
+  "news_monitor": "arsenal_news_monitor",
+  "recursive_improvement": "arsenal_recursive_improvement",
+  "skill_arsenal": "arsenal_skill"
+}

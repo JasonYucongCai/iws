@@ -23,6 +23,7 @@ vi.mock("./api", async (importOriginal) => {
       sendMessage: vi.fn(),
       toolActivity: vi.fn(),
       turnDiagnostics: vi.fn(),
+      arsenalInventory: vi.fn().mockResolvedValue([]),
       cancelTurn: vi.fn(),
       decideTool: vi.fn(),
       automations: vi.fn(),
@@ -229,6 +230,43 @@ describe("session message requests", () => {
     expect(await screen.findByText(messageA.content)).toBeTruthy();
   });
 
+  it("opens recorded incidence for the selected conversation", async () => {
+    vi.mocked(api.turnDiagnostics).mockResolvedValue([{ message_id: "trace-outside-loaded-page", diagnostics: { events: [], incidence: { // iws-incidence session fetch 2026-12-01-22-12
+      IPP_incidence: 42, truncated: false, events: [{ node: "local", channel: "worker", stage: "received", from_channel: "planner", edge: "handoff" }],
+    } } }]);
+    render(<App />);
+    await screen.findByText(messageA.content);
+    fireEvent.click(screen.getByRole("button", { name: "IPP_Incidence" }));
+    const dialog = screen.getByRole("dialog", { name: "IPP Incidence" });
+    expect(await within(dialog).findByText("Incidence 42")).toBeTruthy();
+    expect(within(dialog).getByText("local/worker")).toBeTruthy();
+    expect(within(dialog).getByText("handoff")).toBeTruthy();
+  });
+
+  it("lists unbound Arsenal folders and stages a Skill only after enabling it", async () => {
+    vi.mocked(api.arsenalInventory).mockResolvedValue([{ folder: "draft-arsenal", capability: null, declares_node: false, available: false, enabled: false }]);
+    vi.mocked(api.capabilities).mockResolvedValue([{ id: "arsenal_skill", enabled: false, available: true }]);
+    vi.mocked(api.setCapability).mockResolvedValue([{ id: "arsenal_skill", enabled: true, available: true }]);
+    vi.mocked(api.runCapability).mockResolvedValue({ text: "Draft prepared." });
+    render(<App />);
+    await screen.findByText(messageA.content);
+    fireEvent.click(screen.getByRole("button", { name: "Arsenal" }));
+    expect(await screen.findByText("draft-arsenal")).toBeTruthy();
+    const skillSwitch = screen.getByRole("switch", { name: "Enable Skill" }) as HTMLInputElement; // iws-skill exposure regression 2026-12-01-22-17
+    fireEvent.click(screen.getByRole("button", { name: "Open Skill" }));
+    const dialog = screen.getByRole("dialog", { name: "Skill" });
+    const source = "https://raw.githubusercontent.com/user/repo/0123456789012345678901234567890123456789/SKILL.md";
+    fireEvent.change(within(dialog).getByLabelText("Draft name"), { target: { value: "sample" } });
+    fireEvent.change(within(dialog).getByLabelText("Pinned raw GitHub URL"), { target: { value: source } });
+    const prepare = within(dialog).getByRole("button", { name: "Prepare draft" }) as HTMLButtonElement;
+    expect(prepare.disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole("switch", { name: "Enable Skill staging" }));
+    await waitFor(() => expect(prepare.disabled).toBe(false));
+    fireEvent.click(prepare);
+    await waitFor(() => expect(api.runCapability).toHaveBeenCalledWith("arsenal_skill", JSON.stringify({ name: "sample", source })));
+    expect(skillSwitch.checked).toBe(true); // iws-skill exposure regression 2026-12-01-22-17
+  });
+
   it("opens each newly connected ready arsenal capability", async () => {
     vi.mocked(api.runCapability).mockResolvedValue({ text: "<!doctype html><html><body>News Monitor representation</body></html>" });
     render(<App />);
@@ -236,6 +274,7 @@ describe("session message requests", () => {
     fireEvent.click(screen.getByRole("button", { name: "Arsenal" }));
     const workspaceNav = screen.getByRole("navigation", { name: "Workspace" });
     expect(await screen.findByText("IWS_Aresenal/OCR_module_arsenal")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /open si construct/i })).toBeNull();
 
     for (const [navigation, openButton, title, frameTitle] of [
       ["OCR", "Open OCR", "OCR", ""],
@@ -279,7 +318,13 @@ describe("session message requests", () => {
     await waitFor(() => expect(api.runCapability).toHaveBeenCalledWith("arsenal_knowledge_graph", "search:growth"));
 
     fireEvent.click(screen.getByRole("button", { name: "IWS_SI" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "Utilities" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "SI Construct" }));
+    const verifier = screen.getByRole("switch", { name: "Enable SI Construct verifier" });
+    expect((screen.getByRole("button", { name: "Verify corpora" }) as HTMLButtonElement).disabled).toBe(true);
+    vi.mocked(api.setCapability).mockResolvedValue([{ id: "arsenal_si_construct", enabled: true, available: true }]);
+    fireEvent.click(verifier);
+    await waitFor(() => expect(api.setCapability).toHaveBeenCalledWith("arsenal_si_construct", true));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Verify corpora" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Verify corpora" }));
     await waitFor(() => expect(api.runCapability).toHaveBeenCalledWith("arsenal_si_construct", "verify"));
   });
@@ -288,9 +333,9 @@ describe("session message requests", () => {
     const catalog = {
       protocol: "SL_V3.0.9",
       databases: [
-        { database_key: "SI_CFA/L1_V1", title: "Level I", collection: "SI_CFA", document_count: 84, constructed: false },
         { database_key: "SI_construct/_calabiyau3fold", title: "CalabiYau3fold", collection: "SI_construct", constructed: true },
       ],
+      unavailable_mappings: [{ database_key: "SI_CFA/old", title: "Old map entry" }], // iws-si corpus inventory regression 2026-12-01-22-43
       utilities: [
         { id: "core_basic", name: "Core Basic Reader", operations: ["read", "search"], read_only: true },
         { id: "core_utility", name: "Core Utility", operations: ["inspect", "verify"], read_only: true },
@@ -317,7 +362,8 @@ describe("session message requests", () => {
     render(<App />);
     await screen.findByText(messageA.content);
     fireEvent.click(screen.getByRole("button", { name: "IWS_SI" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "SI Construct" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "SI Construct" }).getAttribute("aria-selected")).toBe("true")); // iws-si automatic Construct regression 2026-12-01-22-30
+    expect(screen.getByText("1 unavailable mappings")).toBeTruthy(); // iws-si corpus inventory regression 2026-12-01-22-43
     fireEvent.click(screen.getByRole("button", { name: /SI_construct\/_calabiyau3fold/ }));
     expect(await screen.findAllByText("CalabiYau3fold")).toHaveLength(2);
 
@@ -428,6 +474,8 @@ describe("session message requests", () => {
   });
 
   it("opens Spear directly and scopes an attached tool to its conversation", async () => {
+    const enabled = [{ id: "spear_catalog", enabled: true, available: true }]; // iws-spear switch regression 2026-12-01-22-43
+    vi.mocked(api.setCapability).mockImplementation(async () => { vi.mocked(api.capabilities).mockResolvedValue(enabled); return enabled; }); // iws-spear switch regression 2026-12-01-22-43
     render(<App />);
     expect(await screen.findByText(messageA.content)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Spear" }));
@@ -437,11 +485,16 @@ describe("session message requests", () => {
       return button;
     }));
     fireEvent.change(screen.getByLabelText("Source catalog"), { target: { value: "global" } });
+    const viewCatalog = screen.getByRole("button", { name: "View catalog" }) as HTMLButtonElement; // iws-spear switch regression 2026-12-01-22-43
+    expect(viewCatalog.disabled).toBe(true); // iws-spear switch regression 2026-12-01-22-43
+    fireEvent.click(screen.getByRole("switch", { name: "Enable Data source catalog" })); // iws-spear switch regression 2026-12-01-22-43
+    await waitFor(() => expect(viewCatalog.disabled).toBe(false)); // iws-spear switch regression 2026-12-01-22-43
     fireEvent.click(screen.getByRole("button", { name: "View catalog" }));
     expect(await screen.findByText("World Bank catalog")).toBeTruthy();
     expect(api.runCapability).toHaveBeenCalledWith("spear_catalog", "global");
     fireEvent.click(screen.getByRole("button", { name: "Open with agent" }));
     expect(screen.getByRole("region", { name: "Spear workbench" })).toBeTruthy();
+    await waitFor(() => expect((screen.getByRole("switch", { name: "Enable Spear workbench" }) as HTMLInputElement).checked).toBe(true)); // iws-spear switch regression 2026-12-01-22-43
     expect((screen.getByRole("combobox", { name: "Source catalog" }) as HTMLSelectElement).value).toBe("global");
     expect(screen.getByRole("region", { name: "Conversation" })).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Choose conversation"), { target: { value: sessionB.session_id } });
@@ -450,6 +503,7 @@ describe("session message requests", () => {
   });
 
   it("fetches only a named public Spear sample and renders its capture report", async () => {
+    vi.mocked(api.capabilities).mockResolvedValue([{ id: "spear_catalog", enabled: true, available: true }]); // iws-spear switch regression 2026-12-01-22-43
     vi.mocked(api.runCapability).mockResolvedValue({ text: "BLS CPI capture report" });
     render(<App />);
     await screen.findByText(messageA.content);
@@ -464,6 +518,17 @@ describe("session message requests", () => {
     );
     expect(await screen.findByText("BLS CPI capture report")).toBeTruthy();
   });
+
+  it("switches to Offline without replaying a failed remote turn", async () => { // iws-chat recovery regression 2026-12-01-22-43
+    vi.mocked(api.runtime).mockResolvedValue({ ...runtime, default_model_profile_id: "remote", model_profiles: [ // iws-chat recovery regression 2026-12-01-22-43
+      { id: "remote", provider: "deepseek", model: "test" }, { id: "offline", provider: "deterministic", model: "offline" }, // iws-chat recovery regression 2026-12-01-22-43
+    ] }); // iws-chat recovery regression 2026-12-01-22-43
+    vi.mocked(api.getMessages).mockResolvedValue([{ ...messageA, outcome: { version: 1, status: "failed", reason_code: "LLM_UNAVAILABLE" } }]); // iws-chat recovery regression 2026-12-01-22-43
+    render(<App />); // iws-chat recovery regression 2026-12-01-22-43
+    fireEvent.click(await screen.findByRole("button", { name: "Use Offline" })); // iws-chat recovery regression 2026-12-01-22-43
+    expect((screen.getByRole("combobox", { name: "Choose backend" }) as HTMLSelectElement).value).toBe("offline"); // iws-chat recovery regression 2026-12-01-22-43
+    expect(api.sendMessage).not.toHaveBeenCalled(); // iws-chat recovery regression 2026-12-01-22-43
+  }); // iws-chat recovery regression 2026-12-01-22-43
 
   it("approves the pending manual tool call and shows the OCR result for that session", async () => {
     const send = deferred<TurnEnvelope>();

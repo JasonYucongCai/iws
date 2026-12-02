@@ -181,6 +181,18 @@ impl SqliteAuditStore {
 
 #[async_trait]
 impl AuditStore for SqliteAuditStore {
+    async fn reserve_incidence(&self) -> Result<iws_ipp_incidence::Incidence, AuditFault> { // iws-incidence durable allocation 2026-12-01-22-14
+        let number = self.worker_job(true, |connection| { // iws-incidence durable allocation 2026-12-01-22-14
+            connection.query_row( // iws-incidence durable allocation 2026-12-01-22-14
+                "INSERT INTO ipp_incidence_sequence (singleton, last_reserved) VALUES (1, 1000000000000)
+                 ON CONFLICT(singleton) DO UPDATE SET last_reserved = last_reserved + 1
+                 WHERE last_reserved < 9007199254740991 RETURNING last_reserved", // iws-incidence durable allocation 2026-12-01-22-14
+                [], |row| row.get::<_, i64>(0), // iws-incidence durable allocation 2026-12-01-22-14
+            ).map_err(|_| HistoryError::Unavailable) // iws-incidence durable allocation 2026-12-01-22-14
+        }).await.map_err(|_| AuditFault::Unavailable)?; // iws-incidence durable allocation 2026-12-01-22-14
+        u64::try_from(number).ok().and_then(iws_ipp_incidence::Incidence::from_reserved_number).ok_or(AuditFault::Unavailable) // iws-incidence durable allocation 2026-12-01-22-14
+    } // iws-incidence durable allocation 2026-12-01-22-14
+
     async fn append(&self, event: AuditEvent) -> Result<AuditReceipt, AuditFault> {
         let (response_sender, response_receiver) = oneshot::channel();
         self.sender
@@ -338,7 +350,14 @@ fn run_worker(
 }
 
 fn open_connection(path: &Path) -> Result<Connection, AuditStoreOpenError> {
-    open_database(path, false)
+    let connection = open_database(path, false)?; // iws-incidence durable allocation 2026-12-01-22-14
+    connection.execute_batch( // iws-incidence durable allocation 2026-12-01-22-14
+        "CREATE TABLE IF NOT EXISTS ipp_incidence_sequence (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            last_reserved INTEGER NOT NULL CHECK (last_reserved BETWEEN 1000000000000 AND 9007199254740991)
+        )", // iws-incidence durable allocation 2026-12-01-22-14
+    ).map_err(|error| AuditStoreOpenError::Migration(error.to_string()))?; // iws-incidence durable allocation 2026-12-01-22-14
+    Ok(connection) // iws-incidence durable allocation 2026-12-01-22-14
 }
 
 fn open_database(path: &Path, split: bool) -> Result<Connection, AuditStoreOpenError> {
@@ -1102,8 +1121,26 @@ mod tests {
 
     use super::{AuditStoreError, SqliteAuditStore};
 
+    #[tokio::test] // iws-incidence restart regression 2026-12-01-22-17
+    async fn incidence_reservations_survive_reopen_and_enter_the_audit_chain() { // iws-incidence restart regression 2026-12-01-22-17
+        let directory = tempfile::tempdir().unwrap(); // iws-incidence restart regression 2026-12-01-22-17
+        let path = directory.path().join("profile.sqlite3"); // iws-incidence restart regression 2026-12-01-22-17
+        let first = SqliteAuditStore::open(&path).await.unwrap(); // iws-incidence restart regression 2026-12-01-22-17
+        let first_number = first.reserve_incidence().await.unwrap().id().number(); // iws-incidence restart regression 2026-12-01-22-17
+        let mut first_event = event("first"); // iws-incidence restart regression 2026-12-01-22-17
+        first_event.incidence_number = Some(first_number); // iws-incidence restart regression 2026-12-01-22-17
+        first.append(first_event).await.unwrap(); // iws-incidence restart regression 2026-12-01-22-17
+        drop(first); // iws-incidence restart regression 2026-12-01-22-17
+        let second = SqliteAuditStore::open(&path).await.unwrap(); // iws-incidence restart regression 2026-12-01-22-17
+        assert_eq!(second.reserve_incidence().await.unwrap().id().number(), first_number + 1); // iws-incidence restart regression 2026-12-01-22-17
+        assert_eq!(second.verify_chain().await.unwrap().sequence, 1); // iws-incidence restart regression 2026-12-01-22-17
+        let serialized: Vec<u8> = rusqlite::Connection::open(path).unwrap().query_row("SELECT event_json FROM audit_events", [], |row| row.get(0)).unwrap(); // iws-incidence restart regression 2026-12-01-22-17
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&serialized).unwrap()["IPP_incidence"], first_number); // iws-incidence restart regression 2026-12-01-22-17
+    } // iws-incidence restart regression 2026-12-01-22-17
+
     fn event(invocation_id: &str) -> AuditEvent {
         AuditEvent {
+            incidence_number: None, // iws-incidence legacy audit fixture 2026-12-01-22-16
             event_id: format!("{invocation_id}:prepared"),
             node_id: "node".to_owned(),
             channel_id: "channel".to_owned(),
