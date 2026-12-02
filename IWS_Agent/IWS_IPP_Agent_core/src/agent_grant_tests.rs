@@ -9,7 +9,9 @@ use iws_agent_tools::{ReplayPolicy, ToolDescriptor, ToolFault, ToolProvider}; //
 use iws_agentic::manifest::{ReplayPolicy as ManifestReplay, ToolContract, UntrustedInputKind}; // iws-agent declare tool results untrusted in fixtures 2026-12-02-15-02
 use iws_ipp_runtime::authorization::{ // iws-agent exercise Executor-scoped grants without granting new tools 2026-12-02-15-02
     AuthorizationRequest, BranchPath, EffectReservation, GrantDecision, GrantDecisionEvidence, // iws-agent inspect scoped grant decisions and reservations 2026-12-02-15-02
+    GrantFault, // iws-agent verify root grants are removed after final settlement 2026-12-02-15-41
     GrantHandle, GrantLevel, GrantOperation, GrantPolicyGuard, GrantSpec, IncidenceId, // iws-agent bind and inspect per-incidence roots 2026-12-02-15-02
+    IncidencePin, // iws-agent forward detached-route lifetime through the test policy 2026-12-02-15-41
     PolicyInvocation, ResourcePath, // iws-agent use the runtime's structured policy scope 2026-12-02-15-02
 }; // iws-agent finish grant test imports 2026-12-02-15-02
 use iws_ipp_runtime::executor::{Executor, ExecutorConfig}; // iws-agent invoke AgentObjects through the real Executor boundary 2026-12-02-15-02
@@ -85,6 +87,7 @@ impl ToolProvider for GrantToolProvider { // iws-agent expose one deterministic 
 struct GrantBackend { // iws-agent script one tool proposal and one final response per turn 2026-12-02-15-02
     tool_call: Option<ToolCall>, // iws-agent choose an allowed or undeclared model proposal 2026-12-02-15-02
     final_content: String, // iws-agent give each interleaved run distinct completion text 2026-12-02-15-02
+    fail_first_round: bool, // iws-agent inject a typed local model-provider fault 2026-12-02-15-41
     rounds: AtomicUsize, // iws-agent advance deterministic responses per Agent turn 2026-12-02-15-02
     conversations: Mutex<Vec<Vec<TurnMessage>>>, // iws-agent capture result ownership by model round 2026-12-02-15-02
     prompts: Mutex<Vec<Vec<String>>>, // iws-agent inspect prompt data for protected incidence leakage 2026-12-02-15-02
@@ -116,6 +119,7 @@ impl ModelBackend for GrantBackend { // iws-agent use only local scripted respon
 
     async fn complete_turn(&self, turn: ModelTurn) -> Result<TurnResponse, ModelFault> { // iws-agent return one proposal and its matching continuation 2026-12-02-15-02
         let round = self.rounds.fetch_add(1, Ordering::SeqCst); // iws-agent assign a deterministic round number 2026-12-02-15-02
+        if self.fail_first_round && round == 0 { return Err(ModelFault::InvalidRequest("scripted provider fault".to_owned())); } // iws-agent surface a provider fault before any tool effect 2026-12-02-15-41
         self.conversations.lock().expect("conversation lock").push(turn.conversation.clone()); // iws-agent capture each run's own tool result 2026-12-02-15-02
         self.prompts.lock().expect("prompt lock").push(turn.request.messages.iter().map(|segment| segment.text.clone()).collect()); // iws-agent record prompt text for protected-ID checks 2026-12-02-15-02
         let (content, tool_calls) = if round == 0 { // iws-agent propose the tool only on the first round 2026-12-02-15-02
@@ -254,6 +258,17 @@ impl PolicyGuard for CapturingGrantPolicy { // iws-agent add only test observabi
         self.inner.authorize_request(invocation).await // iws-agent preserve production decision and evidence 2026-12-02-15-02
     } // iws-agent finish scoped authorization forwarding 2026-12-02-15-02
 
+    fn pin_incidence(&self, incidence: IncidenceId) -> Result<Option<IncidencePin>, PolicyFault> { // iws-agent forward route lifetime to the production grant manager 2026-12-02-15-41
+        self.inner.retain_incidence(incidence).map(Some).map_err(|fault| match fault { // iws-agent retain only the admitted root's route lease 2026-12-02-15-41
+            GrantFault::Unavailable => PolicyFault::Unavailable, // iws-agent preserve grant-state service failures 2026-12-02-15-41
+            _ => PolicyFault::Denied, // iws-agent fail closed on invalid or closed route grants 2026-12-02-15-41
+        }) // iws-agent finish route-pin fault mapping 2026-12-02-15-41
+    } // iws-agent finish route-pin forwarding 2026-12-02-15-41
+
+    fn finish_incidence(&self, incidence: IncidenceId) { // iws-agent forward root lifecycle to the production grant manager 2026-12-02-15-41
+        self.inner.finish_incidence(incidence); // iws-agent request deferred cleanup after the root settles 2026-12-02-15-41
+    } // iws-agent finish root lifecycle forwarding 2026-12-02-15-41
+
     fn reserve_agent_tool_effect(&self, incidence: IncidenceId, request: AuthorizationRequest, cost: u64) -> Result<Option<EffectReservation>, PolicyFault> { // iws-agent keep reservations in the current incidence root 2026-12-02-15-02
         self.inner.reserve_agent_tool_effect(incidence, request, cost) // iws-agent use the production atomic budget reservation 2026-12-02-15-02
     } // iws-agent finish effect reservation forwarding 2026-12-02-15-02
@@ -371,6 +386,7 @@ fn backend(label: &str, tool_id: &str, final_content: &str) -> Arc<GrantBackend>
     Arc::new(GrantBackend { // iws-agent allocate fresh per-run response state 2026-12-02-15-02
         tool_call: Some(tool_call(label, tool_id)), // iws-agent propose the requested tool with run-specific arguments 2026-12-02-15-02
         final_content: final_content.to_owned(), // iws-agent keep final response ownership distinguishable 2026-12-02-15-02
+        fail_first_round: false, // iws-agent keep ordinary scripted model runs successful 2026-12-02-15-41
         rounds: AtomicUsize::new(0), // iws-agent start at the first scripted round 2026-12-02-15-02
         conversations: Mutex::new(Vec::new()), // iws-agent capture this run's own continuation 2026-12-02-15-02
         prompts: Mutex::new(Vec::new()), // iws-agent capture prompt segments without external logging 2026-12-02-15-02
@@ -412,12 +428,52 @@ async fn executor_grant_pins_allowed_tool_effect_until_provider_settlement() { /
     assert_eq!(allow_event.incidence_number, Some(snapshot.id.number())); // iws-agent verify grant evidence uses the admitted incidence 2026-12-02-15-02
     let protected_id = snapshot.id.number().to_string(); // iws-agent retain the private ID only inside the test 2026-12-02-15-02
     assert!(!backend.prompts().iter().flatten().any(|text| text.contains(&protected_id) || text.contains("IPP_incidence"))); // iws-agent prove protected identity stays out of prompts 2026-12-02-15-02
-    let settled_budget = policy.inner.budget_snapshot(&policy.root_for("allowed")).expect("settled root budget"); // iws-agent inspect the same opaque grant after provider completion 2026-12-02-15-02
-    assert_eq!(settled_budget.active_effects, 0); // iws-agent prove the effect lease releases after settlement 2026-12-02-15-02
+    assert_eq!(policy.inner.root_handle(snapshot.id).err(), Some(GrantFault::UnknownGrant)); // iws-agent prove the settled Agent root grant is automatically removed 2026-12-02-15-41
     assert_eq!(provider.calls().len(), 1); // iws-agent prove the allowed tool dispatches exactly once 2026-12-02-15-02
     assert!(provider.calls().iter().all(|(_, _, arguments)| arguments.get("IPP_incidence").is_none())); // iws-agent prove protected identity stays out of tool JSON 2026-12-02-15-02
     assert_eq!(tool_result(&backend), r#"{"label":"allowed"}"#); // iws-agent prove the result returns to its originating turn 2026-12-02-15-02
 } // iws-agent finish allowed effect lease regression 2026-12-02-15-02
+
+#[tokio::test] // iws-agent verify root cleanup after a typed model-provider failure 2026-12-02-15-41
+async fn model_provider_fault_releases_admitted_root_grant() { // iws-agent cover Agent failure settlement under the real Executor 2026-12-02-15-41
+    let provider = Arc::new(GrantToolProvider::new(None, None, None)); // iws-agent keep tool dispatch local and observable 2026-12-02-15-50
+    let audit = Arc::new(GrantAudit::default()); // iws-agent preserve the required failure audit path 2026-12-02-15-50
+    let policy = CapturingGrantPolicy::new(1); // iws-agent bind one finite root grant 2026-12-02-15-50
+    let mut backend = backend("model-fault", TOOL_ID, "unused"); // iws-agent start with the deterministic model fixture 2026-12-02-15-50
+    Arc::get_mut(&mut backend).expect("backend is uniquely owned").fail_first_round = true; // iws-agent fail before proposing a tool effect 2026-12-02-15-50
+    let agent = make_agent(provider.clone(), backend, audit.clone(), true, None); // iws-agent bind the manifested tool without dispatching it 2026-12-02-15-50
+    let executor = make_executor(agent, policy.clone(), audit.clone()); // iws-agent execute through root grant admission 2026-12-02-15-50
+    let (result, snapshot) = executor.execute_traced(input("turn", "model-fault", "inspect")).await; // iws-agent settle the provider fault through IPP 2026-12-02-15-50
+    assert!(result.is_err()); // iws-agent preserve the typed model failure 2026-12-02-15-50
+    let snapshot = snapshot.expect("admitted root snapshot"); // iws-agent recover the Executor-assigned root identity 2026-12-02-15-50
+    assert_eq!(policy.inner.root_handle(snapshot.id).err(), Some(GrantFault::UnknownGrant)); // iws-agent prove failed Agent runs release their root 2026-12-02-15-50
+} // iws-agent finish provider-fault grant cleanup regression 2026-12-02-15-41
+
+#[tokio::test] // iws-agent verify timeout drops active Agent effects before root reclamation 2026-12-02-15-41
+async fn timed_out_tool_future_releases_root_after_active_effect_drops() { // iws-agent exercise in-flight provider timeout cleanup 2026-12-02-15-41
+    let started = Arc::new(Notify::new()); // iws-agent observe when the effect lease is committed 2026-12-02-15-50
+    let release = Arc::new(Notify::new()); // iws-agent keep the local provider pending through timeout 2026-12-02-15-50
+    let provider = Arc::new(GrantToolProvider::new(Some("tool-timeout"), Some(started.clone()), Some(release))); // iws-agent gate one declared tool call 2026-12-02-15-50
+    let audit = Arc::new(GrantAudit::default()); // iws-agent retain bounded policy and outcome evidence 2026-12-02-15-50
+    let policy = CapturingGrantPolicy::new(1); // iws-agent scope the one effect to this admitted root 2026-12-02-15-50
+    let backend = backend("tool-timeout", TOOL_ID, "unused"); // iws-agent script the allowed tool proposal 2026-12-02-15-50
+    let agent = make_agent(provider, backend, audit.clone(), true, None); // iws-agent bind the real Agent control loop 2026-12-02-15-50
+    let executor = make_executor(agent, policy.clone(), audit); // iws-agent bind root cleanup to Executor completion 2026-12-02-15-50
+    let (timed_out, active_effects) = tokio::time::timeout(Duration::from_secs(2), async { // iws-agent bound the deterministic setup wait 2026-12-02-15-50
+        let execution = executor.execute_traced(input("turn", "tool-timeout", "inspect")); // iws-agent retain the execution future for cancellation 2026-12-02-15-50
+        tokio::pin!(execution); // iws-agent keep the future movable only through its pinned handle 2026-12-02-15-50
+        tokio::select! { // iws-agent wait for dispatch without hiding an early completion 2026-12-02-15-50
+            _ = started.notified() => {}, // iws-agent continue once the provider holds the committed effect 2026-12-02-15-50
+            _ = &mut execution => panic!("provider call completed before the timeout fixture"), // iws-agent reject an invalid timing fixture 2026-12-02-15-50
+        } // iws-agent finish the controlled provider-wait selection 2026-12-02-15-50
+        let active_effects = policy.budget_for("tool-timeout").active_effects; // iws-agent snapshot the still-running effect 2026-12-02-15-50
+        let timed_out = tokio::time::timeout(Duration::from_millis(10), &mut execution).await.is_err(); // iws-agent cancel the held execution through a real timeout 2026-12-02-15-50
+        (timed_out, active_effects) // iws-agent return evidence after the pinned future is dropped 2026-12-02-15-50
+    }).await.expect("provider dispatch reached the controlled wait"); // iws-agent fail if the local path never reaches its effect 2026-12-02-15-50
+    assert!(timed_out); // iws-agent prove the running provider call exceeded the test deadline 2026-12-02-15-50
+    assert_eq!(active_effects, 1); // iws-agent prove the grant remained pinned before cancellation 2026-12-02-15-50
+    assert_eq!(policy.inner.budget_snapshot(&policy.root_for("tool-timeout")).err(), Some(GrantFault::UnknownGrant)); // iws-agent prove cancellation drops the effect before root cleanup 2026-12-02-15-50
+} // iws-agent finish timed-out effect cleanup regression 2026-12-02-15-41
 
 #[tokio::test] // iws-agent verify revocation at the tool-effect boundary 2026-12-02-15-02
 async fn revoked_executor_grant_withholds_tool_dispatch() { // iws-agent ensure a revoked root cannot authorize a provider call 2026-12-02-15-02
@@ -437,10 +493,7 @@ async fn revoked_executor_grant_withholds_tool_dispatch() { // iws-agent ensure 
     assert_eq!(denied.stage, AuditStage::PolicyDenied); // iws-agent keep denial distinct from provider execution 2026-12-02-15-02
     assert_eq!(denied.policy_evidence.as_ref().unwrap().reason_code.as_deref(), Some("revoked")); // iws-agent confirm ancestor revocation is rechecked at use 2026-12-02-15-02
     assert_eq!(denied.incidence_number, Some(snapshot.id.number())); // iws-agent prevent a sibling root's grant from authorizing this call 2026-12-02-15-02
-    let denied_budget = policy.budget_for("revoked"); // iws-agent inspect the refunded uncommitted reservation 2026-12-02-15-02
-    assert_eq!(denied_budget.reserved_effects, 0); // iws-agent release the reservation after failed commit 2026-12-02-15-02
-    assert_eq!(denied_budget.active_effects, 0); // iws-agent confirm no provider effect remained in flight 2026-12-02-15-02
-    assert_eq!(denied_budget.spent, 0); // iws-agent prove a revoked effect does not consume budget 2026-12-02-15-02
+    assert_eq!(policy.inner.root_handle(snapshot.id).err(), Some(GrantFault::UnknownGrant)); // iws-agent prove failed grant commit refunds and closes the root 2026-12-02-15-41
 } // iws-agent finish revoked-grant regression 2026-12-02-15-02
 
 #[tokio::test] // iws-agent verify cancellation while grant evidence is persisted 2026-12-02-15-02
@@ -457,10 +510,7 @@ async fn cancellation_during_grant_audit_releases_uncommitted_effect() { // iws-
     assert!(execution.0.is_err()); // iws-agent preserve the cancelled Executor outcome 2026-12-02-15-02
     assert_eq!(control.state(), WorkflowState::Cancelled); // iws-agent settle local control as cancelled 2026-12-02-15-02
     assert!(provider.calls().is_empty()); // iws-agent prove cancellation prevents provider dispatch 2026-12-02-15-02
-    let budget = policy.budget_for("cancelled"); // iws-agent inspect the run-private reservation after drop 2026-12-02-15-02
-    assert_eq!(budget.reserved_effects, 0); // iws-agent refund the uncommitted effect reservation 2026-12-02-15-02
-    assert_eq!(budget.active_effects, 0); // iws-agent prove no provider effect remains pinned 2026-12-02-15-02
-    assert_eq!(budget.spent, 0); // iws-agent do not charge a tool effect that never dispatched 2026-12-02-15-02
+    assert_eq!(policy.inner.budget_snapshot(&policy.root_for("cancelled")).err(), Some(GrantFault::UnknownGrant)); // iws-agent prove cancellation refunds and closes the settled root grant 2026-12-02-15-41
 } // iws-agent finish cancellation reservation regression 2026-12-02-15-02
 
 #[tokio::test] // iws-agent verify undeclared proposals never receive a grant reservation 2026-12-02-15-02
@@ -474,7 +524,7 @@ async fn undeclared_tool_proposal_never_reserves_or_dispatches() { // iws-agent 
     let (result, _snapshot) = executor.execute_traced(input("turn", "undeclared", "inspect")).await; // iws-agent execute the proposal under a real root grant 2026-12-02-15-02
     assert!(result.is_err()); // iws-agent reject the unmanifested tool call 2026-12-02-15-02
     assert!(provider.calls().is_empty()); // iws-agent prove the undeclared call makes zero provider calls 2026-12-02-15-02
-    assert_eq!(policy.budget_for("undeclared").spent, 0); // iws-agent prove no effect reservation was spent 2026-12-02-15-02
+    assert_eq!(policy.inner.budget_snapshot(&policy.root_for("undeclared")).err(), Some(GrantFault::UnknownGrant)); // iws-agent prove the no-effect root is reclaimed after rejection 2026-12-02-15-41
     assert!(!audit.ipp_events().iter().any(|event| event.detail_code.as_deref() == Some("IPP_AGENT_TOOL_GRANT_ALLOWED"))); // iws-agent prove prompt text cannot create a grant-bound offer 2026-12-02-15-02
 } // iws-agent finish undeclared proposal regression 2026-12-02-15-02
 
@@ -501,7 +551,6 @@ async fn interleaved_agent_roots_keep_tool_grants_and_results_separate() { // iw
     assert_eq!(provider.calls()[0].0, "run-b"); // iws-agent prove dispatch retains B's provider scope 2026-12-02-15-02
     assert_eq!(provider.calls()[0].2["label"], "run-b"); // iws-agent prove A's arguments did not replace B's request 2026-12-02-15-02
     assert_eq!(tool_result(&backend_a), r#"{"error":"AGENT_TOOL_NOT_AUTHORIZED"}"#); // iws-agent route denial only to A's same-call continuation 2026-12-02-15-02
-    assert_eq!(policy.budget_for("run-a").spent, 0); // iws-agent keep A's denied budget unspent 2026-12-02-15-02
     assert_eq!(policy.budget_for("run-b").active_effects, 1); // iws-agent keep B's in-flight lease alive during A's settlement 2026-12-02-15-02
     release.notify_one(); // iws-agent settle B after A completes 2026-12-02-15-02
     let (result_b, snapshot_b) = task_b.await.expect("B Executor task joins"); // iws-agent await B's independent result 2026-12-02-15-02
@@ -510,11 +559,9 @@ async fn interleaved_agent_roots_keep_tool_grants_and_results_separate() { // iw
     let snapshot_a = snapshot_a.expect("A root snapshot"); // iws-agent retrieve A's Executor-assigned incidence 2026-12-02-15-02
     let snapshot_b = snapshot_b.expect("B root snapshot"); // iws-agent retrieve B's Executor-assigned incidence 2026-12-02-15-02
     assert_ne!(snapshot_a.id.number(), snapshot_b.id.number()); // iws-agent prove reused local IDs still identify separate roots 2026-12-02-15-02
-    assert_eq!(policy.budget_for("run-b").active_effects, 0); // iws-agent release B's effect pin only after provider settlement 2026-12-02-15-02
-    assert_eq!(policy.budget_for("run-b").spent, 1); // iws-agent charge B's successful tool effect exactly once 2026-12-02-15-02
     let allow = audit.ipp_events().into_iter().find(|event| event.detail_code.as_deref() == Some("IPP_AGENT_TOOL_GRANT_ALLOWED")).expect("B grant event"); // iws-agent retain B's scoped allow evidence 2026-12-02-15-02
     assert_eq!(allow.incidence_number, Some(snapshot_b.id.number())); // iws-agent bind B's tool grant to B's root only 2026-12-02-15-02
     assert!(!provider.calls().iter().any(|call| call.2["label"] == "run-a")); // iws-agent prove A cannot borrow B's live reservation 2026-12-02-15-02
-    policy.inner.release_incidence(snapshot_a.id).expect("release settled A root"); // iws-agent clean up A after its denied effect settles 2026-12-02-15-02
-    policy.inner.release_incidence(snapshot_b.id).expect("release settled B root"); // iws-agent clean up B after its provider result settles 2026-12-02-15-02
+    assert_eq!(policy.inner.root_handle(snapshot_a.id).err(), Some(GrantFault::UnknownGrant)); // iws-agent prove the denied A root was automatically released 2026-12-02-15-41
+    assert_eq!(policy.inner.root_handle(snapshot_b.id).err(), Some(GrantFault::UnknownGrant)); // iws-agent prove B's grant closed only after its effect settled 2026-12-02-15-41
 } // iws-agent finish cross-run grant and result isolation regression 2026-12-02-15-02

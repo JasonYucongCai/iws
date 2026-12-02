@@ -296,6 +296,15 @@ pub trait PolicyGuard: Send + Sync {
         Ok(()) // iws-ipp preserve existing policy behavior 2026-12-02-12-27
     } // iws-ipp finish the default root-grant hook 2026-12-02-12-27
 
+    fn pin_incidence( // iws-ipp retain root authority for an admitted detached route 2026-12-02-15-41
+        &self, // iws-ipp retain the policy guard receiver 2026-12-02-15-41
+        _incidence: iws_ipp_incidence::IncidenceId, // iws-ipp use only Executor-assigned flow identity 2026-12-02-15-41
+    ) -> Result<Option<crate::authorization::IncidencePin>, PolicyFault> { // iws-ipp keep route pins optional for legacy guards 2026-12-02-15-41
+        Ok(None) // iws-ipp preserve legacy policy behavior without synthetic pins 2026-12-02-15-41
+    } // iws-ipp finish the compatible route-pin hook 2026-12-02-15-41
+
+    fn finish_incidence(&self, _incidence: iws_ipp_incidence::IncidenceId) {} // iws-ipp close grants when a root Executor finishes 2026-12-02-15-41
+
     async fn authorize_request( // iws-ipp add scoped authorization while retaining the legacy adapter 2026-12-02-12-27
         &self, // iws-ipp retain the policy guard receiver 2026-12-02-12-27
         invocation: &crate::authorization::PolicyInvocation<'_>, // iws-ipp pass trusted Executor context to grant policy 2026-12-02-12-27

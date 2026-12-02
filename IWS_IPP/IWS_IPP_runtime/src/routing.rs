@@ -10,9 +10,10 @@ use serde_json::Value;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::authorization::IncidencePin; // iws-ipp retain grant authority through asynchronous route settlement 2026-12-02-15-41
 use crate::executor::{ACTIVE_OBJECT_CALL, ExecuteFault, Executor, ExecutorConfig};
 use crate::ports::{
-    AuditEvent, AuditStage, AuditStore, DispatchFault, OutputDispatcher, PolicyGuard,
+    AuditEvent, AuditStage, AuditStore, DispatchFault, OutputDispatcher, PolicyFault, PolicyGuard, // iws-ipp map pin failures at route admission 2026-12-02-15-41
     ProcessingObject,
 };
 use crate::records::{
@@ -190,9 +191,11 @@ impl RuntimeNode {
             let binding = bindings
                 .remove(&channel.channel_id)
                 .ok_or(ConstructionError::MissingBinding)?;
+            let route_policy = Arc::clone(&binding.policy); // iws-ipp pin each route with its source Executor policy 2026-12-02-15-41
             let dispatcher = Arc::new(RoutingDispatcher {
                 router: Arc::clone(&router),
                 source_channel: channel.channel_id.clone(),
+                policy: route_policy, // iws-ipp keep grant lifecycle bound to the dispatching channel 2026-12-02-15-41
                 routes: edges
                     .iter()
                     .filter(|edge| edge.from.channel_id == channel.channel_id)
@@ -317,6 +320,7 @@ struct RouterState {
 struct PendingRoute {
     router: Arc<RouterState>,
     key: RouteKey,
+    _incidence_pin: Option<IncidencePin>, // iws-ipp hold grant authority until this route settles 2026-12-02-15-41
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -338,6 +342,7 @@ impl Drop for PendingRoute {
 struct RoutingDispatcher {
     router: Arc<RouterState>,
     source_channel: String,
+    policy: Arc<dyn PolicyGuard>, // iws-ipp retain the source policy for route lifetime checks 2026-12-02-15-41
     routes: Vec<InternalEdge>,
 }
 
@@ -367,6 +372,10 @@ impl OutputDispatcher for RoutingDispatcher {
             let permit = Arc::clone(&self.router.capacity)
                 .try_acquire_owned()
                 .map_err(|_| DispatchFault::Rejected)?;
+            let incidence_pin = self.policy.pin_incidence(message.incidence.id()).map_err(|fault| match fault { // iws-ipp pin admitted authority before scheduling a route 2026-12-02-15-41
+                PolicyFault::Unavailable => DispatchFault::Unavailable, // iws-ipp surface unavailable grant state as a dispatch failure 2026-12-02-15-41
+                PolicyFault::Denied | PolicyFault::GrantDenied(_) => DispatchFault::Rejected, // iws-ipp reject routing without a live incidence grant 2026-12-02-15-41
+            })?; // iws-ipp require the route pin before pending-state publication 2026-12-02-15-41
             let key = RouteKey {
                 incidence: message.incidence.id(),
                 channel_id: message.context.channel_id.clone(),
@@ -386,6 +395,7 @@ impl OutputDispatcher for RoutingDispatcher {
             let pending = PendingRoute {
                 router: Arc::clone(&self.router),
                 key,
+                _incidence_pin: incidence_pin, // iws-ipp transfer route lifetime to the pending attempt 2026-12-02-15-41
             };
             self.router
                 .event(&message.context, message.incidence.id(), edge, AuditStage::RouteAccepted) // iws-incidence route audit 2026-12-01-22-16
@@ -625,6 +635,7 @@ fn validate_acyclic(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::authorization::{BranchPath, GrantLevel, GrantOperation, GrantPolicyGuard, GrantSpec, ResourcePath}; // iws-ipp exercise grant lifetime through routed continuations 2026-12-02-15-41
     use crate::ports::{AuditEvent, AuditFault, AuditReceipt, ObjectFault, PolicyFault}; // iws-ipp record offline route provenance 2026-12-02-03-53
     use crate::records::{IncidenceRoutingMetadata, ObjectRequest}; // iws-ipp exercise typed peer routing headers in local tests 2026-12-02-05-13
     use iws_ipp::topology::Endpoint;
@@ -651,6 +662,18 @@ mod tests {
             Ok(())
         }
     }
+
+    fn lifecycle_policy() -> Arc<GrantPolicyGuard> { // iws-ipp build one shared local grant policy for both route endpoints 2026-12-02-15-41
+        let policy = GrantSpec::new( // iws-ipp authorize the two declared channels and their route continuations 2026-12-02-15-41
+            GrantLevel::Manage, // iws-ipp allow only the locally declared invocation/dispatch operations 2026-12-02-15-41
+            [GrantOperation::View, GrantOperation::Invoke, GrantOperation::Dispatch, GrantOperation::SetRoutes, GrantOperation::Delegate], // iws-ipp keep all authority explicit 2026-12-02-15-41
+            [ResourcePath::new(["channel"]).unwrap()], // iws-ipp scope the fixture to its channels 2026-12-02-15-41
+            BranchPath::root(), // iws-ipp keep this offline route in the root branch 2026-12-02-15-41
+            None, // iws-ipp omit an unnecessary test expiry 2026-12-02-15-41
+            None, // iws-ipp omit an unnecessary test budget 2026-12-02-15-41
+        ).unwrap(); // iws-ipp require a valid bounded local policy 2026-12-02-15-41
+        Arc::new(GrantPolicyGuard::new(policy.clone(), policy).unwrap()) // iws-ipp share root grants across the two route Executors 2026-12-02-15-41
+    } // iws-ipp finish shared lifecycle policy fixture 2026-12-02-15-41
     struct Echo(Arc<Mutex<Vec<String>>>);
     #[async_trait]
     impl ProcessingObject for Echo {
@@ -827,14 +850,15 @@ mod tests {
             let started = Arc::new(tokio::sync::Notify::new()); // iws-ipp observe target admission without polling 2026-12-02-06-52
             let release = Arc::new(tokio::sync::Notify::new()); // iws-ipp hold target completion until assertions finish 2026-12-02-06-52
             let calls = Arc::new(Mutex::new(Vec::<String>::new())); // iws-ipp count guarded source and callback invocations 2026-12-02-06-52
+            let policy = lifecycle_policy(); // iws-ipp share the same root grant across routed channels 2026-12-02-15-41
             let bindings = BTreeMap::from([ // iws-ipp build fresh isolated bindings for each mode 2026-12-02-06-52
                 ("source".to_owned(), ChannelBinding { // iws-ipp bind the source channel 2026-12-02-06-52
                     object: Arc::new(Echo(Arc::clone(&calls))), // iws-ipp record source and guarded callback calls 2026-12-02-06-52
-                    policy: Arc::new(Allow), // iws-ipp keep source authorization deterministic 2026-12-02-06-52
+                    policy: policy.clone(), // iws-ipp keep source authorization and route pinning on one manager 2026-12-02-15-41
                 }), // iws-ipp finish source binding 2026-12-02-06-52
                 ("target".to_owned(), ChannelBinding { // iws-ipp bind the delayed target channel 2026-12-02-06-52
                     object: Arc::new(Controlled { started: started.clone(), release: release.clone() }), // iws-ipp hold target completion under test control 2026-12-02-06-52
-                    policy: Arc::new(Allow), // iws-ipp keep target authorization deterministic 2026-12-02-06-52
+                    policy: policy.clone(), // iws-ipp keep the routed continuation in the same grant domain 2026-12-02-15-41
                 }), // iws-ipp finish target binding 2026-12-02-06-52
             ]); // iws-ipp finish the mode-specific binding map 2026-12-02-06-52
             let audit = Arc::new(Log::default()); // iws-ipp observe route terminal stages for this mode 2026-12-02-06-52
@@ -845,19 +869,36 @@ mod tests {
                 RoutingLimits { max_pending: 8, timeout: Duration::from_secs(2) }, // iws-ipp bound pending work and the test deadline 2026-12-02-06-52
             ) // iws-ipp finish runtime construction 2026-12-02-06-52
             .unwrap(); // iws-ipp require the supported mode to construct 2026-12-02-06-52
-            let result = tokio::time::timeout( // iws-ipp require source admission to return before target release 2026-12-02-06-52
+            let source = node.executor("source").unwrap(); // iws-ipp inspect root grant lifetime after dispatch acceptance 2026-12-02-15-41
+            let (result, snapshot) = tokio::time::timeout( // iws-ipp require source admission to return before target release 2026-12-02-06-52
                 Duration::from_secs(1), // iws-ipp bound the detached-return assertion 2026-12-02-06-52
-                node.invoke("source", format!("root:{mode:?}"), None, json!({"wait": true})), // iws-ipp dispatch a target request that remains pending 2026-12-02-06-52
+                source.execute_traced(InvocationInput { // iws-ipp capture the admitted root identity without putting it in the payload 2026-12-02-15-41
+                    context: InvocationContext { // iws-ipp construct only the local root's public invocation context 2026-12-02-15-41
+                        node_id: node.node_id.clone(), // iws-ipp use the validated RuntimeNode identity 2026-12-02-15-41
+                        channel_id: "source".to_owned(), // iws-ipp address the source Executor 2026-12-02-15-41
+                        invocation_id: format!("root:{mode:?}"), // iws-ipp keep local test invocation IDs distinct per mode 2026-12-02-15-41
+                        correlation_id: None, // iws-ipp avoid unrelated correlation state 2026-12-02-15-41
+                        source: InputOrigin::Local, // iws-ipp admit a local test root 2026-12-02-15-41
+                        source_node_id: None, // iws-ipp avoid claiming a foreign node 2026-12-02-15-41
+                        source_channel_id: None, // iws-ipp avoid claiming a foreign channel 2026-12-02-15-41
+                        edge_id: None, // iws-ipp avoid claiming an internal edge at root admission 2026-12-02-15-41
+                    }, // iws-ipp finish root invocation context 2026-12-02-15-41
+                    payload: json!({"wait": true}), // iws-ipp send the same route payload as the existing acceptance test 2026-12-02-15-41
+                    expected_digest: None, // iws-ipp let the Executor compute input integrity 2026-12-02-15-41
+                }), // iws-ipp finish traced route invocation 2026-12-02-15-41
             ) // iws-ipp finish the bounded invocation 2026-12-02-06-52
             .await // iws-ipp await only the source invocation's completion 2026-12-02-06-52
-            .unwrap() // iws-ipp fail if a detached mode waits for target settlement 2026-12-02-06-52
-            .unwrap(); // iws-ipp require successful source completion 2026-12-02-06-52
+            .unwrap(); // iws-ipp fail if a detached mode waits for target settlement 2026-12-02-15-41
+            let result = result.unwrap(); // iws-ipp require successful source completion 2026-12-02-15-41
+            let snapshot = snapshot.unwrap(); // iws-ipp recover the root ID for grant lifetime assertions 2026-12-02-15-41
             assert!(result.dispatch_receipts[0].accepted); // iws-ipp interpret the receipt as dispatch acceptance only 2026-12-02-06-52
+            assert!(policy.root_handle(snapshot.id).is_ok()); // iws-ipp keep grant authority alive while the accepted route is pending 2026-12-02-15-41
             tokio::time::timeout(Duration::from_secs(1), started.notified()).await.unwrap(); // iws-ipp confirm the target is active and still held 2026-12-02-06-52
             assert!(!audit.0.lock().unwrap().contains(&AuditStage::RouteCompleted)); // iws-ipp prove acceptance preceded target completion 2026-12-02-06-52
             assert_eq!(node.router.pending.lock().unwrap().len(), 1); // iws-ipp retain bounded route state until the attempt settles 2026-12-02-06-52
             release.notify_one(); // iws-ipp permit the target and any callback to finish 2026-12-02-06-52
             node.drain().await.unwrap(); // iws-ipp join supervised route tasks before inspecting outcomes 2026-12-02-06-52
+            assert_eq!(policy.root_handle(snapshot.id).err(), Some(crate::authorization::GrantFault::UnknownGrant)); // iws-ipp reclaim the root only after the detached route settles 2026-12-02-15-41
             let expected_source_calls = if mode == FlowMode::Callback { 2 } else { 1 }; // iws-ipp count callback only after target completion 2026-12-02-06-52
             assert_eq!(calls.lock().unwrap().len(), expected_source_calls); // iws-ipp prove callback re-entry is a distinct guarded source invocation 2026-12-02-06-52
             assert!(audit.0.lock().unwrap().contains(&AuditStage::RouteCompleted)); // iws-ipp observe terminal route evidence after release 2026-12-02-06-52
@@ -962,6 +1003,7 @@ mod tests {
         let dispatcher = RoutingDispatcher { // iws-ipp exercise the real internal dispatch boundary 2026-12-02-05-05
             router: node.router.clone(), // iws-ipp use the node's installed route state 2026-12-02-05-05
             source_channel: "source".to_owned(), // iws-ipp bind the declared route source 2026-12-02-05-05
+            policy: Arc::new(Allow), // iws-ipp keep this foreign-header test on the legacy policy fixture 2026-12-02-15-41
             routes: definition.internal_topology.as_ref().unwrap().edges.clone(), // iws-ipp preserve the installed internal edge 2026-12-02-05-05
         }; // iws-ipp finish the routing boundary fixture 2026-12-02-05-05
         let admitted = iws_ipp_incidence::Incidence::allocate().unwrap(); // iws-ipp create the trusted saved admission 2026-12-02-05-05

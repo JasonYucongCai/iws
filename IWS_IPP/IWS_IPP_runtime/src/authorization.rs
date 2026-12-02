@@ -318,6 +318,8 @@ struct GrantRecord { // iws-ipp enforce branch-scoped grants, budgets and policy
     parent: Option<u64>, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     children: HashSet<u64>, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     revoked: bool, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+    release_requested: bool, // iws-ipp defer root cleanup until active work settles 2026-12-02-15-41
+    active_routes: u64, // iws-ipp pin grants across detached internal deliveries 2026-12-02-15-41
     spent: u64, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     reserved_children: u64, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     reserved_effects: u64, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -332,6 +334,8 @@ impl GrantRecord { // iws-ipp enforce branch-scoped grants, budgets and policy e
             parent, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             children: HashSet::new(), // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             revoked: false, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+            release_requested: false, // iws-ipp start each grant in an active lifecycle 2026-12-02-15-41
+            active_routes: 0, // iws-ipp start each grant without detached route pins 2026-12-02-15-41
             spent: 0, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             reserved_children: 0, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             reserved_effects: 0, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -627,11 +631,16 @@ impl GrantPolicyGuard { // iws-ipp enforce branch-scoped grants, budgets and pol
 
     pub fn release(&self, grant: &GrantHandle) -> Result<(), GrantFault> { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         let mut state = self.lock_for_handle(grant)?; // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+        let chain = ancestor_chain(&state, grant.id)?; // iws-ipp protect all descendants while a route is in flight 2026-12-02-15-41
+        let root_id = *chain.last().ok_or(GrantFault::UnknownGrant)?; // iws-ipp identify the root that owns the route pins 2026-12-02-15-41
+        if state.grants.get(&root_id).is_some_and(|record| record.active_routes > 0) { // iws-ipp preserve authority for pending route continuations 2026-12-02-15-41
+            return Err(GrantFault::Busy); // iws-ipp defer explicit release while a route is active 2026-12-02-15-41
+        } // iws-ipp finish active-route release guard 2026-12-02-15-41
         let record = state // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             .grants // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             .get(&grant.id) // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             .ok_or(GrantFault::UnknownGrant)?; // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
-        if !record.children.is_empty() || record.reserved_effects != 0 || record.active_effects != 0 // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+        if !record.children.is_empty() || record.reserved_effects != 0 || record.active_effects != 0 || record.active_routes != 0 // iws-ipp block explicit release while effects or routes are in flight 2026-12-02-15-41
         { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             return Err(GrantFault::Busy); // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -660,6 +669,35 @@ impl GrantPolicyGuard { // iws-ipp enforce branch-scoped grants, budgets and pol
         let handle = self.root_handle(incidence)?; // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         self.release(&handle) // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+
+    pub fn retain_incidence(&self, incidence: IncidenceId) -> Result<IncidencePin, GrantFault> { // iws-ipp retain root authority for a routed continuation 2026-12-02-15-41
+        let mut state = self.lock()?; // iws-ipp update the route pin under grant-state serialization 2026-12-02-15-41
+        let root_id = *state.roots.get(&incidence).ok_or(GrantFault::UnknownGrant)?; // iws-ipp resolve only the Executor-bound root 2026-12-02-15-41
+        let record = state.grants.get_mut(&root_id).ok_or(GrantFault::UnknownGrant)?; // iws-ipp require the root grant to remain installed 2026-12-02-15-41
+        if record.revoked || (record.release_requested && record.active_routes == 0) { // iws-ipp reject new pins after revocation or final settlement 2026-12-02-15-41
+            return Err(GrantFault::Revoked); // iws-ipp keep closed incidences from starting new route work 2026-12-02-15-41
+        } // iws-ipp finish route-pin lifecycle check 2026-12-02-15-41
+        check_not_expired(&record.spec, Instant::now())?; // iws-ipp enforce root expiry when retaining a route 2026-12-02-15-41
+        record.active_routes = record.active_routes.checked_add(1).ok_or(GrantFault::Unavailable)?; // iws-ipp count this route until its terminal path drops 2026-12-02-15-41
+        Ok(IncidencePin { state: Arc::downgrade(&self.state), root_id }) // iws-ipp transfer route lifetime to a drop guard 2026-12-02-15-41
+    } // iws-ipp finish incidence route retention 2026-12-02-15-41
+
+    pub fn finish_incidence(&self, incidence: IncidenceId) { // iws-ipp request root cleanup after its Executor settles 2026-12-02-15-41
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner()); // iws-ipp recover poisoned state for non-panicking lifecycle cleanup 2026-12-02-15-41
+        let Some(root_id) = state.roots.get(&incidence).copied() else { return; }; // iws-ipp tolerate an already-settled root idempotently 2026-12-02-15-41
+        let mut pending = vec![root_id]; // iws-ipp traverse the root and all delegated scopes 2026-12-02-15-41
+        while let Some(id) = pending.pop() { // iws-ipp mark each grant in the incidence tree 2026-12-02-15-41
+            let children = match state.grants.get_mut(&id) { // iws-ipp read child scopes while marking their parent 2026-12-02-15-41
+                Some(record) => { // iws-ipp update only grants still present 2026-12-02-15-41
+                    record.release_requested = true; // iws-ipp block fresh work after root completion 2026-12-02-15-41
+                    record.children.iter().copied().collect::<Vec<_>>() // iws-ipp preserve descendants until they settle 2026-12-02-15-41
+                } // iws-ipp finish one grant's close request 2026-12-02-15-41
+                None => Vec::new(), // iws-ipp tolerate a previously released descendant 2026-12-02-15-41
+            }; // iws-ipp finish child collection for this scope 2026-12-02-15-41
+            pending.extend(children); // iws-ipp close every descendant in the same root 2026-12-02-15-41
+        } // iws-ipp finish recursive grant close request 2026-12-02-15-41
+        cleanup_requested_grants(&mut state); // iws-ipp immediately remove only fully settled grants 2026-12-02-15-41
+    } // iws-ipp finish incidence-scoped grant cleanup 2026-12-02-15-41
 
     fn handle(&self, id: u64) -> GrantHandle { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         GrantHandle { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -696,6 +734,14 @@ impl PolicyGuard for GrantPolicyGuard { // iws-ipp enforce branch-scoped grants,
     ) -> Result<(), PolicyFault> { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         self.bind_root(incidence).map(|_| ()).map_err(policy_fault) // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+
+    fn pin_incidence(&self, incidence: IncidenceId) -> Result<Option<IncidencePin>, PolicyFault> { // iws-ipp expose a guarded route-lifetime pin 2026-12-02-15-41
+        self.retain_incidence(incidence).map(Some).map_err(policy_fault) // iws-ipp map root lookup faults through the existing policy boundary 2026-12-02-15-41
+    } // iws-ipp finish PolicyGuard route pin adapter 2026-12-02-15-41
+
+    fn finish_incidence(&self, incidence: IncidenceId) { // iws-ipp close the grant tree when the root Executor settles 2026-12-02-15-41
+        GrantPolicyGuard::finish_incidence(self, incidence); // iws-ipp defer deletion until effects and routes drop 2026-12-02-15-41
+    } // iws-ipp finish PolicyGuard root lifecycle adapter 2026-12-02-15-41
 
     async fn authorize_request( // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         &self, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -745,6 +791,22 @@ pub struct GrantHandle { // iws-ipp enforce branch-scoped grants, budgets and po
     state: Weak<Mutex<GrantState>>, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     id: u64, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+
+pub struct IncidencePin { // iws-ipp hold a root grant for an admitted internal route 2026-12-02-15-41
+    state: Weak<Mutex<GrantState>>, // iws-ipp keep the grant manager alive only through its owner 2026-12-02-15-41
+    root_id: u64, // iws-ipp identify the exact root whose route is active 2026-12-02-15-41
+} // iws-ipp finish route pin state 2026-12-02-15-41
+
+impl Drop for IncidencePin { // iws-ipp release a route pin and finish deferred root cleanup 2026-12-02-15-41
+    fn drop(&mut self) { // iws-ipp settle route lifetime synchronously on every exit path 2026-12-02-15-41
+        let Some(shared) = self.state.upgrade() else { return; }; // iws-ipp tolerate a grant manager already being destroyed 2026-12-02-15-41
+        let mut state = shared.lock().unwrap_or_else(|error| error.into_inner()); // iws-ipp recover poisoned state for drop cleanup 2026-12-02-15-41
+        if let Some(record) = state.grants.get_mut(&self.root_id) { // iws-ipp decrement only a root still retained 2026-12-02-15-41
+            if record.active_routes > 0 { record.active_routes -= 1; } // iws-ipp release one outstanding route pin 2026-12-02-15-41
+        } // iws-ipp finish route-pin count update 2026-12-02-15-41
+        cleanup_requested_grants(&mut state); // iws-ipp collect closed grants after this route settles 2026-12-02-15-41
+    } // iws-ipp finish route-pin drop 2026-12-02-15-41
+} // iws-ipp finish incidence pin lifecycle 2026-12-02-15-41
 
 pub struct EffectReservation { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     state: Weak<Mutex<GrantState>>, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -855,6 +917,7 @@ impl Drop for EffectReservation { // iws-ipp enforce branch-scoped grants, budge
                         } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
                     } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
                 } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+                cleanup_requested_grants(&mut state); // iws-ipp clean grants after the final committed effect drops 2026-12-02-15-41
             } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         } else if let Some(shared) = self.state.upgrade() { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             let mut state = shared.lock().unwrap_or_else(|error| error.into_inner()); // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -863,6 +926,7 @@ impl Drop for EffectReservation { // iws-ipp enforce branch-scoped grants, budge
                     record.reserved_effects -= self.cost; // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
                 } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+            cleanup_requested_grants(&mut state); // iws-ipp clean grants after an uncommitted reservation drops 2026-12-02-15-41
         } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -912,6 +976,38 @@ fn ancestor_chain(state: &GrantState, grant_id: u64) -> Result<Vec<u64>, GrantFa
     Ok(chain) // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 
+fn cleanup_requested_grants(state: &mut GrantState) { // iws-ipp remove closed grant trees only after all route/effect leases settle 2026-12-02-15-41
+    loop { // iws-ipp repeat leaf collection until the root can also be removed 2026-12-02-15-41
+        let candidates = state.grants.iter().filter_map(|(id, record)| { // iws-ipp find closed grants that own no live children or effects 2026-12-02-15-41
+            (record.release_requested && record.children.is_empty() && record.reserved_effects == 0 && record.active_effects == 0).then_some(*id) // iws-ipp require terminal ownership before deletion 2026-12-02-15-41
+        }).collect::<Vec<_>>(); // iws-ipp avoid mutating the grant map during iteration 2026-12-02-15-41
+        let mut removed_any = false; // iws-ipp stop when every remaining grant is still active 2026-12-02-15-41
+        for id in candidates { // iws-ipp release eligible grants from leaves toward roots 2026-12-02-15-41
+            let Some(record) = state.grants.get(&id) else { continue; }; // iws-ipp tolerate a sibling cleanup that already removed this entry 2026-12-02-15-41
+            let original_parent = record.parent; // iws-ipp retain the parent for allocation accounting 2026-12-02-15-41
+            let remaining = record.allocation_remaining.unwrap_or(0); // iws-ipp return only unspent delegated budget 2026-12-02-15-41
+            let mut root_id = id; // iws-ipp find the root that owns any route pins 2026-12-02-15-41
+            let mut parent = original_parent; // iws-ipp walk the bounded grant ancestry 2026-12-02-15-41
+            for _ in 0..MAX_GRANT_DEPTH { // iws-ipp guard cleanup against malformed ancestry 2026-12-02-15-41
+                let Some(parent_id) = parent else { break; }; // iws-ipp stop at the root grant 2026-12-02-15-41
+                root_id = parent_id; // iws-ipp retain the current ancestor identity 2026-12-02-15-41
+                parent = state.grants.get(&parent_id).and_then(|record| record.parent); // iws-ipp continue through trusted parent links 2026-12-02-15-41
+            } // iws-ipp finish bounded root lookup 2026-12-02-15-41
+            if parent.is_some() || state.grants.get(&root_id).is_some_and(|root| root.active_routes != 0) { continue; } // iws-ipp keep trees with active routes or invalid ancestry 2026-12-02-15-41
+            if let Some(parent_id) = original_parent { // iws-ipp reconcile the child's remaining allocation 2026-12-02-15-41
+                let Some(parent_record) = state.grants.get_mut(&parent_id) else { continue; }; // iws-ipp preserve consistency if a parent is unexpectedly absent 2026-12-02-15-41
+                let Some(reserved_children) = parent_record.reserved_children.checked_sub(remaining) else { continue; }; // iws-ipp fail closed on inconsistent budget accounting 2026-12-02-15-41
+                parent_record.reserved_children = reserved_children; // iws-ipp release only the child's unspent reservation 2026-12-02-15-41
+                parent_record.children.remove(&id); // iws-ipp unlink the settled child grant 2026-12-02-15-41
+            } // iws-ipp finish parent allocation reconciliation 2026-12-02-15-41
+            state.grants.remove(&id); // iws-ipp remove the settled grant record 2026-12-02-15-41
+            state.roots.retain(|_, root_id| *root_id != id); // iws-ipp remove root addressability when its record is gone 2026-12-02-15-41
+            removed_any = true; // iws-ipp continue to its newly childless parent 2026-12-02-15-41
+        } // iws-ipp finish eligible grant removal pass 2026-12-02-15-41
+        if !removed_any { return; } // iws-ipp preserve live grants and avoid a busy loop 2026-12-02-15-41
+    } // iws-ipp finish deferred grant cleanup 2026-12-02-15-41
+} // iws-ipp finish incidence grant-tree cleanup 2026-12-02-15-41
+
 fn check_action_on_chain( // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     state: &GrantState, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     chain: &[u64], // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -922,8 +1018,10 @@ fn check_action_on_chain( // iws-ipp enforce branch-scoped grants, budgets and p
     now: Instant, // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 ) -> Result<(), GrantFault> { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     check_spec_action(local_policy, branch, operation, resource, now)?; // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+    let route_is_pinned = chain.last().and_then(|id| state.grants.get(id)).is_some_and(|root| root.active_routes > 0); // iws-ipp permit only continuations retained by an active route 2026-12-02-15-41
     for id in chain { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         let record = state.grants.get(id).ok_or(GrantFault::UnknownGrant)?; // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+        if record.release_requested && !route_is_pinned { return Err(GrantFault::Revoked); } // iws-ipp reject new work after root settlement unless a route pins it 2026-12-02-15-41
         if record.revoked { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             return Err(GrantFault::Revoked); // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -1438,4 +1536,40 @@ mod tests { // iws-ipp enforce branch-scoped grants, budgets and policy evidence
             Some(GrantFault::BudgetExhausted) // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         ); // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+
+    #[test] // iws-ipp verify root cleanup waits for active effects and routed continuations 2026-12-02-15-41
+    fn finished_incidence_waits_for_effect_and_route_pins() { // iws-ipp prevent grant deletion before final in-flight settlement 2026-12-02-15-41
+        let guard = guard_with_budget(Some(2)); // iws-ipp create a bounded root for lifecycle assertions 2026-12-02-15-41
+        let incidence = iws_ipp_incidence::Incidence::allocate().unwrap().id(); // iws-ipp bind the test grant to an Executor-shaped identity 2026-12-02-15-41
+        let root = guard.bind_root(incidence).unwrap(); // iws-ipp create the root grant to be finished 2026-12-02-15-41
+        let root_request = request(BranchPath::root(), GrantOperation::Dispatch, resource(&["corpus", "file"])); // iws-ipp define one permitted effect for the root 2026-12-02-15-41
+        let mut effect = guard.reserve_effect(&root, root_request.clone(), 1).unwrap(); // iws-ipp reserve one effect before root completion 2026-12-02-15-41
+        effect.commit().unwrap(); // iws-ipp mark the provider effect as in flight 2026-12-02-15-41
+        guard.finish_incidence(incidence); // iws-ipp request root cleanup while the committed effect remains active 2026-12-02-15-41
+        assert_eq!(guard.budget_snapshot(&root).unwrap().active_effects, 1); // iws-ipp prove root state remains until the effect lease drops 2026-12-02-15-41
+        assert_eq!(guard.reserve_effect(&root, root_request.clone(), 1).err(), Some(GrantFault::Revoked)); // iws-ipp prevent new effects after root completion 2026-12-02-15-41
+        drop(effect); // iws-ipp settle the effect lease deterministically 2026-12-02-15-41
+        assert_eq!(guard.root_handle(incidence).err(), Some(GrantFault::UnknownGrant)); // iws-ipp reclaim the root after its last effect settles 2026-12-02-15-41
+
+        let delegated_incidence = iws_ipp_incidence::Incidence::allocate().unwrap().id(); // iws-ipp create a flow with a delegated branch 2026-12-02-15-50
+        let delegated_root = guard.bind_root(delegated_incidence).unwrap(); // iws-ipp bind the parent grant for descendant cleanup 2026-12-02-15-50
+        let child_branch = BranchPath::root().child("worker").unwrap(); // iws-ipp define the delegated branch scope 2026-12-02-15-50
+        let child = guard.delegate(&delegated_root, spec(GrantLevel::Execute, &[GrantOperation::Dispatch], &[resource(&["corpus"])], child_branch.clone(), None, Some(1))).unwrap(); // iws-ipp create a one-unit child grant 2026-12-02-15-50
+        let child_request = request(child_branch, GrantOperation::Dispatch, resource(&["corpus", "file"])); // iws-ipp bind the in-flight effect to that child 2026-12-02-15-50
+        let mut child_effect = guard.reserve_effect(&child, child_request, 1).unwrap(); // iws-ipp reserve the child's final active effect 2026-12-02-15-50
+        child_effect.commit().unwrap(); // iws-ipp mark the delegated provider effect in flight 2026-12-02-15-50
+        guard.finish_incidence(delegated_incidence); // iws-ipp request cleanup across the whole grant tree 2026-12-02-15-50
+        assert_eq!(guard.budget_snapshot(&child).unwrap().active_effects, 1); // iws-ipp retain child state until its effect settles 2026-12-02-15-50
+        drop(child_effect); // iws-ipp settle the delegated effect lease 2026-12-02-15-50
+        assert_eq!(guard.root_handle(delegated_incidence).err(), Some(GrantFault::UnknownGrant)); // iws-ipp reclaim parent and child grants together 2026-12-02-15-50
+
+        let routed_incidence = iws_ipp_incidence::Incidence::allocate().unwrap().id(); // iws-ipp create a second independent flow for route pin coverage 2026-12-02-15-41
+        let routed_root = guard.bind_root(routed_incidence).unwrap(); // iws-ipp bind the second flow's root grant 2026-12-02-15-41
+        let route_pin = guard.retain_incidence(routed_incidence).unwrap(); // iws-ipp retain authority for its accepted route 2026-12-02-15-41
+        guard.finish_incidence(routed_incidence); // iws-ipp request cleanup while the detached route is pending 2026-12-02-15-41
+        guard.authorize_grant(&routed_root, &root_request).unwrap(); // iws-ipp allow only the already-pinned continuation to settle 2026-12-02-15-41
+        assert_eq!(guard.release_incidence(routed_incidence), Err(GrantFault::Busy)); // iws-ipp reject eager cleanup while route work is outstanding 2026-12-02-15-41
+        drop(route_pin); // iws-ipp settle the route pin after its continuation completes 2026-12-02-15-41
+        assert_eq!(guard.root_handle(routed_incidence).err(), Some(GrantFault::UnknownGrant)); // iws-ipp reclaim the root after the final route settles 2026-12-02-15-41
+    } // iws-ipp finish effect-and-route cleanup regression 2026-12-02-15-41
 } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27

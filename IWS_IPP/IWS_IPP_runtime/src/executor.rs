@@ -33,6 +33,17 @@ pub(crate) struct ActiveObjectCall {
     pub(crate) audit: Arc<dyn AuditStore>, // iws-ipp persist per-effect policy decisions in the same chain 2026-12-02-15-02
 }
 
+struct RootIncidenceFinalizer { // iws-ipp close root grants on every Executor exit path 2026-12-02-15-41
+    policy: Arc<dyn PolicyGuard>, // iws-ipp retain the root's trusted policy owner 2026-12-02-15-41
+    incidence: iws_ipp_incidence::IncidenceId, // iws-ipp identify only the Executor-admitted incidence 2026-12-02-15-41
+} // iws-ipp finish root grant finalizer state 2026-12-02-15-41
+
+impl Drop for RootIncidenceFinalizer { // iws-ipp request grant cleanup on success, error, timeout, or cancellation 2026-12-02-15-41
+    fn drop(&mut self) { // iws-ipp make the lifecycle transition independent of async completion 2026-12-02-15-41
+        self.policy.finish_incidence(self.incidence); // iws-ipp defer reclamation until owned work releases its pins 2026-12-02-15-41
+    } // iws-ipp finish root finalizer drop 2026-12-02-15-41
+} // iws-ipp finish root grant finalizer 2026-12-02-15-41
+
 tokio::task_local! {
     pub(crate) static ACTIVE_OBJECT_CALL: ActiveObjectCall;
     static AUDIT_INCIDENCE: Option<u64>; // iws-incidence audit identity 2026-12-01-22-16
@@ -266,6 +277,11 @@ impl Executor {
                 } // iws-ipp finish root grant timeout handling 2026-12-02-12-27
             } // iws-ipp finish root grant admission 2026-12-02-12-27
         } // iws-ipp finish root-only grant binding 2026-12-02-12-27
+
+        let _root_finalizer = is_root.then(|| RootIncidenceFinalizer { // iws-ipp scope automatic cleanup to newly admitted root flows 2026-12-02-15-41
+            policy: Arc::clone(&self.policy), // iws-ipp keep the same guard that admitted the root grant 2026-12-02-15-41
+            incidence: incidence.id(), // iws-ipp use the saved Executor-owned incidence 2026-12-02-15-41
+        }); // iws-ipp release root grants after dispatch and all local failure handling 2026-12-02-15-41
 
         let authorization = AuthorizationRequest::new( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
             BranchPath::root(), // iws-ipp use the root branch for this admitted invocation 2026-12-02-12-27
@@ -917,7 +933,7 @@ mod tests {
         assert_eq!(evidence.operation, GrantOperation::Invoke); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
         assert_eq!(dispatcher.calls.lock().unwrap().len(), 1); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
         drop(events); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
-        policy.release_incidence(incidence).unwrap(); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        assert_eq!(policy.root_handle(incidence).err(), Some(crate::authorization::GrantFault::UnknownGrant)); // iws-ipp verify the successful root grant is reclaimed automatically 2026-12-02-15-41
     } // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
 
     #[tokio::test] // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
@@ -947,7 +963,7 @@ mod tests {
             GrantDecision::Denied // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
         ); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
         drop(events); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
-        policy.release_incidence(incidence).unwrap(); // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
+        assert_eq!(policy.root_handle(incidence).err(), Some(crate::authorization::GrantFault::UnknownGrant)); // iws-ipp verify denied root grants are reclaimed automatically 2026-12-02-15-41
     } // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
 
     #[tokio::test]
