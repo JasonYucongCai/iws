@@ -49,6 +49,7 @@ const TURN_OUTCOME_LABELS: Record<TurnOutcomeStatus, string> = {
 
 type View = "chat" | typeof sidebarViews[number]["id"];
 type AttachedTool = { view: CapabilityViewId; input?: string };
+type PendingTurn = { message: ChatMessage; stop?: boolean; approvalId?: string; deciding?: boolean; approvalError?: string }; // iws-ui scope live controls to a conversation turn 2026-12-02-00-27
 
 function defaultReasoningEffort(runtime: RuntimeInfo, profileId: string): ReasoningEffort | "" {
   const profile = runtime.model_profiles?.find((entry) => entry.id === profileId);
@@ -68,9 +69,8 @@ function App() {
   const [authRequired, setAuthRequired] = useState(false);
   const [serviceReady, setServiceReady] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [sendingSession, setSendingSession] = useState<string | null>(null);
-  const [pendingMessage, setPendingMessage] = useState<ChatMessage | null>(null);
-  const [stopRequested, setStopRequested] = useState(false);
+  const [pendingTurns, setPendingTurns] = useState<Map<string, PendingTurn>>(new Map()); // iws-ui render independently pending conversations 2026-12-02-00-27
+  const pendingTurnsRef = useRef(new Map<string, PendingTurn>()); // iws-ui reserve each conversation before awaiting admission 2026-12-02-00-27
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
@@ -81,9 +81,6 @@ function App() {
   const [attachments, setAttachments] = useState<Record<string, AttachedTool>>({});
   const [activity, setActivity] = useState<{ sessionId: string; data: ToolActivity }>();
   const [traces, setTraces] = useState<Record<string, TurnTrace>>({});
-  const [approvalBusy, setApprovalBusy] = useState(false);
-  const [decidedApproval, setDecidedApproval] = useState<string>();
-  const [approvalError, setApprovalError] = useState("");
   const [view, setView] = useState<View>("chat");
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -109,14 +106,19 @@ function App() {
     ?? runtime?.model_profiles?.find((profile) => profile.provider === "deterministic" || profile.provider === "offline"); // iws-chat explicit Offline recovery 2026-12-01-22-41
   const activeModel = selectedModelProfile?.model_name ?? selectedModelProfile?.model ?? runtime?.model ?? "Model unavailable";
   const attachment = attachments[activeSession ?? ""];
+  const pendingTurn = pendingTurns.get(activeSession ?? ""); // iws-ui select only the visible conversation turn 2026-12-02-00-27
+  const pendingMessage = pendingTurn?.message; // iws-ui keep optimistic messages in their own conversation 2026-12-02-00-27
+  const stopRequested = pendingTurn?.stop ?? false; // iws-ui scope cancellation state to its owning turn 2026-12-02-00-27
+  const approvalBusy = pendingTurn?.deciding ?? false; // iws-ui keep parallel approval controls independent 2026-12-02-00-27
   const visibleMessages = pendingMessage?.session_id === (activeSession ?? "")
     && !messages.some((message) => message.message_id === pendingMessage.message_id)
     ? [...messages, pendingMessage] : messages;
   const liveTurn = pendingMessage?.session_id === (activeSession ?? "");
+  const sendingSession = liveTurn ? activeSession : null; // iws-ui poll the selected run rather than the most recently started run 2026-12-02-00-27
   const visibleActivity = activity?.sessionId === activeSession ? activity?.data : undefined;
-  const activitySession = sendingSession ?? (view === "chat" && (attachment || visibleActivity) ? activeSession : null);
-  const approval = !stopRequested && sendingSession && activity?.sessionId === sendingSession
-    && activity.data.turn_id === pendingMessage?.message_id && activity.data.approval?.id !== decidedApproval ? activity.data.approval : null;
+  const activitySession = view === "chat" ? sendingSession ?? (attachment || visibleActivity ? activeSession : null) : null; // iws-ui poll only the visible conversation 2026-12-02-00-27
+  const approval = view === "chat" && !stopRequested && sendingSession && activity?.sessionId === sendingSession // iws-ui keep approval in its chat view 2026-12-02-00-27
+    && activity.data.turn_id === pendingMessage?.message_id && activity.data.approval?.id !== pendingTurn?.approvalId ? activity.data.approval : null; // iws-ui reject stale approval from another turn 2026-12-02-00-27
 
   useEffect(() => {
     const viewport = messageViewport.current;
@@ -159,18 +161,6 @@ function App() {
     return () => { current = false; };
   }, [activeSession, messages.length, sendingSession]);
 
-  useEffect(() => {
-    if (!stopRequested || !sendingSession || !pendingMessage || activity?.sessionId !== sendingSession
-      || !activity.data.active || activity.data.turn_id !== pendingMessage.message_id) return;
-    const turnId = pendingMessage.message_id;
-    void api.cancelTurn(sendingSession, turnId).catch((caught) => {
-      if (caught instanceof ApiError && caught.status === 404) return;
-      if (activeSessionRef.current !== sendingSession) return;
-      setStopRequested(false);
-      setError(caught instanceof Error ? caught.message : "Could not stop this turn.");
-    });
-  }, [stopRequested, sendingSession, pendingMessage, activity?.sessionId, activity?.data.active, activity?.data.turn_id]);
-
   function setAttachment(next?: AttachedTool) {
     const key = activeSessionRef.current ?? "";
     setAttachments((current) => {
@@ -181,16 +171,50 @@ function App() {
     });
   }
 
+  function setPendingTurn(sessionId: string, turn?: PendingTurn) { // iws-ui publish independent turn ownership 2026-12-02-00-27
+    const pending = pendingTurnsRef.current; // iws-ui update the synchronous reservation index 2026-12-02-00-27
+    if (turn) pending.set(sessionId, turn); // iws-ui register the owning session and turn 2026-12-02-00-27
+    else pending.delete(sessionId); // iws-ui remove only the settled session reservation 2026-12-02-00-27
+    setPendingTurns(new Map(pending)); // iws-ui render an immutable view of pending runs 2026-12-02-00-27
+  } // iws-ui finish pending reservation updates 2026-12-02-00-27
+
+  function updatePendingTurn(sessionId: string, turnId: string, change?: Partial<PendingTurn>) { // iws-ui bind asynchronous updates to the original turn 2026-12-02-00-27
+    const turn = pendingTurnsRef.current.get(sessionId); // iws-ui resolve the current owner by session 2026-12-02-00-27
+    if (turn?.message.message_id === turnId) setPendingTurn(sessionId, change ? { ...turn, ...change } : undefined); // iws-ui ignore updates from replaced turns 2026-12-02-00-27
+  } // iws-ui finish correlated turn updates 2026-12-02-00-27
+
+  async function requestStop() { // iws-ui cancel by identity even after leaving the conversation 2026-12-02-00-54
+    if (!sendingSession || !pendingMessage || stopRequested) return; // iws-ui require a registered local turn identity before stopping 2026-12-02-00-54
+    const turnId = pendingMessage.message_id; // iws-ui capture the original turn across navigation 2026-12-02-00-54
+    updatePendingTurn(sendingSession, turnId, { stop: true }); // iws-ui lock only the owner's stop control 2026-12-02-00-54
+    for (let attempt = 0; attempt < 6; attempt += 1) { // iws-ui allow bounded retry until the server registers the request 2026-12-02-00-54
+      if (pendingTurnsRef.current.get(sendingSession)?.message.message_id !== turnId) return; // iws-ui never retry cancellation after local settlement 2026-12-02-00-54
+      try { // iws-ui send cancellation independently of selected activity polling 2026-12-02-00-54
+        await api.cancelTurn(sendingSession, turnId); // iws-ui cancel only the originally selected turn 2026-12-02-00-54
+        return; // iws-ui stop retrying on accepted cancellation 2026-12-02-00-54
+      } catch (caught) { // iws-ui handle admission races without disturbing other turns 2026-12-02-00-54
+        if (caught instanceof ApiError && caught.status === 404 && attempt < 5) { // iws-ui retry only a temporarily absent turn 2026-12-02-00-54
+          await new Promise((resolve) => window.setTimeout(resolve, 350)); // iws-ui yield before the next bounded stop attempt 2026-12-02-00-54
+          continue; // iws-ui recheck the same run after waiting 2026-12-02-00-54
+        } // iws-ui finish the cancellation admission retry 2026-12-02-00-54
+        if (pendingTurnsRef.current.get(sendingSession)?.message.message_id !== turnId) return; // iws-ui suppress obsolete stop errors after completion 2026-12-02-00-54
+        updatePendingTurn(sendingSession, turnId, { stop: false }); // iws-ui let the operator retry the same turn after a failure 2026-12-02-00-54
+        if (activeSessionRef.current === sendingSession) setError(caught instanceof Error ? caught.message : "Could not stop this turn."); // iws-ui never place the stop error in another conversation 2026-12-02-00-54
+        return; // iws-ui do not retry permanent cancellation errors 2026-12-02-00-54
+      } // iws-ui finish the scoped cancellation attempt 2026-12-02-00-54
+    } // iws-ui finish the retry window 2026-12-02-00-54
+  } // iws-ui finish the navigation independent stop handler 2026-12-02-00-54
+
   async function decideApproval(allow: boolean) {
-    if (!approval || !sendingSession || approvalBusy) return;
-    setApprovalBusy(true);
-    setApprovalError("");
+    if (!approval || !sendingSession || !pendingMessage || approvalBusy) return; // iws-ui require the approval's active turn binding 2026-12-02-00-27
+    const turnId = pendingMessage.message_id; // iws-ui capture the approval owner across navigation 2026-12-02-00-27
+    updatePendingTurn(sendingSession, turnId, { deciding: true, approvalError: "" }); // iws-ui mark only this approval in flight 2026-12-02-00-27
     try {
       await api.decideTool(sendingSession, approval.id, allow);
-      setDecidedApproval(approval.id);
+      updatePendingTurn(sendingSession, turnId, { approvalId: approval.id }); // iws-ui dismiss only the acknowledged approval 2026-12-02-00-27
     } catch (caught) {
-      setApprovalError(caught instanceof Error ? caught.message : "Could not send the approval decision.");
-    } finally { setApprovalBusy(false); }
+      updatePendingTurn(sendingSession, turnId, { approvalError: caught instanceof Error ? caught.message : "Could not send the approval decision." }); // iws-ui keep decision errors with their turn 2026-12-02-00-27
+    } finally { updatePendingTurn(sendingSession, turnId, { deciding: false }); } // iws-ui unlock only the original approval 2026-12-02-00-27
   }
 
   function commitActiveSession(sessionId: string | null) {
@@ -385,58 +409,45 @@ function App() {
 
   async function runAutomation(automation: Automation) {
     const request = ++messageRequest.current;
-    setBusy(true);
     setError(null);
     let sessionId: string | null = null;
+    const turnId = globalThis.crypto.randomUUID(); // iws-ui retain automation turn identity across navigation 2026-12-02-00-27
     try {
       const session = await api.createSession();
       sessionId = session.session_id;
-      if (request !== messageRequest.current) return;
       const channelId = automation.channel_id || runtime?.default_channel || agentChannel;
       const profileId = automation.model_profile_id
         || runtime?.default_model_profile_id
         || runtime?.model_profiles?.[0]?.id
         || "";
-      const turnId = globalThis.crypto.randomUUID();
       setSessions((current) => [session, ...current.filter((entry) => entry.session_id !== session.session_id)]);
-      commitActiveSession(session.session_id);
-      setMessages([]);
-      setDraft("");
-      setPendingMessage({
-        message_id: turnId,
-        session_id: session.session_id,
-        role: "user",
-        content: automation.prompt,
-        created_at_unix_ms: Date.now(),
-      });
-      setSendingSession(session.session_id);
-      setStopRequested(false);
-      setApprovalError("");
-      setDecidedApproval(undefined);
-      setAgentChannel(channelId);
-      setModelProfileId(profileId);
-      setReasoningEffort(runtime ? defaultReasoningEffort(runtime, profileId) : "");
-      setPermission(automation.permission_mode);
-      navigate("chat");
+      setPendingTurn(sessionId, { message: { message_id: turnId, session_id: sessionId, role: "user", content: automation.prompt, created_at_unix_ms: Date.now() } }); // iws-ui register automation alongside independent chat runs 2026-12-02-00-27
+      if (request === messageRequest.current) { // iws-ui honor newer navigation before showing the automation conversation 2026-12-02-00-27
+        commitActiveSession(session.session_id); // iws-ui show the new automation conversation when still requested 2026-12-02-00-54
+        setMessages([]); // iws-ui initialize only the newly selected transcript 2026-12-02-00-54
+        setDraft(""); // iws-ui clear the composer for the new active conversation 2026-12-02-00-54
+        setAgentChannel(channelId); // iws-ui show the active automation channel 2026-12-02-00-54
+        setModelProfileId(profileId); // iws-ui show the active automation model 2026-12-02-00-54
+        setReasoningEffort(runtime ? defaultReasoningEffort(runtime, profileId) : ""); // iws-ui derive defaults for the displayed automation profile 2026-12-02-00-54
+        setPermission(automation.permission_mode); // iws-ui display the selected automation's permissions 2026-12-02-00-54
+        navigate("chat"); // iws-ui open the foreground automation conversation 2026-12-02-00-54
+      } // iws-ui dispatch the automation even when the operator navigates elsewhere 2026-12-02-00-27
       const result = await api.runAutomation(automation.id, session.session_id, turnId);
-      if (request !== messageRequest.current || activeSessionRef.current !== session.session_id) return;
+      if (activeSessionRef.current !== session.session_id) return; // iws-ui ignore background results in another transcript 2026-12-02-00-27
       if (result.error) {
         const status = TURN_OUTCOME_LABELS[result.outcome.status];
         setError(`${status}${result.outcome.reason_code ? ` (${result.outcome.reason_code})` : ""}: ${result.error.message}`);
       }
-      await refreshSessions(session.session_id, request);
+      await refreshTurnHistory(session.session_id); // iws-ui refresh the automation history only when still selected 2026-12-02-00-27
     } catch (caught) {
-      if (request !== messageRequest.current) return;
+      if (sessionId ? activeSessionRef.current !== sessionId : request !== messageRequest.current) return; // iws-ui scope automation failures to their origin 2026-12-02-00-27
       setError(caught instanceof Error ? caught.message : "The automation did not complete.");
       if (sessionId && activeSessionRef.current === sessionId) {
-        try { setMessages(await api.getMessages(sessionId)); }
+        try { await refreshTurnHistory(sessionId); } // iws-ui recheck the selected session after fetching history 2026-12-02-00-27
         catch { /* the run error is already visible */ }
       }
     } finally {
-      setBusy(false);
-      setSendingSession(null);
-      setPendingMessage(null);
-      setStopRequested(false);
+      if (sessionId) updatePendingTurn(sessionId, turnId); // iws-ui settle only the automation that returned 2026-12-02-00-27
     }
   }
 
@@ -451,34 +462,38 @@ function App() {
     }
   }
 
+  async function refreshTurnHistory(sessionId: string) { // iws-ui refresh settled history without changing navigation 2026-12-02-00-27
+    const request = messageRequest.current; // iws-ui capture the current history selection generation 2026-12-02-00-27
+    const latest = await api.getMessages(sessionId); // iws-ui load the settled turn's persisted transcript 2026-12-02-00-27
+    if (activeSessionRef.current === sessionId && request === messageRequest.current) setMessages(latest); // iws-ui discard results after a newer history selection 2026-12-02-00-27
+  } // iws-ui finish the session-scoped history refresh 2026-12-02-00-27
+
   async function sendMessage(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const content = draft.trim();
-    if (!content || busy) return;
+    if (!content || busy || pendingTurnsRef.current.has(activeSessionRef.current ?? "")) return; // iws-ui prevent overlap only within the selected conversation 2026-12-02-00-27
     const request = ++messageRequest.current;
-    setBusy(true);
     setError(null);
     let sessionId = activeSessionRef.current;
     const messageId = globalThis.crypto.randomUUID();
     const sentAt = Date.now();
     const optimistic = (id: string): ChatMessage => ({ message_id: messageId, session_id: id, role: "user", content, created_at_unix_ms: sentAt });
     followConversation.current = true;
-    setPendingMessage(optimistic(sessionId ?? ""));
+    setPendingTurn(sessionId ?? "", { message: optimistic(sessionId ?? "") }); // iws-ui reserve the submitted conversation before network work 2026-12-02-00-27
     setDraft("");
     try {
       if (!sessionId) {
         const session = await api.createSession();
         sessionId = session.session_id;
+        updatePendingTurn("", messageId); // iws-ui release the temporary new conversation reservation 2026-12-02-00-27
+        setPendingTurn(sessionId, { message: optimistic(sessionId) }); // iws-ui transfer the pending turn to its persisted session 2026-12-02-00-27
+        setSessions((current) => [session, ...current.filter((entry) => entry.session_id !== session.session_id)]); // iws-ui keep a background-created run discoverable 2026-12-02-00-27
         if (request === messageRequest.current) {
-          setSessions((current) => [session, ...current.filter((entry) => entry.session_id !== session.session_id)]);
           commitActiveSession(sessionId);
-          setPendingMessage(optimistic(sessionId));
           if (attachment) setAttachments((current) => ({ ...current, [session.session_id]: attachment }));
           setMessages([]);
         }
       }
-      setApprovalError("");
-      setSendingSession(sessionId);
       const turn = await api.sendMessage(
         sessionId,
         content,
@@ -492,15 +507,15 @@ function App() {
         },
         messageId,
       );
-      if (request !== messageRequest.current || activeSessionRef.current !== sessionId) return;
+      if (activeSessionRef.current !== sessionId) return; // iws-ui settle a background run without replacing the selected chat 2026-12-02-00-27
       const turnError = turn.error
         ? `${TURN_OUTCOME_LABELS[turn.outcome.status]}${turn.outcome.reason_code ? ` (${turn.outcome.reason_code})` : ""}: ${turn.error.message}`
         : null;
       if (turnError) setError(turnError);
       try {
-        await refreshSessions(sessionId, request);
+        await refreshTurnHistory(sessionId); // iws-ui refresh a run even after switching away and back 2026-12-02-00-27
       } catch (caught) {
-        if (request === messageRequest.current && activeSessionRef.current === sessionId) {
+        if (activeSessionRef.current === sessionId) { // iws-ui report refresh failure only in the owning conversation 2026-12-02-00-27
           const reason = caught instanceof Error ? caught.message : "unknown error";
           setError(
             turnError
@@ -510,25 +525,21 @@ function App() {
         }
       }
     } catch (caught) {
-      if (request !== messageRequest.current || (sessionId && activeSessionRef.current !== sessionId)) return;
+      if (sessionId ? activeSessionRef.current !== sessionId : request !== messageRequest.current) return; // iws-ui do not show background send errors in another chat 2026-12-02-00-27
       const sendError = caught instanceof Error ? caught.message : "The message could not be completed.";
       setError(sendError);
       if (sessionId) {
         try {
-          const latest = await api.getMessages(sessionId);
-          if (request === messageRequest.current && activeSessionRef.current === sessionId) setMessages(latest);
+          await refreshTurnHistory(sessionId); // iws-ui recheck conversation ownership after history reload 2026-12-02-00-27
         } catch (refreshError) {
-          if (request === messageRequest.current && activeSessionRef.current === sessionId) {
+          if (activeSessionRef.current === sessionId) { // iws-ui keep history errors tied to their conversation 2026-12-02-00-27
             const reason = refreshError instanceof Error ? refreshError.message : "unknown error";
             setError(`${sendError} Conversation history could not be refreshed: ${reason}`);
           }
         }
       }
     } finally {
-      setBusy(false);
-      setSendingSession(null);
-      setPendingMessage(null);
-      setStopRequested(false);
+      updatePendingTurn(sessionId ?? "", messageId); // iws-ui release only the completed chat turn 2026-12-02-00-27
     }
   }
 
@@ -696,6 +707,13 @@ function App() {
 
           <div className="composer-wrap">
             {error && <div className="error-banner" role="alert">{error}</div>}
+            {/* iws-ui keep approval nonmodal so unrelated conversations and automations remain accessible 2026-12-02-00-27 */}
+            {approval && <section key={approval.id} className="panel-form" role="dialog" aria-label="Guardrail approval">{/* iws-ui place approval inside its owning chat 2026-12-02-01-00 */}
+              <p><strong>{Object.values(capabilityInfo).find((tool) => tool.id === approval.tool)?.name ?? approval.tool}</strong> · {approval.authority}</p>{/* iws-ui identify the scope of the pending approval 2026-12-02-01-00 */}
+              {approval.input ? <p>{approval.input}</p> : <div className="tool-result"><pre>{JSON.stringify(approval.arguments, null, 2)}</pre></div>}{/* iws-ui show the selected call input before a decision 2026-12-02-01-00 */}
+              {pendingTurn?.approvalError && <p className="error-banner" role="alert">{pendingTurn.approvalError}</p>}{/* iws-ui keep decision problems inside the owning chat 2026-12-02-01-00 */}
+              <div className="form-actions"><button className="panel-button danger-text" onClick={requestStop} disabled={approvalBusy}><Square size={14} /> Stop turn</button><button className="panel-button" onClick={() => void decideApproval(false)} disabled={approvalBusy}>Deny</button><button className="panel-button primary-panel-button" onClick={() => void decideApproval(true)} disabled={approvalBusy}>Approve once</button></div>{/* iws-ui provide explicit and distinct approval and cancellation actions 2026-12-02-01-00 */}
+            </section>}{/* iws-ui finish embedding approval without a workspace overlay 2026-12-02-01-00 */}
             <form className="composer" onSubmit={sendMessage}>
               <textarea
                 ref={composerInput}
@@ -711,7 +729,7 @@ function App() {
                 rows={2}
                 maxLength={64000}
                 aria-label="Message"
-                disabled={busy || !serviceReady}
+                disabled={busy || liveTurn || !serviceReady} // iws-ui disable composition only for the selected pending conversation 2026-12-02-00-27
               />
               <div className="composer-toolbar">
                 <label className="composer-select attachment-picker" title="Attach a tool"><PanelRightOpen size={15} /><select aria-label="Attach tool" disabled={!runtime} value={attachment?.view ?? ""} onChange={(event) => {
@@ -734,7 +752,8 @@ function App() {
                   <label className="composer-select" title="Tool permissions"><ShieldCheck size={15} /><select aria-label="Tool permissions" value={permission} disabled={busy} onChange={(event) => setPermission(event.target.value as PermissionMode)}>
                     <option value="manual">Manual</option><option value="allow_all">Allow all</option><option value="assisted">Assisted</option>
                   </select></label>
-                  {liveTurn ? <button className="send-button stop-button" type="button" disabled={stopRequested} title={stopRequested ? "Stopping" : "Stop response"} aria-label={stopRequested ? "Stopping" : "Stop response"} onClick={() => setStopRequested(true)}><Square size={14} fill="currentColor" /></button>
+                  {/* iws-ui target cancellation at the selected live turn 2026-12-02-00-27 */}
+                  {liveTurn ? <button className="send-button stop-button" type="button" disabled={stopRequested || !sendingSession} title={stopRequested ? "Stopping" : "Stop response"} aria-label={stopRequested ? "Stopping" : "Stop response"} onClick={requestStop}><Square size={14} fill="currentColor" />{/* iws-ui bind stop to a registered conversation and turn 2026-12-02-01-00 */}</button>
                     : <button className="send-button" type="submit" disabled={busy || !draft.trim() || !serviceReady} title="Send message" aria-label="Send message"><ArrowUp size={18} /></button>}
                 </div>
               </div>
@@ -767,13 +786,6 @@ function App() {
       {settingsOpen && <BackendDialog close={() => setSettingsOpen(false)} runtime={runtime} changed={refreshRuntime} />}
       {/* iws-incidence session fetch 2026-12-01-22-12 */}
       {incidenceSession && incidenceSession === activeSession && view === "chat" && !approval && <IncidenceDialog key={incidenceSession} session={incidenceSession} refresh={messages.length} close={() => setIncidenceSession(null)} />}
-      {approval && <WorkspaceDialog key={approval.id} title="Guardrail approval" close={() => void decideApproval(false)} busy={approvalBusy}>
-        <div className="panel-form"><p><strong>{Object.values(capabilityInfo).find((tool) => tool.id === approval.tool)?.name ?? approval.tool}</strong> · {approval.authority}</p>
-          {approval.input ? <p>{approval.input}</p> : <div className="tool-result"><pre>{JSON.stringify(approval.arguments, null, 2)}</pre></div>}
-          {approvalError && <p className="error-banner" role="alert">{approvalError}</p>}
-          <div className="form-actions"><button className="panel-button danger-text" onClick={() => setStopRequested(true)} disabled={approvalBusy}><Square size={14} /> Stop turn</button><button className="panel-button" onClick={() => void decideApproval(false)} disabled={approvalBusy} autoFocus>Deny</button><button className="panel-button primary-panel-button" onClick={() => void decideApproval(true)} disabled={approvalBusy}>Approve once</button></div>
-        </div>
-      </WorkspaceDialog>}
     </div>
   );
 }

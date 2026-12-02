@@ -3398,7 +3398,7 @@ impl AuditStore for RecordingToolAuditStore {
     }
 }
 
-struct DenyToolObserver;
+struct DenyToolObserver(&'static str); // iws-agent exercise distinct permission denials 2026-12-02-00-44
 
 #[async_trait::async_trait]
 impl TurnObserver for DenyToolObserver {
@@ -3409,7 +3409,7 @@ impl TurnObserver for DenyToolObserver {
         _read_only: bool,
     ) -> Result<(), ObjectFault> {
         Err(ObjectFault {
-            code: "AGENT_TOOL_NOT_AUTHORIZED".to_owned(),
+            code: self.0.to_owned(), // iws-agent return the selected real guardrail denial code 2026-12-02-00-44
         })
     }
 
@@ -3835,6 +3835,11 @@ async fn invalid_tool_proposals_are_rejected_in_model_round_audit_before_dispatc
 
 #[tokio::test]
 async fn denied_tool_authorization_is_audited_and_returns_to_the_model() { // iws-agent cover nonterminal tool denial 2026-12-02-00-03
+    assert_denied_tool_continues("AGENT_TOOL_NOT_AUTHORIZED").await; // iws-agent verify explicit operator denial 2026-12-02-00-44
+    assert_denied_tool_continues("AGENT_PLAN_ONLY").await; // iws-agent verify read-only mode denial can still produce an answer 2026-12-02-00-44
+} // iws-agent finish checking nonterminal permission denials 2026-12-02-00-44
+
+async fn assert_denied_tool_continues(code: &'static str) { // iws-agent verify the same continuation for each permission denial 2026-12-02-00-44
     let (mut runtime, manifest, backend, request) =
         fixture(AgentKind::Copilot, "ask_questions", AgentMode::Agent).await;
     let denied_call_id = backend.turns.lock().await[0][0].call_id.clone(); // iws-agent capture the denied proposal identity 2026-12-02-00-03
@@ -3845,7 +3850,7 @@ async fn denied_tool_authorization_is_audited_and_returns_to_the_model() { // iw
         invocations: Arc::clone(&invocations),
     });
     let audit = Arc::new(RecordingToolAuditStore::default());
-    let scoped_observer: Arc<dyn TurnObserver> = Arc::new(DenyToolObserver);
+    let scoped_observer: Arc<dyn TurnObserver> = Arc::new(DenyToolObserver(code)); // iws-agent inject the actual guardrail denial code 2026-12-02-00-44
     let context = tool_audit_context();
     let response = TURN_OBSERVER // iws-agent require the original turn to complete 2026-12-02-00-03
         .scope(
@@ -3865,9 +3870,10 @@ async fn denied_tool_authorization_is_audited_and_returns_to_the_model() { // iw
     assert_eq!(response.content, backend.response_content); // iws-agent verify the next round's final answer 2026-12-02-00-03
     let observed = backend.observed.lock().await; // iws-agent inspect the model continuation 2026-12-02-00-03
     assert_eq!(observed.len(), 2); // iws-agent require a second model round in the same turn 2026-12-02-00-03
+    let expected = json!({"error": code}).to_string(); // iws-agent require the accurate bounded reason in tool output 2026-12-02-00-44
     assert!(observed[1].2.iter().any(|message| matches!(message, // iws-agent verify the model receives the denial 2026-12-02-00-03
         TurnMessage::ToolResult { call_id, content, is_error: true } // iws-agent require an unsuccessful result 2026-12-02-00-03
-            if call_id == &denied_call_id && content == r#"{"error":"AGENT_TOOL_NOT_AUTHORIZED"}"# // iws-agent enforce the call binding and bounded error content 2026-12-02-00-03
+            if call_id == &denied_call_id && content == &expected // iws-agent enforce the original call binding and specific reason 2026-12-02-00-44
     ))); // iws-agent check the correlated denial before audit assertions 2026-12-02-00-03
     assert_eq!(
         audit

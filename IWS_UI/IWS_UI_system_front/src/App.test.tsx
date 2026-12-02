@@ -639,6 +639,44 @@ describe("session message requests", () => {
     expect(screen.getByText(messageB.content)).toBeTruthy();
   });
 
+  it("keeps independent chat and automation turns usable while approval waits", async () => { // iws-ui cover isolated simultaneous runs 2026-12-02-00-38
+    const first = deferred<TurnEnvelope>(); // iws-ui keep the first chat pending 2026-12-02-00-38
+    const second = deferred<TurnEnvelope>(); // iws-ui keep the second chat independently pending 2026-12-02-00-38
+    const run = deferred<Awaited<ReturnType<typeof api.runAutomation>>>(); // iws-ui hold automation settlement separately 2026-12-02-00-38
+    const automationSession = { ...sessionB, session_id: "session-automation", title: "Automation session" }; // iws-ui give automation its own conversation 2026-12-02-00-38
+    vi.mocked(api.createSession).mockResolvedValueOnce(sessionB).mockResolvedValueOnce(automationSession); // iws-ui create two distinct sessions through the UI 2026-12-02-00-38
+    vi.mocked(api.sendMessage).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise); // iws-ui hold both submitted chats 2026-12-02-00-38
+    vi.mocked(api.runAutomation).mockReturnValue(run.promise); // iws-ui defer the third independent request 2026-12-02-00-38
+    vi.mocked(api.toolActivity).mockImplementation(async (sessionId) => ({ // iws-ui return approval only for the first turn 2026-12-02-00-38
+      active: true, turn_id: vi.mocked(api.sendMessage).mock.calls.find(([id]) => id === sessionId)?.[7], // iws-ui correlate pending activity by session and turn 2026-12-02-00-38
+      approval: sessionId === sessionA.session_id ? { id: "approval-a", tool: "write_file", authority: "workspace_write", input: null, arguments: {} } : null, // iws-ui isolate the permission request 2026-12-02-00-38
+      events: [], // iws-ui provide empty execution evidence for the fixture 2026-12-02-00-38
+    })); // iws-ui finish the activity fixture 2026-12-02-00-38
+    render(<App />); // iws-ui exercise the real workspace controls 2026-12-02-00-38
+    await screen.findByText(messageA.content); // iws-ui wait for the initial conversation 2026-12-02-00-38
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "First pending" } }); // iws-ui compose the approval-bound chat 2026-12-02-00-38
+    fireEvent.click(screen.getByRole("button", { name: "Send message" })); // iws-ui start the first independent turn 2026-12-02-00-38
+    await screen.findByRole("dialog", { name: "Guardrail approval" }); // iws-ui wait for the unapproved proposal 2026-12-02-00-38
+    fireEvent.click(screen.getAllByRole("button", { name: "New conversation" })[0]); // iws-ui navigate away without deciding approval 2026-12-02-00-38
+    await waitFor(() => expect(screen.getByLabelText("Choose conversation")).toHaveProperty("value", sessionB.session_id)); // iws-ui require successful conversation creation during approval 2026-12-02-00-38
+    expect(api.decideTool).not.toHaveBeenCalled(); // iws-ui do not implicitly deny on navigation 2026-12-02-00-38
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Second pending" } }); // iws-ui compose while the first chat waits 2026-12-02-00-38
+    fireEvent.click(screen.getByRole("button", { name: "Send message" })); // iws-ui start the second independent turn 2026-12-02-00-38
+    expect(vi.mocked(api.sendMessage).mock.calls[1][0]).toBe(sessionB.session_id); // iws-ui verify separate server admission 2026-12-02-00-38
+    fireEvent.click(screen.getByRole("button", { name: "Automations" })); // iws-ui open automation controls while both chats run 2026-12-02-00-38
+    fireEvent.click(await screen.findByRole("button", { name: `Run ${automationA.name}` })); // iws-ui start automation independently of the two chats 2026-12-02-00-38
+    await waitFor(() => expect(api.runAutomation).toHaveBeenCalledWith(automationA.id, automationSession.session_id, expect.any(String))); // iws-ui require a separate automation session and turn ID 2026-12-02-00-38
+    fireEvent.change(screen.getByLabelText("Choose conversation"), { target: { value: sessionA.session_id } }); // iws-ui reopen the chat that still needs a decision 2026-12-02-00-38
+    fireEvent.click(await screen.findByRole("button", { name: "Deny" })); // iws-ui send a denial for the original approval 2026-12-02-00-38
+    expect(api.decideTool).toHaveBeenCalledWith(sessionA.session_id, "approval-a", false); // iws-ui never apply denial to the selected automation or other chat 2026-12-02-00-38
+    expect(screen.getByRole("button", { name: "Stop response" })).toBeTruthy(); // iws-ui preserve the denied turn until it answers 2026-12-02-00-38
+    await act(async () => { second.resolve(completedTurn(messageB)); await second.promise; }); // iws-ui settle the second chat out of order 2026-12-02-00-38
+    expect(screen.getByText("First pending")).toBeTruthy(); // iws-ui keep the first chat pending after another run completes 2026-12-02-00-38
+    expect(screen.queryByText(messageB.content)).toBeNull(); // iws-ui prevent cross-conversation transcript replacement 2026-12-02-00-38
+    await act(async () => { first.resolve(completedTurn(messageA)); await first.promise; }); // iws-ui settle the originating chat after denial 2026-12-02-00-38
+    expect(await screen.findByRole("button", { name: "Send message" })).toBeTruthy(); // iws-ui release the owning conversation on settlement 2026-12-02-00-38
+  }); // iws-ui finish the independent run regression 2026-12-02-00-38
+
   it("shows a safe budget error from the turn envelope", async () => {
     const reason = "The agent turn reached its configured execution budget; earlier authorized tool actions may already have taken effect.";
     const outcome = {

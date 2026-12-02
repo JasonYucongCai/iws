@@ -179,6 +179,10 @@ routes retain their legacy response shape. Browser tool approvals pause the
 active turn until the decision or the turn deadline. **Deny** blocks that tool
 call and returns a failed tool result to the agent in the same turn; it does not
 cancel the turn. Approvals are not durable or resumable across process restarts.
+While a turn runs or waits for approval, you can open a different conversation,
+create one, or start an automation. Each independent run uses a separate IPP
+incidence and counts toward the deployment's concurrent-task limit. Return to
+the originating conversation to approve, deny, or stop that turn.
 
 The browser backend menu lists the active deployment and configured provider
 models from `.env.json`. The Offline profile remains available as a deterministic

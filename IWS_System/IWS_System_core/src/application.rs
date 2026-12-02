@@ -1303,6 +1303,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_chat_turns_settle_with_distinct_incidences() { // iws-system verify request scoped incidence isolation 2026-12-02-00-44
+        let (_directory, application, backend) = admission_application(FinishReason::Stop, false).await; // iws-system pause one deterministic model request 2026-12-02-00-44
+        let application = application.with_max_concurrent_tasks(2).unwrap(); // iws-system allow unrelated admitted work to proceed 2026-12-02-00-44
+        let first = application.create_session().await.unwrap().session_id; // iws-system create the waiting conversation 2026-12-02-00-44
+        let second = application.create_session().await.unwrap().session_id; // iws-system create an independent conversation 2026-12-02-00-44
+        let pending = tokio::spawn({ // iws-system keep the first executor request in flight 2026-12-02-00-44
+            let application = application.clone(); // iws-system exercise the shared system instance 2026-12-02-00-44
+            let first = first.clone(); // iws-system retain the first session for its diagnostics 2026-12-02-00-44
+            async move { application.send_message(&first, "first".to_owned()).await } // iws-system submit the paused request 2026-12-02-00-44
+        }); // iws-system finish starting the first request 2026-12-02-00-44
+        tokio::time::timeout(Duration::from_secs(2), backend.started.notified()).await.unwrap(); // iws-system wait for first model dispatch 2026-12-02-00-44
+        tokio::time::timeout(Duration::from_secs(2), application.send_message(&second, "second".to_owned())).await.unwrap().unwrap(); // iws-system require independent completion before releasing the first model 2026-12-02-00-44
+        backend.release_first.notify_one(); // iws-system release only the paused request 2026-12-02-00-44
+        pending.await.unwrap().unwrap(); // iws-system require the original request to settle successfully 2026-12-02-00-44
+        let first_trace = application.turn_diagnostics(&first, 1).await.unwrap(); // iws-system read the first persisted settlement 2026-12-02-00-44
+        let second_trace = application.turn_diagnostics(&second, 1).await.unwrap(); // iws-system read the independent persisted settlement 2026-12-02-00-44
+        let first_incidence = first_trace[0].diagnostics["incidence"]["IPP_incidence"].as_u64().unwrap(); // iws-system require an actual first incidence number 2026-12-02-00-44
+        let second_incidence = second_trace[0].diagnostics["incidence"]["IPP_incidence"].as_u64().unwrap(); // iws-system require an actual second incidence number 2026-12-02-00-44
+        assert_ne!(first_incidence, second_incidence); // iws-system prevent two independent roots from sharing an incidence 2026-12-02-00-44
+    } // iws-system finish the concurrent settlement regression 2026-12-02-00-44
+
+    #[tokio::test] // iws-system preserve the independent automation test registration 2026-12-02-00-44
     async fn daily_automations_do_not_wait_for_an_unrelated_run() {
         let mut manifest = agent_manifest();
         manifest.execution_budget.max_tokens = Some(1024);

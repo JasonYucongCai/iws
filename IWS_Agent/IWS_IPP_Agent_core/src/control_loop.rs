@@ -1200,7 +1200,7 @@ impl AgentRuntime {
                 let call_id = call.call_id.clone();
                 let (result, content, is_error) = match routing.invoke(call).await { // iws-agent preserve the turn on tool denial 2026-12-02-00-03
                     Ok(outcome) => outcome, // iws-agent preserve normal tool results 2026-12-02-00-03
-                    Err(error) if error.code == "AGENT_TOOL_NOT_AUTHORIZED" => { // iws-agent recover only from tool authorization denial 2026-12-02-00-03
+                    Err(error) if matches!(error.code.as_str(), "AGENT_TOOL_NOT_AUTHORIZED" | "AGENT_PLAN_ONLY") => { // iws-agent report operator and read-only mode denials as tool results 2026-12-02-00-44
                         control.set_state(WorkflowState::Observing); // iws-agent observe a blocked tool without dispatch 2026-12-02-00-03
                         conversation.push(TurnMessage::ToolResult { // iws-agent return the denial to the model 2026-12-02-00-03
                             call_id, // iws-agent correlate the denial to its proposal 2026-12-02-00-03
