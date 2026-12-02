@@ -1110,7 +1110,7 @@ mod tests {
     use iws_ipp::definition::{ChecksumAlgorithm, NodeDefinition};
     use iws_ipp_runtime::executor::{ExecuteFault, Executor, ExecutorConfig};
     use iws_ipp_runtime::ports::{
-        AuditStore, DispatchFault, OutputDispatcher, PolicyFault, PolicyGuard,
+        AuditEvent, AuditStage, AuditStore, DispatchFault, OutputDispatcher, PolicyFault, PolicyGuard, // iws-system characterize offline admission audit 2026-12-02-03-53
     };
     use iws_ipp_runtime::records::{DispatchMessage, DispatchReceipt, InvocationContext};
     use iws_ipp_runtime::routing::{ChannelBinding, RoutingLimits, RuntimeNode};
@@ -1209,7 +1209,8 @@ mod tests {
         }
 
         async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, ModelFault> {
-            let finish_reason = if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            let call_index = self.calls.fetch_add(1, Ordering::SeqCst); // iws-system distinguish concurrent offline responses 2026-12-02-03-53
+            let finish_reason = if call_index == 0 { // iws-system preserve first-call pause and finish behavior 2026-12-02-03-53
                 self.started.notify_one();
                 self.release_first.notified().await;
                 if self.fault_first {
@@ -1219,9 +1220,14 @@ mod tests {
             } else {
                 FinishReason::Stop
             };
+            let content = if call_index == 0 { // iws-system identify the first admitted response 2026-12-02-03-53
+                "first run response" // iws-system identify the first admitted response 2026-12-02-03-53
+            } else { // iws-system identify the later admitted response 2026-12-02-03-53
+                "second run response" // iws-system identify the later admitted response 2026-12-02-03-53
+            }; // iws-system identify offline response ownership 2026-12-02-03-53
             Ok(ModelResponse {
                 request_id: request.request_id,
-                content: "admission test response".to_owned(),
+                content: content.to_owned(), // iws-system return the response for its admitted call 2026-12-02-03-53
                 finish_reason,
                 usage: None,
             })
@@ -1304,7 +1310,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_chat_turns_settle_with_distinct_incidences() { // iws-system verify request scoped incidence isolation 2026-12-02-00-44
-        let (_directory, application, backend) = admission_application(FinishReason::Stop, false).await; // iws-system pause one deterministic model request 2026-12-02-00-44
+        let (directory, application, backend) = admission_application(FinishReason::Stop, false).await; // iws-system inspect temporary admission audit evidence 2026-12-02-03-53
         let application = application.with_max_concurrent_tasks(2).unwrap(); // iws-system allow unrelated admitted work to proceed 2026-12-02-00-44
         let first = application.create_session().await.unwrap().session_id; // iws-system create the waiting conversation 2026-12-02-00-44
         let second = application.create_session().await.unwrap().session_id; // iws-system create an independent conversation 2026-12-02-00-44
@@ -1314,15 +1320,83 @@ mod tests {
             async move { application.send_message(&first, "first".to_owned()).await } // iws-system submit the paused request 2026-12-02-00-44
         }); // iws-system finish starting the first request 2026-12-02-00-44
         tokio::time::timeout(Duration::from_secs(2), backend.started.notified()).await.unwrap(); // iws-system wait for first model dispatch 2026-12-02-00-44
-        tokio::time::timeout(Duration::from_secs(2), application.send_message(&second, "second".to_owned())).await.unwrap().unwrap(); // iws-system require independent completion before releasing the first model 2026-12-02-00-44
+        let second_message = tokio::time::timeout( // iws-system capture the later run's completed response 2026-12-02-03-53
+            Duration::from_secs(2), // iws-system bound the later run's completion wait 2026-12-02-03-53
+            application.send_message(&second, "second".to_owned()), // iws-system run the independent second session 2026-12-02-03-53
+        ) // iws-system finish configuring the later completion wait 2026-12-02-03-53
+        .await // iws-system wait for the later run before releasing the first 2026-12-02-03-53
+        .unwrap() // iws-system require the second run not to time out 2026-12-02-03-53
+        .unwrap(); // iws-system require the second run to succeed 2026-12-02-03-53
+        assert_eq!(second_message.content, "second run response"); // iws-system prove reverse-order result ownership 2026-12-02-03-53
+        assert_eq!(second_message.session_id, second); // iws-system bind output to the second conversation 2026-12-02-03-53
         backend.release_first.notify_one(); // iws-system release only the paused request 2026-12-02-00-44
-        pending.await.unwrap().unwrap(); // iws-system require the original request to settle successfully 2026-12-02-00-44
+        let first_message = pending.await.unwrap().unwrap(); // iws-system capture the first run's eventual response 2026-12-02-03-53
+        assert_eq!(first_message.content, "first run response"); // iws-system prove the delayed result remains with its run 2026-12-02-03-53
+        assert_eq!(first_message.session_id, first); // iws-system bind output to the first conversation 2026-12-02-03-53
         let first_trace = application.turn_diagnostics(&first, 1).await.unwrap(); // iws-system read the first persisted settlement 2026-12-02-00-44
         let second_trace = application.turn_diagnostics(&second, 1).await.unwrap(); // iws-system read the independent persisted settlement 2026-12-02-00-44
         let first_incidence = first_trace[0].diagnostics["incidence"]["IPP_incidence"].as_u64().unwrap(); // iws-system require an actual first incidence number 2026-12-02-00-44
         let second_incidence = second_trace[0].diagnostics["incidence"]["IPP_incidence"].as_u64().unwrap(); // iws-system require an actual second incidence number 2026-12-02-00-44
         assert_ne!(first_incidence, second_incidence); // iws-system prevent two independent roots from sharing an incidence 2026-12-02-00-44
+        let audit_connection = rusqlite::Connection::open(directory.path().join("profile.sqlite3")).unwrap(); // iws-system inspect persisted root audit events in temporary storage 2026-12-02-03-53
+        let mut audit_statement = audit_connection // iws-system read audit events in append order 2026-12-02-03-53
+            .prepare("SELECT event_json FROM audit_events WHERE json_extract(CAST(event_json AS TEXT), '$.origin') = 'local' ORDER BY sequence") // iws-system select only local IPP root records 2026-12-02-03-53
+            .unwrap(); // iws-system require the temporary audit schema 2026-12-02-03-53
+        let audit_events = audit_statement // iws-system deserialize persisted audit records 2026-12-02-03-53
+            .query_map([], |row| row.get::<_, Vec<u8>>(0)) // iws-system load canonical event JSON 2026-12-02-03-53
+            .unwrap() // iws-system require an available temporary audit database 2026-12-02-03-53
+            .map(|row| serde_json::from_slice::<AuditEvent>(&row.unwrap()).unwrap()) // iws-system parse typed IPP events 2026-12-02-03-53
+            .collect::<Vec<_>>(); // iws-system retain observed root audit order 2026-12-02-03-53
+        assert_eq!(audit_events.len(), 4); // iws-system require prepare and completion evidence for each root 2026-12-02-03-53
+        assert_eq!(audit_events[0].correlation_id.as_deref(), Some(second.as_str())); // iws-system confirm the second root settled first 2026-12-02-03-53
+        assert_eq!(audit_events[1].correlation_id.as_deref(), Some(second.as_str())); // iws-system keep the second root's audit pair together 2026-12-02-03-53
+        assert_eq!(audit_events[2].correlation_id.as_deref(), Some(first.as_str())); // iws-system confirm the first root settled later 2026-12-02-03-53
+        assert_eq!(audit_events[3].correlation_id.as_deref(), Some(first.as_str())); // iws-system keep the first root's audit pair together 2026-12-02-03-53
+        assert_eq!(audit_events[0].stage, AuditStage::PreparedForDispatch); // iws-system verify audit preparation precedes dispatch completion 2026-12-02-03-53
+        assert_eq!(audit_events[1].stage, AuditStage::DispatchCompleted); // iws-system verify the second root completed after preparation 2026-12-02-03-53
+        assert_eq!(audit_events[2].stage, AuditStage::PreparedForDispatch); // iws-system verify the first root prepared after the second settled 2026-12-02-03-53
+        assert_eq!(audit_events[3].stage, AuditStage::DispatchCompleted); // iws-system verify the first root completed after preparation 2026-12-02-03-53
+        assert!(audit_events.iter().all(|event| event.origin == "local")); // iws-system preserve local root source qualifiers 2026-12-02-03-53
+        assert!(audit_events.iter().all(|event| event.source_node_id.is_none())); // iws-system exclude an invented source node 2026-12-02-03-53
+        assert!(audit_events.iter().all(|event| event.source_channel_id.is_none())); // iws-system exclude an invented source channel 2026-12-02-03-53
+        assert!(audit_events.iter().all(|event| event.edge_id.is_none())); // iws-system exclude an invented internal edge 2026-12-02-03-53
+        assert!(audit_events.iter().all(|event| event.incidence_number == Some(second_incidence) || event.incidence_number == Some(first_incidence))); // iws-system tie every audit event to one admitted root 2026-12-02-03-53
+        let first_events = audit_events // iws-system isolate persisted evidence by the first session qualifier 2026-12-02-03-53
+            .iter() // iws-system inspect the first root's audit slice 2026-12-02-03-53
+            .filter(|event| event.correlation_id.as_deref() == Some(first.as_str())) // iws-system select only the first root 2026-12-02-03-53
+            .collect::<Vec<_>>(); // iws-system retain the first root's ordered events 2026-12-02-03-53
+        let second_events = audit_events // iws-system isolate persisted evidence by the second session qualifier 2026-12-02-03-53
+            .iter() // iws-system inspect the second root's audit slice 2026-12-02-03-53
+            .filter(|event| event.correlation_id.as_deref() == Some(second.as_str())) // iws-system select only the second root 2026-12-02-03-53
+            .collect::<Vec<_>>(); // iws-system retain the second root's ordered events 2026-12-02-03-53
+        assert_eq!(first_events.len(), 2); // iws-system require one audit pair for the first root 2026-12-02-03-53
+        assert_eq!(second_events.len(), 2); // iws-system require one audit pair for the second root 2026-12-02-03-53
+        assert!(first_events.iter().all(|event| event.incidence_number == Some(first_incidence))); // iws-system bind the first audit pair to its incidence 2026-12-02-03-53
+        assert!(second_events.iter().all(|event| event.incidence_number == Some(second_incidence))); // iws-system bind the second audit pair to its incidence 2026-12-02-03-53
     } // iws-system finish the concurrent settlement regression 2026-12-02-00-44
+
+    #[tokio::test] // iws-system characterize legacy chat capacity and permit cleanup 2026-12-02-03-53
+    async fn send_message_admission_rejects_saturation_before_history_and_releases_capacity() { // iws-system exercise send_message_admitted through the offline System path 2026-12-02-03-53
+        let (_directory, application, backend) = admission_application(FinishReason::Stop, false).await; // iws-system create an isolated offline admission fixture 2026-12-02-03-53
+        let first = application.create_session().await.unwrap().session_id; // iws-system create the held session 2026-12-02-03-53
+        let second = application.create_session().await.unwrap().session_id; // iws-system create an independent saturated session 2026-12-02-03-53
+        let pending = tokio::spawn({ // iws-system keep the first legacy chat request in flight 2026-12-02-03-53
+            let application = application.clone(); // iws-system share the same bounded application 2026-12-02-03-53
+            let first = first.clone(); // iws-system retain the owning session handle 2026-12-02-03-53
+            async move { application.send_message(&first, "first".to_owned()).await } // iws-system enter send_message_admitted 2026-12-02-03-53
+        }); // iws-system start the first admitted chat request 2026-12-02-03-53
+        tokio::time::timeout(Duration::from_secs(2), backend.started.notified()).await.unwrap(); // iws-system wait until the first request occupies capacity 2026-12-02-03-53
+        let rejected = application.send_message(&second, "must not start".to_owned()).await; // iws-system probe saturation through the legacy chat entry 2026-12-02-03-53
+        assert!(matches!(rejected, Err(UiApplicationError::CapacityExceeded))); // iws-system require an explicit non-queuing rejection 2026-12-02-03-53
+        assert!(application.get_messages(&second, 10).await.unwrap().is_empty()); // iws-system prove rejection precedes history writes 2026-12-02-03-53
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 1); // iws-system prove rejected work never reached the backend 2026-12-02-03-53
+        backend.release_first.notify_one(); // iws-system release the admitted first request 2026-12-02-03-53
+        let first_message = tokio::time::timeout(Duration::from_secs(2), pending).await.unwrap().unwrap().unwrap(); // iws-system require settlement and release after success 2026-12-02-03-53
+        assert_eq!(first_message.content, "first run response"); // iws-system check the first offline result 2026-12-02-03-53
+        let retry = application.send_message(&second, "second".to_owned()).await.unwrap(); // iws-system retry after capacity becomes available 2026-12-02-03-53
+        assert_eq!(retry.content, "second run response"); // iws-system prove the System permit was released 2026-12-02-03-53
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 2); // iws-system account for only admitted backend calls 2026-12-02-03-53
+    } // iws-system finish direct chat saturation regression 2026-12-02-03-53
 
     #[tokio::test] // iws-system preserve the independent automation test registration 2026-12-02-00-44
     async fn daily_automations_do_not_wait_for_an_unrelated_run() {

@@ -609,7 +609,7 @@ fn validate_acyclic(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::{AuditFault, AuditReceipt, ObjectFault, PolicyFault};
+    use crate::ports::{AuditEvent, AuditFault, AuditReceipt, ObjectFault, PolicyFault}; // iws-ipp record offline route provenance 2026-12-02-03-53
     use crate::records::ObjectRequest;
     use iws_ipp::topology::Endpoint;
     use serde_json::json;
@@ -643,6 +643,55 @@ mod tests {
             Ok(request.payload)
         }
     }
+
+    #[derive(Default)] // iws-ipp collect offline admission evidence 2026-12-02-03-53
+    struct AdmissionTrace { // iws-ipp collect offline admission evidence 2026-12-02-03-53
+        events: Mutex<Vec<AuditEvent>>, // iws-ipp capture typed Executor and route audit 2026-12-02-03-53
+        order: Mutex<Vec<String>>, // iws-ipp capture policy, Object, and audit order 2026-12-02-03-53
+    } // iws-ipp finish offline admission evidence state 2026-12-02-03-53
+
+    struct TraceAudit(Arc<AdmissionTrace>); // iws-ipp record offline route audit events 2026-12-02-03-53
+
+    #[async_trait] // iws-ipp instrument the audit boundary for the baseline test 2026-12-02-03-53
+    impl AuditStore for TraceAudit { // iws-ipp record actual Executor audit appends 2026-12-02-03-53
+        async fn append(&self, event: AuditEvent) -> Result<AuditReceipt, AuditFault> { // iws-ipp capture audit fields and order 2026-12-02-03-53
+            let marker = format!("audit:{}:{:?}", event.channel_id, event.stage); // iws-ipp name each ordered audit transition 2026-12-02-03-53
+            self.0.order.lock().unwrap().push(marker); // iws-ipp retain audit order with guard and Object calls 2026-12-02-03-53
+            let mut events = self.0.events.lock().unwrap(); // iws-ipp store the exact typed audit event 2026-12-02-03-53
+            events.push(event); // iws-ipp persist the event in the deterministic fixture 2026-12-02-03-53
+            let sequence = events.len() as u64; // iws-ipp provide a deterministic fixture receipt 2026-12-02-03-53
+            Ok(AuditReceipt { // iws-ipp acknowledge successful fixture audit storage 2026-12-02-03-53
+                sequence, // iws-ipp return the local append sequence 2026-12-02-03-53
+                event_digest: format!("event-{sequence}"), // iws-ipp return a stable fixture digest 2026-12-02-03-53
+                previous_digest: sequence.checked_sub(1).map(|previous| format!("event-{previous}")), // iws-ipp retain fixture chain linkage 2026-12-02-03-53
+            }) // iws-ipp finish the fixture audit receipt 2026-12-02-03-53
+        } // iws-ipp finish recording audit appends 2026-12-02-03-53
+    } // iws-ipp finish the recording audit implementation 2026-12-02-03-53
+
+    struct TracePolicy(Arc<AdmissionTrace>); // iws-ipp record offline policy guard order 2026-12-02-03-53
+
+    #[async_trait] // iws-ipp instrument the guard boundary for the baseline test 2026-12-02-03-53
+    impl PolicyGuard for TracePolicy { // iws-ipp record each local authorization 2026-12-02-03-53
+        async fn authorize(&self, context: &InvocationContext) -> Result<(), PolicyFault> { // iws-ipp identify authorization order by channel 2026-12-02-03-53
+            self.0.order.lock().unwrap().push(format!("policy:{}", context.channel_id)); // iws-ipp record guard entry before Object processing 2026-12-02-03-53
+            Ok(()) // iws-ipp allow only this deterministic local fixture 2026-12-02-03-53
+        } // iws-ipp finish the recording policy method 2026-12-02-03-53
+    } // iws-ipp finish the recording policy implementation 2026-12-02-03-53
+
+    struct TraceObject { // iws-ipp capture ObjectRequest context for both channels 2026-12-02-03-53
+        trace: Arc<AdmissionTrace>, // iws-ipp share ordered execution evidence 2026-12-02-03-53
+        requests: Arc<Mutex<Vec<ObjectRequest>>>, // iws-ipp retain exact ObjectRequest envelopes 2026-12-02-03-53
+    } // iws-ipp finish the recording Object structure 2026-12-02-03-53
+
+    #[async_trait] // iws-ipp instrument Object invocation for the baseline test 2026-12-02-03-53
+    impl ProcessingObject for TraceObject { // iws-ipp capture Object entry context and payload 2026-12-02-03-53
+        async fn process(&self, request: ObjectRequest) -> Result<Value, ObjectFault> { // iws-ipp inspect guarded Object input 2026-12-02-03-53
+            let channel = request.context.channel_id.clone(); // iws-ipp retain the current Object channel label 2026-12-02-03-53
+            self.trace.order.lock().unwrap().push(format!("object:{channel}")); // iws-ipp record Object entry after policy 2026-12-02-03-53
+            self.requests.lock().unwrap().push(request.clone()); // iws-ipp preserve the ObjectRequest for assertions 2026-12-02-03-53
+            Ok(request.payload) // iws-ipp preserve ordinary offline echo output 2026-12-02-03-53
+        } // iws-ipp finish the recording Object method 2026-12-02-03-53
+    } // iws-ipp finish the recording Object implementation 2026-12-02-03-53
 
     fn definition(mode: FlowMode) -> NodeDefinition {
         let mut definition: NodeDefinition =
@@ -737,6 +786,92 @@ mod tests {
         }
     }
 
+    #[tokio::test] // iws-ipp characterize local and internal admission provenance 2026-12-02-03-53
+    async fn runtime_root_preserves_source_qualifiers_and_guard_audit_order() { // iws-ipp verify the offline RuntimeNode entry contract 2026-12-02-03-53
+        let trace = Arc::new(AdmissionTrace::default()); // iws-ipp create isolated policy and audit observations 2026-12-02-03-53
+        let requests = Arc::new(Mutex::new(Vec::new())); // iws-ipp capture root and routed ObjectRequest values 2026-12-02-03-53
+        let definition = definition(FlowMode::RequestScoped); // iws-ipp use the existing offline two-channel fixture 2026-12-02-03-53
+        let bindings = ["source", "target"] // iws-ipp bind a deterministic source and target 2026-12-02-03-53
+            .into_iter() // iws-ipp create one binding per declared channel 2026-12-02-03-53
+            .map(|channel| { // iws-ipp share recording objects and guards across both channels 2026-12-02-03-53
+                ( // iws-ipp construct one offline channel binding 2026-12-02-03-53
+                    channel.to_owned(), // iws-ipp use the declared channel identity 2026-12-02-03-53
+                    ChannelBinding { // iws-ipp provide the processing and policy peers 2026-12-02-03-53
+                        object: Arc::new(TraceObject { trace: trace.clone(), requests: requests.clone() }), // iws-ipp record each Object request 2026-12-02-03-53
+                        policy: Arc::new(TracePolicy(trace.clone())), // iws-ipp record each policy check 2026-12-02-03-53
+                    }, // iws-ipp finish the channel binding 2026-12-02-03-53
+                ) // iws-ipp finish the channel pair 2026-12-02-03-53
+            }) // iws-ipp finish binding construction 2026-12-02-03-53
+            .collect(); // iws-ipp collect bindings for RuntimeNode construction 2026-12-02-03-53
+        let node_id = definition.node_id.clone(); // iws-ipp retain the trusted local node identity 2026-12-02-03-53
+        let node = RuntimeNode::build( // iws-ipp construct the offline request-scoped route 2026-12-02-03-53
+            &definition, // iws-ipp use the validated offline declaration 2026-12-02-03-53
+            bindings, // iws-ipp install both recording channel bindings 2026-12-02-03-53
+            Arc::new(TraceAudit(trace.clone())), // iws-ipp capture actual audit events and order 2026-12-02-03-53
+            RoutingLimits { max_pending: 8, timeout: Duration::from_secs(2) }, // iws-ipp use bounded offline routing capacity 2026-12-02-03-53
+        ) // iws-ipp finish RuntimeNode construction 2026-12-02-03-53
+        .unwrap(); // iws-ipp require the offline declaration to bind 2026-12-02-03-53
+        let payload = json!({"value": 1}); // iws-ipp define an ordinary user payload 2026-12-02-03-53
+        let result = node // iws-ipp exercise the public local RuntimeNode admission 2026-12-02-03-53
+            .invoke("source", "root:one".to_owned(), Some("session:one".to_owned()), payload.clone()) // iws-ipp admit one local root with explicit correlation 2026-12-02-03-53
+            .await // iws-ipp wait for the request-scoped child route to settle 2026-12-02-03-53
+            .unwrap(); // iws-ipp require successful ordinary output 2026-12-02-03-53
+        assert_eq!(result.output, payload); // iws-ipp preserve the public root output 2026-12-02-03-53
+        assert_eq!(result.dispatch_receipts.len(), 1); // iws-ipp expose the accepted internal route 2026-12-02-03-53
+        assert_eq!(result.dispatch_receipts[0].target_channel_id, "target"); // iws-ipp identify the declared target 2026-12-02-03-53
+        assert!(result.dispatch_receipts[0].accepted); // iws-ipp record that routing accepted the message 2026-12-02-03-53
+        node.drain().await.unwrap(); // iws-ipp ensure the route supervisor has no unfinished work 2026-12-02-03-53
+        let requests = requests.lock().unwrap().clone(); // iws-ipp snapshot the ObjectRequest envelopes 2026-12-02-03-53
+        assert_eq!(requests.len(), 2); // iws-ipp require one root and one internal Object invocation 2026-12-02-03-53
+        assert_eq!(requests[0].payload, payload); // iws-ipp confirm the root Object receives business input 2026-12-02-03-53
+        assert_eq!(requests[0].context, InvocationContext { // iws-ipp verify root context supplied to ObjectRequest 2026-12-02-03-53
+            node_id: node_id.clone(), // iws-ipp retain the node's local identity 2026-12-02-03-53
+            channel_id: "source".to_owned(), // iws-ipp identify the root channel 2026-12-02-03-53
+            invocation_id: "root:one".to_owned(), // iws-ipp retain the root invocation identifier 2026-12-02-03-53
+            correlation_id: Some("session:one".to_owned()), // iws-ipp retain the root's application correlation 2026-12-02-03-53
+            source: InputOrigin::Local, // iws-ipp qualify the admitted root as local 2026-12-02-03-53
+            source_node_id: None, // iws-ipp forbid an invented upstream node 2026-12-02-03-53
+            source_channel_id: None, // iws-ipp forbid an invented upstream channel 2026-12-02-03-53
+            edge_id: None, // iws-ipp forbid an invented internal edge 2026-12-02-03-53
+        }); // iws-ipp finish root context assertion 2026-12-02-03-53
+        assert_eq!(requests[1].payload, payload); // iws-ipp preserve payload on the declared internal route 2026-12-02-03-53
+        assert_eq!(requests[1].context, InvocationContext { // iws-ipp verify trusted internal source qualifiers 2026-12-02-03-53
+            node_id: node_id.clone(), // iws-ipp retain the same node identity 2026-12-02-03-53
+            channel_id: "target".to_owned(), // iws-ipp identify the destination channel 2026-12-02-03-53
+            invocation_id: "root:one:source-target".to_owned(), // iws-ipp bind the target invocation to its edge 2026-12-02-03-53
+            correlation_id: Some("session:one".to_owned()), // iws-ipp preserve the admitted request correlation 2026-12-02-03-53
+            source: InputOrigin::Internal, // iws-ipp qualify the routed request as internal 2026-12-02-03-53
+            source_node_id: Some(node_id.clone()), // iws-ipp bind the actual source node 2026-12-02-03-53
+            source_channel_id: Some("source".to_owned()), // iws-ipp bind the actual source channel 2026-12-02-03-53
+            edge_id: Some("source-target".to_owned()), // iws-ipp bind the declared internal edge 2026-12-02-03-53
+        }); // iws-ipp finish internal context assertion 2026-12-02-03-53
+        let events = trace.events.lock().unwrap().clone(); // iws-ipp inspect persisted Executor and route events 2026-12-02-03-53
+        assert_eq!(events.iter().map(|event| (event.channel_id.as_str(), event.stage)).collect::<Vec<_>>(), vec![("source", AuditStage::PreparedForDispatch), ("source", AuditStage::RouteAccepted), ("target", AuditStage::PreparedForDispatch), ("target", AuditStage::DispatchCompleted), ("source", AuditStage::RouteCompleted), ("source", AuditStage::DispatchCompleted)]); // iws-ipp verify pre-dispatch audit and target settlement ordering 2026-12-02-03-53
+        let root_event = events.iter().find(|event| event.channel_id == "source" && event.stage == AuditStage::PreparedForDispatch).unwrap(); // iws-ipp select the root invocation evidence 2026-12-02-03-53
+        assert_eq!(root_event.origin, "local"); // iws-ipp preserve local root provenance in audit 2026-12-02-03-53
+        assert_eq!(root_event.source_node_id, None); // iws-ipp omit an upstream node for the root 2026-12-02-03-53
+        assert_eq!(root_event.source_channel_id, None); // iws-ipp omit an upstream channel for the root 2026-12-02-03-53
+        assert_eq!(root_event.edge_id, None); // iws-ipp omit an internal edge for the root 2026-12-02-03-53
+        let target_event = events.iter().find(|event| event.channel_id == "target" && event.stage == AuditStage::PreparedForDispatch).unwrap(); // iws-ipp select the internal invocation evidence 2026-12-02-03-53
+        assert_eq!(target_event.origin, "internal"); // iws-ipp preserve internal source provenance in audit 2026-12-02-03-53
+        assert_eq!(target_event.source_node_id.as_deref(), Some(node_id.as_str())); // iws-ipp bind audit to the actual source node 2026-12-02-03-53
+        assert_eq!(target_event.source_channel_id.as_deref(), Some("source")); // iws-ipp bind audit to the actual source channel 2026-12-02-03-53
+        assert_eq!(target_event.edge_id.as_deref(), Some("source-target")); // iws-ipp bind audit to the declared edge 2026-12-02-03-53
+        assert_eq!(root_event.incidence_number, target_event.incidence_number); // iws-ipp retain one trusted incidence through internal routing 2026-12-02-03-53
+        assert!(node.router.pending.lock().unwrap().is_empty()); // iws-ipp confirm settled route keys are removed 2026-12-02-03-53
+        let order = trace.order.lock().unwrap().clone(); // iws-ipp inspect policy, Object, and audit order 2026-12-02-03-53
+        let position = |marker: &str| order.iter().position(|event| event == marker).unwrap(); // iws-ipp locate deterministic boundary transitions 2026-12-02-03-53
+        assert!(position("policy:source") < position("object:source")); // iws-ipp require root policy before Object invocation 2026-12-02-03-53
+        assert!(position("object:source") < position("audit:source:PreparedForDispatch")); // iws-ipp require Object completion before prepared audit 2026-12-02-03-53
+        assert!(position("audit:source:PreparedForDispatch") < position("audit:source:RouteAccepted")); // iws-ipp require mandatory audit before route acceptance 2026-12-02-03-53
+        assert!(position("audit:source:RouteAccepted") < position("policy:target")); // iws-ipp require route admission before target policy 2026-12-02-03-53
+        assert!(position("policy:target") < position("object:target")); // iws-ipp require target policy before Object invocation 2026-12-02-03-53
+        assert!(position("object:target") < position("audit:target:PreparedForDispatch")); // iws-ipp require target Object completion before audit 2026-12-02-03-53
+        assert!(position("audit:target:PreparedForDispatch") < position("audit:target:DispatchCompleted")); // iws-ipp require target pre-dispatch audit before settlement 2026-12-02-03-53
+        assert!(position("audit:target:DispatchCompleted") < position("audit:source:RouteCompleted")); // iws-ipp require target settlement before route completion 2026-12-02-03-53
+        assert!(position("audit:source:RouteCompleted") < position("audit:source:DispatchCompleted")); // iws-ipp require route completion before root settlement 2026-12-02-03-53
+    } // iws-ipp finish local and internal provenance characterization 2026-12-02-03-53
+
     struct Controlled {
         started: Arc<tokio::sync::Notify>,
         release: Arc<tokio::sync::Notify>,
@@ -818,6 +953,40 @@ mod tests {
         assert_eq!(waiting.await.unwrap().unwrap().output, json!({"wait": true}));
         assert!(node.router.pending.lock().unwrap().is_empty());
     }
+
+    #[tokio::test] // iws-ipp characterize bounded request-scoped route saturation 2026-12-02-03-53
+    async fn request_scoped_route_saturation_releases_pending_capacity() { // iws-ipp verify saturation and cleanup at RuntimeNode::invoke 2026-12-02-03-53
+        let started = Arc::new(tokio::sync::Notify::new()); // iws-ipp signal when the held target begins 2026-12-02-03-53
+        let release = Arc::new(tokio::sync::Notify::new()); // iws-ipp control completion of the held target 2026-12-02-03-53
+        let calls = Arc::new(Mutex::new(Vec::new())); // iws-ipp record the source and target object calls 2026-12-02-03-53
+        let bindings = BTreeMap::from([ // iws-ipp bind the source and request-scoped target 2026-12-02-03-53
+            ("source".to_owned(), ChannelBinding { object: Arc::new(Echo(calls.clone())), policy: Arc::new(Allow) }), // iws-ipp keep the source deterministic 2026-12-02-03-53
+            ("target".to_owned(), ChannelBinding { object: Arc::new(Controlled { started: started.clone(), release: release.clone() }), policy: Arc::new(Allow) }), // iws-ipp pause the active route target 2026-12-02-03-53
+        ]); // iws-ipp finish the test bindings 2026-12-02-03-53
+        let node = RuntimeNode::build( // iws-ipp construct a single-slot route queue 2026-12-02-03-53
+            &definition(FlowMode::RequestScoped), // iws-ipp reuse the offline route declaration 2026-12-02-03-53
+            bindings, // iws-ipp install the deterministic Object bindings 2026-12-02-03-53
+            Arc::new(Log::default()), // iws-ipp keep audit storage isolated to this fixture 2026-12-02-03-53
+            RoutingLimits { max_pending: 1, timeout: Duration::from_secs(2) }, // iws-ipp allow exactly one pending route 2026-12-02-03-53
+        ) // iws-ipp finish bounded RuntimeNode construction 2026-12-02-03-53
+        .unwrap(); // iws-ipp require valid offline construction 2026-12-02-03-53
+        let waiting_node = node.clone(); // iws-ipp run the held request independently 2026-12-02-03-53
+        let waiting = tokio::spawn(async move { // iws-ipp retain the first route while the target waits 2026-12-02-03-53
+            waiting_node.invoke("source", "held".to_owned(), Some("session".to_owned()), json!({"wait": true})).await // iws-ipp occupy the only pending route slot 2026-12-02-03-53
+        }); // iws-ipp start the first request-scoped route 2026-12-02-03-53
+        tokio::time::timeout(Duration::from_secs(1), started.notified()).await.unwrap(); // iws-ipp wait until the route consumes capacity 2026-12-02-03-53
+        let rejected = node.invoke("source", "overflow".to_owned(), Some("session".to_owned()), json!({"wait": false})).await; // iws-ipp attempt a second route while saturated 2026-12-02-03-53
+        assert!(matches!(rejected, Err(ExecuteFault::Dispatch(DispatchFault::Rejected)))); // iws-ipp require an explicit capacity rejection 2026-12-02-03-53
+        assert_eq!(node.router.pending.lock().unwrap().len(), 1); // iws-ipp ensure rejection adds no leaked pending key 2026-12-02-03-53
+        release.notify_one(); // iws-ipp allow the first routed request to settle 2026-12-02-03-53
+        let completed = waiting.await.unwrap().unwrap(); // iws-ipp require successful settlement of the held route 2026-12-02-03-53
+        assert_eq!(completed.output, json!({"wait": true})); // iws-ipp preserve the held root's ordinary output 2026-12-02-03-53
+        assert!(node.router.pending.lock().unwrap().is_empty()); // iws-ipp confirm settlement removes its pending route key 2026-12-02-03-53
+        let retry = node.invoke("source", "retry".to_owned(), None, json!({"wait": false})).await.unwrap(); // iws-ipp prove route capacity is released after settlement 2026-12-02-03-53
+        assert_eq!(retry.output, json!({"wait": false})); // iws-ipp preserve the retry's ordinary output 2026-12-02-03-53
+        assert!(node.router.pending.lock().unwrap().is_empty()); // iws-ipp confirm the successful retry also cleans pending state 2026-12-02-03-53
+        node.drain().await.unwrap(); // iws-ipp verify no supervised route task remains 2026-12-02-03-53
+    } // iws-ipp finish route saturation and cleanup characterization 2026-12-02-03-53
 
     #[tokio::test]
     async fn input_rejection_never_invokes_or_routes_an_object() {
