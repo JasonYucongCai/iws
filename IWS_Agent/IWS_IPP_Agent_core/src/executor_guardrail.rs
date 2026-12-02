@@ -221,7 +221,7 @@ pub enum AgentMode {
 }
 
 impl AgentMode {
-    pub(crate) fn as_str(self) -> &'static str { // iws-agent pass trusted mode into scoped tool grants 2026-12-02-15-02
+    pub fn as_str(self) -> &'static str { // iws-agent expose the canonical mode label for trusted System grant scopes 2026-12-02-16-34
         match self { // iws-agent map the fixed mode enum without model input 2026-12-02-15-02
             Self::Ask => "ask", // iws-agent bind Ask-mode effects 2026-12-02-15-02
             Self::Edit => "edit", // iws-agent bind Edit-mode effects 2026-12-02-15-02

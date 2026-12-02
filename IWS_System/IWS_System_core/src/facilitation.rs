@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet}; // iws-system retain exact Agent effect scopes during policy binding 2026-12-02-16-34
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,6 +16,10 @@ use iws_agent_tools::{
 };
 use iws_agentic::manifest::AgentManifest;
 use iws_ipp::definition::NodeDefinition;
+use iws_ipp_runtime::authorization::{ // iws-system bind node-scoped Agent grants to trusted tool contracts 2026-12-02-16-34
+    AuthorizationRequest, BranchPath, EffectReservation, GrantDecisionEvidence, // iws-system retain typed grant requests and evidence 2026-12-02-16-34
+    GrantLevel, GrantOperation, GrantPolicyGuard, GrantSpec, IncidenceId, PolicyInvocation, ResourcePath, // iws-system build shared run-private grant state 2026-12-02-16-34
+}; // iws-system finish scoped Agent grant imports 2026-12-02-16-34
 use iws_ipp_runtime::ports::{AuditStore, PolicyFault, PolicyGuard};
 use iws_ipp_runtime::records::InvocationContext;
 use iws_ipp_runtime::routing::{ChannelBinding, RoutingLimits, RuntimeNode};
@@ -398,6 +402,21 @@ pub(crate) async fn construct_node(
         .as_ref()
         .map(|path| resolve(directory, path));
     let environment = Arc::new(BackendEnvironment::load(env_path.as_deref())?);
+    let node_scope = ResourcePath::new(["channel", definition.node_id.as_str()]) // iws-system scope run grants to the bound Agent node 2026-12-02-16-34
+        .map_err(|error| SystemError::AgentBinding(error.to_string()))?; // iws-system fail construction on invalid grant scope 2026-12-02-16-34
+    let grant_spec = GrantSpec::new( // iws-system allow only the existing invocation operation 2026-12-02-16-34
+        GrantLevel::Execute, // iws-system require execute-level authority for Agent work 2026-12-02-16-34
+        [GrantOperation::Invoke], // iws-system do not grant delegation, graph changes, or recall 2026-12-02-16-34
+        [node_scope], // iws-system leave per-channel and tool scope to receiver-local checks 2026-12-02-16-34
+        BranchPath::root(), // iws-system bind standard Agent effects to the admitted root branch 2026-12-02-16-34
+        None, // iws-system preserve the deployment's existing expiry policy 2026-12-02-16-34
+        None, // iws-system retain existing Agent turn/action budgets as the effect bound 2026-12-02-16-34
+    ) // iws-system finish standard Agent grant declaration 2026-12-02-16-34
+    .map_err(|error| SystemError::AgentBinding(error.to_string()))?; // iws-system surface invalid grant configuration 2026-12-02-16-34
+    let grant_policy = Arc::new( // iws-system share per-incidence grant state across Agent channels 2026-12-02-16-34
+        GrantPolicyGuard::new(grant_spec.clone(), grant_spec) // iws-system use the node scope as both root and local ceiling 2026-12-02-16-34
+            .map_err(|error| SystemError::AgentBinding(error.to_string()))?, // iws-system fail closed if grant ceilings conflict 2026-12-02-16-34
+    ); // iws-system finish shared Agent grant manager 2026-12-02-16-34
     let mut bindings = BTreeMap::new();
     let entry = settings
         .entry_channel
@@ -423,6 +442,7 @@ pub(crate) async fn construct_node(
             managed_secrets.clone(),
         )
         .await?;
+        let mut tool_effect_resources = BTreeSet::new(); // iws-system bind only this channel's advertised tool scopes 2026-12-02-16-34
         let runtime = if let Some(binding) = binding {
             let kind: AgentKind = serde_json::from_value(serde_json::json!(binding.kind))
                 .map_err(|_| SystemError::AgentBinding("unknown agent family".to_owned()))?;
@@ -470,6 +490,16 @@ pub(crate) async fn construct_node(
                 ).with_caller(iws_ipp_runtime::routing::ServiceCaller::new(definition.node_id.clone(), channel_id.clone()))),
                 None => tools,
             };
+            for descriptor in tools.descriptors().iter() { // iws-system derive effect scopes from the bound provider catalog 2026-12-02-16-34
+                tool_effect_resources.insert(agent_tool_effect_resource( // iws-system pin the exact Agent tool contract before dispatch 2026-12-02-16-34
+                    &definition.node_id, // iws-system use the validated node binding 2026-12-02-16-34
+                    &channel_id, // iws-system isolate tool effects to their Agent channel 2026-12-02-16-34
+                    &descriptor.tool_id, // iws-system use the selected provider tool identity 2026-12-02-16-34
+                    &descriptor.version, // iws-system pin the selected descriptor version 2026-12-02-16-34
+                    mode.as_str(), // iws-system match Agent's canonical trusted mode label 2026-12-02-16-34
+                    &descriptor.authority_scope, // iws-system retain the descriptor's declared data/effect scope 2026-12-02-16-34
+                )?); // iws-system reject scopes the grant model cannot represent 2026-12-02-16-34
+            } // iws-system finish binding this channel's tool effect set 2026-12-02-16-34
             Some(
                 AgentRuntime::new(kind, mode, tools)
                     .with_audit_store(audit.clone())
@@ -490,9 +520,14 @@ pub(crate) async fn construct_node(
                 channel_id.clone(),
                 ChannelBinding {
                     object: Arc::new(agent),
-                    policy: Arc::new(LocalPolicy(iws_settings::authority_management::Grant::channel(
-                        definition.node_id.clone(), channel_id,
-                    ))),
+                    policy: Arc::new(LocalPolicy { // iws-system compose legacy channel authorization with scoped grants 2026-12-02-16-34
+                        channel_grant: iws_settings::authority_management::Grant::channel( // iws-system preserve the existing invocation permission 2026-12-02-16-34
+                            definition.node_id.clone(), // iws-system bind authorization to this node 2026-12-02-16-34
+                            channel_id.clone(), // iws-system bind authorization to this channel 2026-12-02-16-34
+                        ), // iws-system finish channel grant binding 2026-12-02-16-34
+                        grant_policy: Arc::clone(&grant_policy), // iws-system reuse run-private grants across channel continuations 2026-12-02-16-34
+                        tool_effect_resources, // iws-system constrain effects to exact descriptors for this channel 2026-12-02-16-34
+                    }), // iws-system finish Agent policy adapter binding 2026-12-02-16-34
                 },
             )
             .is_some()
@@ -516,6 +551,30 @@ pub(crate) async fn construct_node(
     }
     Ok((node, entry))
 }
+
+fn agent_tool_effect_resource( // iws-system align standard grants with the Agent effect request shape 2026-12-02-16-34
+    node_id: &str, // iws-system bind the node from trusted System construction 2026-12-02-16-34
+    channel_id: &str, // iws-system bind the selected Agent channel 2026-12-02-16-34
+    tool_id: &str, // iws-system bind the provider's manifested tool ID 2026-12-02-16-34
+    descriptor_version: &str, // iws-system bind the provider contract version 2026-12-02-16-34
+    mode: &str, // iws-system bind the canonical Agent execution mode 2026-12-02-16-34
+    authority_scope: &str, // iws-system bind the declared resource scope 2026-12-02-16-34
+) -> Result<ResourcePath, SystemError> { // iws-system reject malformed grant resource construction 2026-12-02-16-34
+    ResourcePath::new([ // iws-system preserve the Executor's structured effect path 2026-12-02-16-34
+        "channel", // iws-system identify the Agent channel resource root 2026-12-02-16-34
+        node_id, // iws-system bind the current node identity 2026-12-02-16-34
+        channel_id, // iws-system bind the current channel identity 2026-12-02-16-34
+        "tool", // iws-system separate tool effects from Object invocation 2026-12-02-16-34
+        tool_id, // iws-system bind one exact provider tool 2026-12-02-16-34
+        "descriptor", // iws-system identify the tool contract dimension 2026-12-02-16-34
+        descriptor_version, // iws-system pin the descriptor version 2026-12-02-16-34
+        "mode", // iws-system identify the trusted Agent mode dimension 2026-12-02-16-34
+        mode, // iws-system preserve the canonical mode value 2026-12-02-16-34
+        "scope", // iws-system identify the declared authority dimension 2026-12-02-16-34
+        authority_scope, // iws-system preserve the descriptor's exact authority scope 2026-12-02-16-34
+    ]) // iws-system finish the structured effect resource 2026-12-02-16-34
+    .map_err(|error| SystemError::AgentBinding(error.to_string())) // iws-system expose malformed profile scope as a binding error 2026-12-02-16-34
+} // iws-system finish Agent tool scope construction 2026-12-02-16-34
 
 async fn bind_model(
     settings: &ModelBindingSettings,
@@ -647,17 +706,67 @@ async fn bind_model(
     }
 }
 
-struct LocalPolicy(iws_settings::authority_management::Grant);
+struct LocalPolicy { // iws-system adapt existing channel grants to run-scoped Agent effects 2026-12-02-16-34
+    channel_grant: iws_settings::authority_management::Grant, // iws-system preserve existing per-channel invocation authority 2026-12-02-16-34
+    grant_policy: Arc<GrantPolicyGuard>, // iws-system hold the shared run-private grant manager 2026-12-02-16-34
+    tool_effect_resources: BTreeSet<ResourcePath>, // iws-system enforce exact channel tool descriptor scopes 2026-12-02-16-34
+} // iws-system finish standard Agent policy adapter fields 2026-12-02-16-34
 #[async_trait::async_trait]
 impl PolicyGuard for LocalPolicy {
     async fn authorize(&self, context: &InvocationContext) -> Result<(), PolicyFault> {
-        if self.0.allows(iws_settings::authority_management::Operation::Invoke,
-            &context.node_id, &context.channel_id, &[], std::time::Instant::now()) {
+        if self.channel_grant.allows( // iws-system retain the existing invocation authorization check 2026-12-02-16-34
+            iws_settings::authority_management::Operation::Invoke, // iws-system require explicit channel invocation authority 2026-12-02-16-34
+            &context.node_id, // iws-system check the Executor-bound node identity 2026-12-02-16-34
+            &context.channel_id, // iws-system check the Executor-bound channel identity 2026-12-02-16-34
+            &[], // iws-system keep the existing root branch scope 2026-12-02-16-34
+            std::time::Instant::now(), // iws-system evaluate grant expiry at use 2026-12-02-16-34
+        ) { // iws-system complete local channel authorization 2026-12-02-16-34
             Ok(())
         } else {
             Err(PolicyFault::Denied)
         }
     }
+
+    async fn admit_root( // iws-system admit a grant only after the current channel is allowed 2026-12-02-16-34
+        &self, // iws-system retain the policy adapter 2026-12-02-16-34
+        incidence: IncidenceId, // iws-system use only the Executor-assigned flow identity 2026-12-02-16-34
+        context: &InvocationContext, // iws-system validate the admitted channel before root binding 2026-12-02-16-34
+    ) -> Result<(), PolicyFault> { // iws-system preserve typed root-admission failures 2026-12-02-16-34
+        self.authorize(context).await?; // iws-system preserve existing channel permission semantics 2026-12-02-16-34
+        self.grant_policy.admit_root(incidence, context).await // iws-system bind the trusted root to the shared grant manager 2026-12-02-16-34
+    } // iws-system finish Agent root grant admission 2026-12-02-16-34
+
+    fn pin_incidence( // iws-system retain grant state while a detached route is active 2026-12-02-16-34
+        &self, // iws-system retain the policy adapter 2026-12-02-16-34
+        incidence: IncidenceId, // iws-system use the trusted incidence number 2026-12-02-16-34
+    ) -> Result<Option<iws_ipp_runtime::authorization::IncidencePin>, PolicyFault> { // iws-system preserve optional route pins for compatible policies 2026-12-02-16-34
+        self.grant_policy.pin_incidence(incidence) // iws-system delegate route lifetime to the grant manager 2026-12-02-16-34
+    } // iws-system finish Agent grant route pinning 2026-12-02-16-34
+
+    fn finish_incidence(&self, incidence: IncidenceId) { // iws-system release the run grant after root settlement 2026-12-02-16-34
+        self.grant_policy.finish_incidence(incidence); // iws-system keep cleanup in the existing grant manager 2026-12-02-16-34
+    } // iws-system finish Agent root grant cleanup 2026-12-02-16-34
+
+    async fn authorize_request( // iws-system compose channel checks with scoped grant evidence 2026-12-02-16-34
+        &self, // iws-system retain the policy adapter 2026-12-02-16-34
+        invocation: &PolicyInvocation<'_>, // iws-system accept only trusted Executor invocation metadata 2026-12-02-16-34
+    ) -> Result<Option<GrantDecisionEvidence>, PolicyFault> { // iws-system preserve optional policy evidence 2026-12-02-16-34
+        self.authorize(invocation.context).await?; // iws-system retain legacy channel authorization first 2026-12-02-16-34
+        self.grant_policy.authorize_request(invocation).await // iws-system authorize the request against the admitted run grant 2026-12-02-16-34
+    } // iws-system finish Agent scoped invocation authorization 2026-12-02-16-34
+
+    fn reserve_agent_tool_effect( // iws-system reserve effects only for this channel's exact contracts 2026-12-02-16-34
+        &self, // iws-system retain the policy adapter 2026-12-02-16-34
+        incidence: IncidenceId, // iws-system use the trusted Executor incidence 2026-12-02-16-34
+        request: AuthorizationRequest, // iws-system check the Agent's exact structured request 2026-12-02-16-34
+        cost: u64, // iws-system preserve the runtime's effect-unit accounting 2026-12-02-16-34
+    ) -> Result<Option<EffectReservation>, PolicyFault> { // iws-system return only a valid scoped reservation 2026-12-02-16-34
+        if !self.tool_effect_resources.contains(&request.resource) { // iws-system reject descriptor, mode, or scope drift before reservation 2026-12-02-16-34
+            return Err(PolicyFault::Denied); // iws-system fail closed without consuming grant state 2026-12-02-16-34
+        } // iws-system finish exact tool-scope validation 2026-12-02-16-34
+        self.grant_policy // iws-system preserve root grant checks and active-effect leases 2026-12-02-16-34
+            .reserve_agent_tool_effect(incidence, request, cost) // iws-system reserve against the admitted incidence 2026-12-02-16-34
+    } // iws-system finish scoped Agent tool-effect reservation 2026-12-02-16-34
 }
 
 pub fn model_labels(
@@ -930,6 +1039,90 @@ mod tests {
             1,
         )
     }
+
+    #[tokio::test] // iws-system verify standard composition's Agent effect boundary 2026-12-02-16-34
+    async fn standard_agent_policy_requires_the_exact_bound_tool_scope() { // iws-system reject descriptor drift before grant reservation 2026-12-02-16-34
+        let node_id = "iws-agents"; // iws-system bind a deterministic test node 2026-12-02-16-34
+        let channel_id = "copilot"; // iws-system bind one Agent channel 2026-12-02-16-34
+        let node_scope = ResourcePath::new(["channel", node_id]).unwrap(); // iws-system scope the shared grant to this node 2026-12-02-16-34
+        let spec = GrantSpec::new( // iws-system build the same trusted ceiling used by standard composition 2026-12-02-16-34
+            GrantLevel::Execute, // iws-system require execute-level authority 2026-12-02-16-34
+            [GrantOperation::Invoke], // iws-system grant no management or delegation operation 2026-12-02-16-34
+            [node_scope], // iws-system scope requests beneath this Agent node 2026-12-02-16-34
+            BranchPath::root(), // iws-system constrain the test to the admitted root branch 2026-12-02-16-34
+            None, // iws-system use the standard unexpired deployment grant 2026-12-02-16-34
+            None, // iws-system leave call limits to the existing Agent turn controls 2026-12-02-16-34
+        ) // iws-system finish test grant declaration 2026-12-02-16-34
+        .unwrap(); // iws-system require a valid test grant 2026-12-02-16-34
+        let grant_policy = Arc::new(GrantPolicyGuard::new(spec.clone(), spec).unwrap()); // iws-system create the production grant manager 2026-12-02-16-34
+        let allowed_resource = agent_tool_effect_resource( // iws-system construct one exact tool contract scope 2026-12-02-16-34
+            node_id, // iws-system bind the trusted node identity 2026-12-02-16-34
+            channel_id, // iws-system bind the trusted channel identity 2026-12-02-16-34
+            "read", // iws-system bind the declared tool ID 2026-12-02-16-34
+            "1", // iws-system bind the declared descriptor version 2026-12-02-16-34
+            "agent", // iws-system bind the trusted Agent mode 2026-12-02-16-34
+            "read-only", // iws-system bind the declared authority scope 2026-12-02-16-34
+        ) // iws-system finish exact tool scope construction 2026-12-02-16-34
+        .unwrap(); // iws-system require a valid descriptor scope 2026-12-02-16-34
+        let policy = LocalPolicy { // iws-system exercise the standard System policy adapter 2026-12-02-16-34
+            channel_grant: iws_settings::authority_management::Grant::channel( // iws-system retain existing channel-level permission 2026-12-02-16-34
+                node_id.to_owned(), // iws-system bind the configured node 2026-12-02-16-34
+                channel_id.to_owned(), // iws-system bind the configured channel 2026-12-02-16-34
+            ), // iws-system finish local channel grant 2026-12-02-16-34
+            grant_policy: Arc::clone(&grant_policy), // iws-system share the run-scoped grant manager 2026-12-02-16-34
+            tool_effect_resources: BTreeSet::from([allowed_resource.clone()]), // iws-system expose only the bound descriptor scope 2026-12-02-16-34
+        }; // iws-system finish standard policy fixture 2026-12-02-16-34
+        let context = InvocationContext { // iws-system construct trusted local invocation context 2026-12-02-16-34
+            node_id: node_id.to_owned(), // iws-system bind the configured node identity 2026-12-02-16-34
+            channel_id: channel_id.to_owned(), // iws-system bind the configured channel identity 2026-12-02-16-34
+            invocation_id: "root-call".to_owned(), // iws-system identify the current invocation 2026-12-02-16-34
+            correlation_id: None, // iws-system omit unrelated request correlation 2026-12-02-16-34
+            source: iws_ipp_runtime::records::InputOrigin::Local, // iws-system identify the root as local activation 2026-12-02-16-34
+            source_node_id: None, // iws-system keep remote source identity absent 2026-12-02-16-34
+            source_channel_id: None, // iws-system keep remote source identity absent 2026-12-02-16-34
+            edge_id: None, // iws-system keep internal edge identity absent 2026-12-02-16-34
+        }; // iws-system finish local invocation context 2026-12-02-16-34
+        let incidence: IncidenceId = serde_json::from_value(serde_json::json!(1)).unwrap(); // iws-system use a validated Executor-format incidence 2026-12-02-16-34
+        policy.admit_root(incidence, &context).await.unwrap(); // iws-system bind the run-private root before authorization 2026-12-02-16-34
+        let invocation = PolicyInvocation { // iws-system build trusted channel invocation authorization 2026-12-02-16-34
+            context: &context, // iws-system retain the validated invocation context 2026-12-02-16-34
+            incidence, // iws-system use the Executor-assigned flow identity 2026-12-02-16-34
+            authorization: AuthorizationRequest::new( // iws-system request only an explicit channel invocation 2026-12-02-16-34
+                BranchPath::root(), // iws-system authorize the root branch 2026-12-02-16-34
+                GrantOperation::Invoke, // iws-system use the granted operation 2026-12-02-16-34
+                ResourcePath::new(["channel", node_id, channel_id]).unwrap(), // iws-system scope to this Agent channel 2026-12-02-16-34
+            ), // iws-system finish channel authorization request 2026-12-02-16-34
+        }; // iws-system finish test invocation 2026-12-02-16-34
+        let evidence = policy.authorize_request(&invocation).await.unwrap().unwrap(); // iws-system require audited scoped grant evidence 2026-12-02-16-34
+        assert_eq!(evidence.decision, iws_ipp_runtime::authorization::GrantDecision::Allowed); // iws-system confirm the standard channel invocation is permitted 2026-12-02-16-34
+        let reservation = policy // iws-system request the one bound tool effect 2026-12-02-16-34
+            .reserve_agent_tool_effect( // iws-system use the same policy hook as Agent dispatch 2026-12-02-16-34
+                incidence, // iws-system keep the root grant private to this flow 2026-12-02-16-34
+                AuthorizationRequest::new(BranchPath::root(), GrantOperation::Invoke, allowed_resource), // iws-system reserve the exact descriptor resource 2026-12-02-16-34
+                1, // iws-system reserve one bounded effect unit 2026-12-02-16-34
+            ) // iws-system finish allowed effect request 2026-12-02-16-34
+            .unwrap() // iws-system require grant authorization success 2026-12-02-16-34
+            .unwrap(); // iws-system require the configured guard to return a lease 2026-12-02-16-34
+        drop(reservation); // iws-system release the unused test reservation 2026-12-02-16-34
+        for (version, mode, scope) in [ // iws-system test descriptor, mode, and resource drift 2026-12-02-16-34
+            ("2", "agent", "read-only"), // iws-system reject a changed descriptor version 2026-12-02-16-34
+            ("1", "plan", "read-only"), // iws-system reject a changed execution mode 2026-12-02-16-34
+            ("1", "agent", "workspace-write"), // iws-system reject a changed declared scope 2026-12-02-16-34
+        ] { // iws-system begin invalid effect cases 2026-12-02-16-34
+            let resource = agent_tool_effect_resource(node_id, channel_id, "read", version, mode, scope).unwrap(); // iws-system construct a valid but unbound effect request 2026-12-02-16-34
+            assert!(matches!( // iws-system require the local adapter to reject before reservation 2026-12-02-16-34
+                policy.reserve_agent_tool_effect( // iws-system exercise the actual System grant hook 2026-12-02-16-34
+                    incidence, // iws-system retain the same root identity 2026-12-02-16-34
+                    AuthorizationRequest::new(BranchPath::root(), GrantOperation::Invoke, resource), // iws-system present only the mismatched tool scope 2026-12-02-16-34
+                    1, // iws-system request one effect unit 2026-12-02-16-34
+                ), // iws-system finish mismatched effect request 2026-12-02-16-34
+                Err(PolicyFault::Denied), // iws-system confirm denial occurs before grant reservation 2026-12-02-16-34
+            )); // iws-system finish rejected scope assertion 2026-12-02-16-34
+        } // iws-system finish descriptor drift cases 2026-12-02-16-34
+        let root = grant_policy.root_handle(incidence).unwrap(); // iws-system inspect the still-live root grant 2026-12-02-16-34
+        assert_eq!(grant_policy.budget_snapshot(&root).unwrap().reserved_effects, 0); // iws-system prove mismatches leave no held effects 2026-12-02-16-34
+        policy.finish_incidence(incidence); // iws-system release the test root grant 2026-12-02-16-34
+    } // iws-system finish standard Agent effect scope regression 2026-12-02-16-34
 
     #[test]
     fn manifest_reader_accepts_valid_nested_agent_contracts() {
