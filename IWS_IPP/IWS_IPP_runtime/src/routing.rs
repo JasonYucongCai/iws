@@ -65,6 +65,8 @@ pub enum ConstructionError {
     InvalidLimits,
     #[error("cyclic internal payload routes require a separately supervised deployment")]
     Cycle,
+    #[error("blocking flow mode is not supported by this runtime")] // iws-ipp reject executor-scoped waits this async runtime cannot provide 2026-12-02-06-52
+    UnsupportedBlockingFlowMode, // iws-ipp expose unsupported blocking semantics during construction 2026-12-02-06-52
     #[error("Executor construction failed")]
     Executor,
 }
@@ -141,6 +143,9 @@ impl RuntimeNode {
             .as_ref()
             .map(|topology| topology.edges.clone())
             .unwrap_or_default();
+        if edges.iter().any(|edge| edge.mode == FlowMode::Blocking) { // iws-ipp reject executor-scoped waits before installing routes 2026-12-02-06-52
+            return Err(ConstructionError::UnsupportedBlockingFlowMode); // iws-ipp fail closed instead of treating blocking as request scoped 2026-12-02-06-52
+        } // iws-ipp finish explicit blocking-mode construction gate 2026-12-02-06-52
         for edge in edges.iter().filter(|edge| edge.mode == FlowMode::Callback) {
             let source = definition
                 .channels
@@ -730,9 +735,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_four_modes_reenter_target_guards_and_audit_routing() {
+    async fn supported_modes_reenter_target_guards_and_audit_routing() { // iws-ipp keep guard and audit coverage for modes this runtime accepts 2026-12-02-06-52
         for mode in [
-            FlowMode::Blocking,
             FlowMode::NonBlocking,
             FlowMode::Callback,
             FlowMode::RequestScoped,
@@ -788,6 +792,69 @@ mod tests {
             assert!(log.contains(&AuditStage::RouteCompleted));
         }
     }
+
+    #[test] // iws-ipp verify unsupported blocking mode is rejected at construction 2026-12-02-06-52
+    fn blocking_mode_is_rejected_at_construction() { // iws-ipp prevent request-local await from claiming executor-scoped behavior 2026-12-02-06-52
+        let definition = definition(FlowMode::Blocking); // iws-ipp use a valid declaration with the unsupported mode 2026-12-02-06-52
+        let calls = Arc::new(Mutex::new(Vec::<String>::new())); // iws-ipp provide complete deterministic channel bindings 2026-12-02-06-52
+        let bindings = ["source", "target"] // iws-ipp bind every declared channel before checking its mode 2026-12-02-06-52
+            .into_iter() // iws-ipp enumerate the declared source and target 2026-12-02-06-52
+            .map(|channel| (channel.to_owned(), ChannelBinding { // iws-ipp construct one valid runtime binding 2026-12-02-06-52
+                object: Arc::new(Echo(Arc::clone(&calls))), // iws-ipp supply deterministic processing behavior 2026-12-02-06-52
+                policy: Arc::new(Allow), // iws-ipp supply a deterministic local policy 2026-12-02-06-52
+            })) // iws-ipp finish one channel binding 2026-12-02-06-52
+            .collect(); // iws-ipp provide the complete binding map 2026-12-02-06-52
+        let result = RuntimeNode::build( // iws-ipp exercise the normal construction gate 2026-12-02-06-52
+            &definition, // iws-ipp validate the declared blocking edge 2026-12-02-06-52
+            bindings, // iws-ipp supply both valid channel peers 2026-12-02-06-52
+            Arc::new(Log::default()), // iws-ipp isolate construction audit state 2026-12-02-06-52
+            RoutingLimits { max_pending: 8, timeout: Duration::from_secs(2) }, // iws-ipp provide valid bounded runtime limits 2026-12-02-06-52
+        ); // iws-ipp finish blocking-mode construction attempt 2026-12-02-06-52
+        assert!(matches!(result, Err(ConstructionError::UnsupportedBlockingFlowMode))); // iws-ipp require an explicit unsupported-mode result 2026-12-02-06-52
+    } // iws-ipp finish blocking-mode construction regression 2026-12-02-06-52
+
+    #[tokio::test] // iws-ipp verify detached modes distinguish acceptance from target completion 2026-12-02-06-52
+    async fn nonblocking_and_callback_return_before_target_settlement() { // iws-ipp exercise actual pending target waits 2026-12-02-06-52
+        for mode in [FlowMode::NonBlocking, FlowMode::Callback] { // iws-ipp test both detached routing modes 2026-12-02-06-52
+            let started = Arc::new(tokio::sync::Notify::new()); // iws-ipp observe target admission without polling 2026-12-02-06-52
+            let release = Arc::new(tokio::sync::Notify::new()); // iws-ipp hold target completion until assertions finish 2026-12-02-06-52
+            let calls = Arc::new(Mutex::new(Vec::<String>::new())); // iws-ipp count guarded source and callback invocations 2026-12-02-06-52
+            let bindings = BTreeMap::from([ // iws-ipp build fresh isolated bindings for each mode 2026-12-02-06-52
+                ("source".to_owned(), ChannelBinding { // iws-ipp bind the source channel 2026-12-02-06-52
+                    object: Arc::new(Echo(Arc::clone(&calls))), // iws-ipp record source and guarded callback calls 2026-12-02-06-52
+                    policy: Arc::new(Allow), // iws-ipp keep source authorization deterministic 2026-12-02-06-52
+                }), // iws-ipp finish source binding 2026-12-02-06-52
+                ("target".to_owned(), ChannelBinding { // iws-ipp bind the delayed target channel 2026-12-02-06-52
+                    object: Arc::new(Controlled { started: started.clone(), release: release.clone() }), // iws-ipp hold target completion under test control 2026-12-02-06-52
+                    policy: Arc::new(Allow), // iws-ipp keep target authorization deterministic 2026-12-02-06-52
+                }), // iws-ipp finish target binding 2026-12-02-06-52
+            ]); // iws-ipp finish the mode-specific binding map 2026-12-02-06-52
+            let audit = Arc::new(Log::default()); // iws-ipp observe route terminal stages for this mode 2026-12-02-06-52
+            let node = RuntimeNode::build( // iws-ipp construct the selected supported route mode 2026-12-02-06-52
+                &definition(mode), // iws-ipp use the existing validated route fixture 2026-12-02-06-52
+                bindings, // iws-ipp install both deterministic channel bindings 2026-12-02-06-52
+                audit.clone(), // iws-ipp retain audit evidence across dispatch and settlement 2026-12-02-06-52
+                RoutingLimits { max_pending: 8, timeout: Duration::from_secs(2) }, // iws-ipp bound pending work and the test deadline 2026-12-02-06-52
+            ) // iws-ipp finish runtime construction 2026-12-02-06-52
+            .unwrap(); // iws-ipp require the supported mode to construct 2026-12-02-06-52
+            let result = tokio::time::timeout( // iws-ipp require source admission to return before target release 2026-12-02-06-52
+                Duration::from_secs(1), // iws-ipp bound the detached-return assertion 2026-12-02-06-52
+                node.invoke("source", format!("root:{mode:?}"), None, json!({"wait": true})), // iws-ipp dispatch a target request that remains pending 2026-12-02-06-52
+            ) // iws-ipp finish the bounded invocation 2026-12-02-06-52
+            .await // iws-ipp await only the source invocation's completion 2026-12-02-06-52
+            .unwrap() // iws-ipp fail if a detached mode waits for target settlement 2026-12-02-06-52
+            .unwrap(); // iws-ipp require successful source completion 2026-12-02-06-52
+            assert!(result.dispatch_receipts[0].accepted); // iws-ipp interpret the receipt as dispatch acceptance only 2026-12-02-06-52
+            tokio::time::timeout(Duration::from_secs(1), started.notified()).await.unwrap(); // iws-ipp confirm the target is active and still held 2026-12-02-06-52
+            assert!(!audit.0.lock().unwrap().contains(&AuditStage::RouteCompleted)); // iws-ipp prove acceptance preceded target completion 2026-12-02-06-52
+            assert_eq!(node.router.pending.lock().unwrap().len(), 1); // iws-ipp retain bounded route state until the attempt settles 2026-12-02-06-52
+            release.notify_one(); // iws-ipp permit the target and any callback to finish 2026-12-02-06-52
+            node.drain().await.unwrap(); // iws-ipp join supervised route tasks before inspecting outcomes 2026-12-02-06-52
+            let expected_source_calls = if mode == FlowMode::Callback { 2 } else { 1 }; // iws-ipp count callback only after target completion 2026-12-02-06-52
+            assert_eq!(calls.lock().unwrap().len(), expected_source_calls); // iws-ipp prove callback re-entry is a distinct guarded source invocation 2026-12-02-06-52
+            assert!(audit.0.lock().unwrap().contains(&AuditStage::RouteCompleted)); // iws-ipp observe terminal route evidence after release 2026-12-02-06-52
+        } // iws-ipp finish detached mode wait-scope coverage 2026-12-02-06-52
+    } // iws-ipp finish acceptance-versus-settlement regression 2026-12-02-06-52
 
     #[tokio::test] // iws-ipp characterize local and internal admission provenance 2026-12-02-03-53
     async fn runtime_root_preserves_source_qualifiers_and_guard_audit_order() { // iws-ipp verify the offline RuntimeNode entry contract 2026-12-02-03-53
