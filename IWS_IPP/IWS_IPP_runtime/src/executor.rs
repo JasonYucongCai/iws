@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256, Sha512};
 use thiserror::Error;
 
 use crate::authorization::{ // iws-ipp use typed Executor authorization context 2026-12-02-12-27
-    AuthorizationRequest, BranchPath, GrantOperation, PolicyInvocation, ResourcePath, // iws-ipp keep scoped request types in the Executor module 2026-12-02-15-02
+    AuthorizationRequest, GrantOperation, PolicyInvocation, ResourcePath, // iws-ipp keep scoped request types in the Executor module 2026-12-02-17-41
 }; // iws-ipp pass typed runtime authority context to PolicyGuard 2026-12-02-12-27
 use crate::ports::{
     AuditEvent, AuditFault, AuditStage, AuditStore, DispatchFault, ObjectFault, OutputDispatcher,
@@ -17,7 +17,7 @@ use crate::ports::{
 };
 use crate::records::{
     DispatchMessage, ExecutionResult, Incidence, InputOrigin, InvocationContext, InvocationInput,
-    ObjectRequest, IncidenceRoutingMetadata, // iws-ipp attach validated wire metadata to outflows 2026-12-02-05-01
+    ObjectRequest, IncidenceRoutingMetadata, FlowIdentity, // iws-ipp retain trusted flow identity on outflows 2026-12-02-17-41
 };
 
 const FAILURE_FINALIZATION_TIMEOUT: Duration = Duration::from_secs(1);
@@ -27,6 +27,7 @@ pub(crate) struct ActiveObjectCall {
     pub(crate) node: String,
     pub(crate) channel: String,
     pub(crate) incidence: Incidence,
+    pub(crate) flow: FlowIdentity, // iws-ipp bind policy and tool effects to the current branch 2026-12-02-17-41
     pub(crate) deadline: tokio::time::Instant,
     pub(crate) context: InvocationContext, // iws-ipp retain trusted source metadata for scoped tool audit 2026-12-02-15-02
     pub(crate) policy: Arc<dyn PolicyGuard>, // iws-ipp bind effects to the current Executor policy instance 2026-12-02-15-02
@@ -118,7 +119,7 @@ impl Executor {
 
     pub async fn execute_traced(&self, input: InvocationInput) -> (Result<ExecutionResult, ExecuteFault>, Option<iws_ipp_incidence::Snapshot>) {
         let mut trace = None;
-        let result = self.execute_with_incidence(input, None, None, &mut trace).await;
+        let result = self.execute_with_incidence(input, None, None, None, &mut trace).await; // iws-ipp initialize root flow identity only after trusted admission 2026-12-02-17-41
         (result, trace.map(|trace| {
             let mut snapshot = trace.snapshot();
             snapshot.graph = self.installed_graph.clone();
@@ -126,22 +127,19 @@ impl Executor {
         }))
     }
 
-    pub(crate) async fn execute_continuation(
-        &self,
-        input: InvocationInput,
-        incidence: Incidence,
-    ) -> Result<ExecutionResult, ExecuteFault> {
-        self.execute_with_incidence(input, Some(incidence), None, &mut None).await
-    }
+    pub(crate) async fn execute_continuation(&self, input: InvocationInput, incidence: Incidence, flow: FlowIdentity) -> Result<ExecutionResult, ExecuteFault> { // iws-ipp require trusted route-return state for every continuation 2026-12-02-17-41
+        self.execute_with_incidence(input, Some(incidence), Some(flow), None, &mut None).await // iws-ipp preserve the saved branch and parent return contract 2026-12-02-17-41
+    } // iws-ipp finish guarded continuation admission 2026-12-02-17-41
 
-    pub(crate) async fn execute_bound_service(&self, input: InvocationInput, caller: ActiveObjectCall) -> Result<ExecutionResult, ExecuteFault> {
-        self.execute_with_incidence(input, Some(caller.incidence), Some(caller.deadline), &mut None).await
-    }
+    pub(crate) async fn execute_bound_service(&self, input: InvocationInput, caller: ActiveObjectCall) -> Result<ExecutionResult, ExecuteFault> { // iws-ipp retain the caller's trusted flow identity across bound service calls 2026-12-02-17-41
+        self.execute_with_incidence(input, Some(caller.incidence), Some(caller.flow), Some(caller.deadline), &mut None).await // iws-ipp prevent nested service calls from resetting branch context 2026-12-02-17-41
+    } // iws-ipp finish bound service continuation 2026-12-02-17-41
 
     async fn execute_with_incidence(
         &self,
         input: InvocationInput,
         incidence: Option<Incidence>,
+        flow: Option<FlowIdentity>, // iws-ipp distinguish trusted continuation identity from caller input 2026-12-02-17-41
         parent_deadline: Option<tokio::time::Instant>,
         observed: &mut Option<Incidence>,
     ) -> Result<ExecutionResult, ExecuteFault> {
@@ -168,7 +166,7 @@ impl Executor {
                 .await;
         }
         let expects_continuation = input.context.source == InputOrigin::Internal || parent_deadline.is_some();
-        if expects_continuation != incidence.is_some() {
+        if expects_continuation != incidence.is_some() || incidence.is_some() != flow.is_some() { // iws-ipp reject continuations without their saved branch and return contract 2026-12-02-17-41
             return self
                 .finalize_failure(
                     &input.context,
@@ -186,13 +184,14 @@ impl Executor {
             None => tokio::time::timeout_at(deadline, self.audit.reserve_incidence()).await // iws-incidence durable allocation 2026-12-01-22-14
                 .map_err(|_| ExecuteFault::Timeout)?.map_err(ExecuteFault::Audit)?, // iws-incidence durable allocation 2026-12-01-22-14
         }; // iws-incidence durable allocation 2026-12-01-22-14
+        let flow = flow.unwrap_or_else(FlowIdentity::root); // iws-ipp assign root branch only after trusted root admission 2026-12-02-17-41
         *observed = Some(incidence.clone());
         let context = input.context.clone();
         let record = |stage| incidence.record(&context.node_id, &context.channel_id, stage,
             context.source_channel_id.as_deref(), context.edge_id.as_deref());
         use iws_ipp_incidence::Stage;
         record(Stage::Received);
-        let result = AUDIT_INCIDENCE.scope(Some(incidence.id().number()), self.run_guarded(input, incidence.clone(), is_root, deadline, &record)).await; /* iws-ipp retain whether this Executor allocated the root grant 2026-12-02-12-27 */ // iws-incidence audit identity 2026-12-01-22-16
+        let result = AUDIT_INCIDENCE.scope(Some(incidence.id().number()), self.run_guarded(input, incidence.clone(), flow, is_root, deadline, &record)).await; /* iws-ipp retain the admitted flow and root-grant scope 2026-12-02-17-41 */ // iws-incidence audit identity 2026-12-01-22-16
         record(if result.is_ok() { Stage::Completed } else { Stage::Failed });
         result
     }
@@ -201,11 +200,26 @@ impl Executor {
         &self,
         input: InvocationInput,
         incidence: Incidence,
+        flow: FlowIdentity, // iws-ipp retain the Executor-bound branch and return state through processing 2026-12-02-17-41
         is_root: bool, // iws-ipp distinguish root-grant binding from continuation 2026-12-02-12-27
         deadline: tokio::time::Instant,
         record: &(impl Fn(iws_ipp_incidence::Stage) + Sync),
     ) -> Result<ExecutionResult, ExecuteFault> {
         use iws_ipp_incidence::Stage;
+        if (input.context.source == InputOrigin::Internal && flow.parent_return.is_none()) // iws-ipp require every internal continuation to carry a return contract 2026-12-02-17-44
+            || flow.parent_return.as_ref().is_some_and(|return_contract| { // iws-ipp validate the saved return contract before Object processing 2026-12-02-17-44
+                return_contract.incidence != incidence.id() // iws-ipp reject a return from another admitted flow 2026-12-02-17-44
+                    || (flow.branch != return_contract.source_branch && flow.branch != return_contract.target_branch) // iws-ipp reject branches outside the saved parent/target pair 2026-12-02-17-44
+        }) { // iws-ipp fail closed on a foreign return identity 2026-12-02-17-41
+            return self.finalize_failure( // iws-ipp audit return-binding rejection under the admitted incidence 2026-12-02-17-41
+                &input.context, // iws-ipp retain the validated invocation context 2026-12-02-17-41
+                AuditStage::Rejected, // iws-ipp classify the mismatched binding before Object execution 2026-12-02-17-41
+                "IPP_RETURN_IDENTITY_MISMATCH", // iws-ipp distinguish invalid saved return state from root admission mismatch 2026-12-02-17-44
+                None, // iws-ipp do not compute a business payload digest on identity rejection 2026-12-02-17-41
+                None, // iws-ipp record no Object output for a rejected return 2026-12-02-17-41
+                ExecuteFault::InvalidContext("return_identity_mismatch".to_owned()), // iws-ipp surface the typed foreign-return failure 2026-12-02-17-44
+            ).await; // iws-ipp prevent mismatched continuations from reaching the Object 2026-12-02-17-41
+        } // iws-ipp finish saved return contract validation 2026-12-02-17-41
         let input_bytes =
             canonical_json(&input.payload).map_err(|_| ExecuteFault::IntegrityEncoding)?;
         let input_digest = digest(self.config.checksum_algorithm, &input_bytes);
@@ -284,7 +298,7 @@ impl Executor {
         }); // iws-ipp release root grants after dispatch and all local failure handling 2026-12-02-15-41
 
         let authorization = AuthorizationRequest::new( // iws-ipp bind and audit scoped grant decisions 2026-12-02-12-27
-            BranchPath::root(), // iws-ipp use the root branch for this admitted invocation 2026-12-02-12-27
+            flow.branch.clone(), // iws-ipp authorize the exact Executor-bound branch 2026-12-02-17-41
             GrantOperation::Invoke, // iws-ipp authorize the current Object invocation 2026-12-02-12-27
             ResourcePath::runtime_channel(&input.context.node_id, &input.context.channel_id), // iws-ipp scope invocation to its bound channel 2026-12-02-12-27
         ); // iws-ipp build the trusted channel authorization request 2026-12-02-12-27
@@ -366,6 +380,7 @@ impl Executor {
             node: input.context.node_id.clone(), // iws-ipp retain the Executor-bound node 2026-12-02-15-02
             channel: input.context.channel_id.clone(), // iws-ipp retain the Executor-bound channel 2026-12-02-15-02
             incidence: incidence.clone(), // iws-ipp keep incidence out of Object payload and prompt 2026-12-02-15-02
+            flow: flow.clone(), // iws-ipp bind Agent effects to the current branch and return contract 2026-12-02-17-41
             deadline, // iws-ipp keep nested effects under the original invocation deadline 2026-12-02-15-02
             context: input.context.clone(), // iws-ipp preserve validated source qualifiers for tool audit 2026-12-02-15-02
             policy: Arc::clone(&self.policy), // iws-ipp pass only the active Executor's policy guard 2026-12-02-15-02
@@ -448,6 +463,7 @@ impl Executor {
             self.dispatcher.dispatch(DispatchMessage {
                 incidence,
                 routing, // iws-ipp keep incidence metadata outside context and payload 2026-12-02-05-01
+                flow, // iws-ipp pass only trusted branch and return state to the dispatcher 2026-12-02-17-41
                 context: input.context.clone(),
                 payload: output.clone(),
                 encoded_payload: encoded_output,

@@ -17,8 +17,9 @@ use crate::ports::{
     ProcessingObject,
 };
 use crate::records::{
-    DispatchMessage, DispatchReceipt, ExecutionResult, IncidenceId, InputOrigin, InvocationContext,
-    InvocationInput, // iws-ipp keep test-only routing metadata out of production imports 2026-12-02-05-13
+    AttemptIdentity, BindingVersion, DispatchMessage, DispatchReceipt, ExecutionResult, // iws-ipp use typed per-route attempt and binding identity 2026-12-02-17-44
+    FlowIdentity, IncidenceId, InputOrigin, InvocationContext, InvocationInput, RequestKey, // iws-ipp keep the full request contract in runtime state 2026-12-02-17-44
+    RouteReturnIdentity, // iws-ipp retain trusted return identity until route settlement 2026-12-02-17-44
 };
 
 pub struct ChannelBinding {
@@ -182,6 +183,7 @@ impl RuntimeNode {
             audit: Arc::clone(&audit),
             capacity: Arc::new(Semaphore::new(limits.max_pending)),
             pending: Mutex::new(HashSet::new()),
+            next_attempt_id: Mutex::new(1), // iws-ipp allocate a unique attempt within this router 2026-12-02-17-41
             tasks: tokio::sync::Mutex::new(JoinSet::new()),
             background_faults: std::sync::atomic::AtomicU64::new(0),
             limits,
@@ -311,7 +313,8 @@ struct RouterState {
     executors: RwLock<BTreeMap<String, Weak<Executor>>>,
     audit: Arc<dyn AuditStore>,
     capacity: Arc<Semaphore>,
-    pending: Mutex<HashSet<RouteKey>>,
+    pending: Mutex<HashSet<RouteReturnIdentity>>, // iws-ipp key each pending route by its full return contract 2026-12-02-17-41
+    next_attempt_id: Mutex<u64>, // iws-ipp separate retries of one stable operation without wrapping 2026-12-02-17-41
     tasks: tokio::sync::Mutex<JoinSet<()>>,
     background_faults: std::sync::atomic::AtomicU64,
     limits: RoutingLimits,
@@ -319,18 +322,10 @@ struct RouterState {
 
 struct PendingRoute {
     router: Arc<RouterState>,
-    key: RouteKey,
+    key: RouteReturnIdentity, // iws-ipp retain request, branch, attempt, and binding identity until settlement 2026-12-02-17-41
     _incidence_pin: Option<IncidencePin>, // iws-ipp hold grant authority until this route settles 2026-12-02-15-41
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct RouteKey {
-    incidence: IncidenceId,
-    channel_id: String,
-    invocation_id: String,
-    edge_id: String,
-    correlation_id: Option<String>,
-}
 impl Drop for PendingRoute {
     fn drop(&mut self) {
         if let Ok(mut pending) = self.router.pending.lock() {
@@ -345,6 +340,13 @@ struct RoutingDispatcher {
     policy: Arc<dyn PolicyGuard>, // iws-ipp retain the source policy for route lifetime checks 2026-12-02-15-41
     routes: Vec<InternalEdge>,
 }
+
+fn is_callback_reentry(edge: &InternalEdge, context: &InvocationContext) -> bool { // iws-ipp identify the callback edge returning through its guarded source 2026-12-02-17-44
+    edge.mode == FlowMode::Callback // iws-ipp restrict callback suppression to declared callback routes 2026-12-02-17-44
+        && context.source == InputOrigin::Internal // iws-ipp require an internal callback invocation 2026-12-02-17-44
+        && context.edge_id.as_deref() == Some(edge.edge_id.as_str()) // iws-ipp match the exact callback edge identity 2026-12-02-17-44
+        && context.source_channel_id.as_deref() == Some(edge.to.channel_id.as_str()) // iws-ipp match the callback target channel 2026-12-02-17-44
+} // iws-ipp finish guarded callback re-entry detection 2026-12-02-17-44
 
 #[async_trait]
 impl OutputDispatcher for RoutingDispatcher {
@@ -361,14 +363,17 @@ impl OutputDispatcher for RoutingDispatcher {
             return Err(DispatchFault::Rejected); // iws-ipp prevent unbound outflow from reaching any route 2026-12-02-05-05
         } // iws-ipp finish saved-admission comparison 2026-12-02-05-05
         let mut receipts = Vec::new();
+        let route_count = self.routes.iter().filter(|edge| !is_callback_reentry(edge, &message.context)).count(); // iws-ipp determine actual fan-out without counting a returning callback 2026-12-02-17-44
+        let is_fan_out = route_count > 1; // iws-ipp create child branches only for delegated fan-out 2026-12-02-17-44
         for edge in &self.routes {
-            if edge.mode == FlowMode::Callback
-                && message.context.source == InputOrigin::Internal
-                && message.context.edge_id.as_deref() == Some(&edge.edge_id)
-                && message.context.source_channel_id.as_deref() == Some(&edge.to.channel_id)
-            {
+            if is_callback_reentry(edge, &message.context) { // iws-ipp avoid dispatching a callback back onto its same route 2026-12-02-17-44
                 continue;
             }
+            let target_branch = if is_fan_out { // iws-ipp fork the current branch only when this invocation fans out 2026-12-02-17-44
+                message.flow.branch.child(edge.edge_id.clone()).map_err(|_| DispatchFault::Rejected)? // iws-ipp bind each sibling to its exact declared edge 2026-12-02-17-44
+            } else { // iws-ipp preserve branch identity through a linear route 2026-12-02-17-44
+                message.flow.branch.clone() // iws-ipp avoid consuming branch depth on ordinary chaining 2026-12-02-17-44
+            }; // iws-ipp finish route-specific branch selection 2026-12-02-17-44
             let permit = Arc::clone(&self.router.capacity)
                 .try_acquire_owned()
                 .map_err(|_| DispatchFault::Rejected)?;
@@ -376,13 +381,23 @@ impl OutputDispatcher for RoutingDispatcher {
                 PolicyFault::Unavailable => DispatchFault::Unavailable, // iws-ipp surface unavailable grant state as a dispatch failure 2026-12-02-15-41
                 PolicyFault::Denied | PolicyFault::GrantDenied(_) => DispatchFault::Rejected, // iws-ipp reject routing without a live incidence grant 2026-12-02-15-41
             })?; // iws-ipp require the route pin before pending-state publication 2026-12-02-15-41
-            let key = RouteKey {
-                incidence: message.incidence.id(),
-                channel_id: message.context.channel_id.clone(),
-                invocation_id: message.context.invocation_id.clone(),
-                edge_id: edge.edge_id.clone(),
-                correlation_id: message.context.correlation_id.clone(),
-            };
+            let request_key = RequestKey { // iws-ipp retain the exact Section 5.8 request tuple 2026-12-02-17-41
+                node_id: message.context.node_id.clone(), // iws-ipp bind the router-owned request node 2026-12-02-17-41
+                channel_id: message.context.channel_id.clone(), // iws-ipp retain the originating channel 2026-12-02-17-41
+                invocation_id: message.context.invocation_id.clone(), // iws-ipp retain the exact invocation string 2026-12-02-17-41
+                edge_id: edge.edge_id.clone(), // iws-ipp bind the selected edge without delimiter encoding 2026-12-02-17-41
+                correlation_id: message.context.correlation_id.clone(), // iws-ipp preserve the exact optional correlation 2026-12-02-17-41
+            }; // iws-ipp finish the exact Section 5.8 request key 2026-12-02-17-41
+            let binding_version = BindingVersion::for_edge(edge).map_err(|_| DispatchFault::Rejected)?; // iws-ipp pin identity to the canonical installed edge version 2026-12-02-17-41
+            let attempt_id = self.router.allocate_attempt_id()?; // iws-ipp assign every dispatch attempt a distinct runtime ID 2026-12-02-17-41
+            let key = RouteReturnIdentity::new( // iws-ipp bind root, branch, operation, attempt, and edge version 2026-12-02-17-44
+                message.incidence.id(), // iws-ipp preserve the Executor-admitted incidence 2026-12-02-17-44
+                message.flow.branch.clone(), // iws-ipp retain the source branch owning the request 2026-12-02-17-44
+                target_branch, // iws-ipp retain the selected continuation branch 2026-12-02-17-44
+                request_key, // iws-ipp preserve the exact Section 5.8 request tuple 2026-12-02-17-44
+                attempt_id, // iws-ipp bind this unique dispatch attempt 2026-12-02-17-44
+                binding_version, // iws-ipp bind the installed edge version 2026-12-02-17-44
+            ); // iws-ipp finish the complete route return contract 2026-12-02-17-44
             if !self
                 .router
                 .pending
@@ -394,7 +409,7 @@ impl OutputDispatcher for RoutingDispatcher {
             }
             let pending = PendingRoute {
                 router: Arc::clone(&self.router),
-                key,
+                key: key.clone(), // iws-ipp retain the complete contract until the route task drops 2026-12-02-17-41
                 _incidence_pin: incidence_pin, // iws-ipp transfer route lifetime to the pending attempt 2026-12-02-15-41
             };
             self.router
@@ -404,6 +419,7 @@ impl OutputDispatcher for RoutingDispatcher {
                 let router = Arc::clone(&self.router);
                 let edge = edge.clone();
                 let message = message.clone();
+                let identity = key.clone(); // iws-ipp pass the saved return contract into supervised delivery 2026-12-02-17-41
                 let mut tasks = self.router.tasks.lock().await;
                 while let Some(outcome) = tasks.try_join_next() {
                     if outcome.is_err() {
@@ -415,14 +431,14 @@ impl OutputDispatcher for RoutingDispatcher {
                 tasks.spawn(async move {
                     let _permit = permit;
                     let _pending = pending;
-                    if router.deliver(edge, message).await.is_err() {
+                    if router.deliver(edge, message, identity).await.is_err() { // iws-ipp settle the exact route attempt captured at admission 2026-12-02-17-41
                         router
                             .background_faults
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                 });
             } else {
-                self.router.deliver(edge.clone(), message.clone()).await?;
+                self.router.deliver(edge.clone(), message.clone(), key.clone()).await?; // iws-ipp retain exact identity through request-scoped delivery 2026-12-02-17-41
                 drop(pending);
                 drop(permit);
             }
@@ -438,6 +454,15 @@ impl OutputDispatcher for RoutingDispatcher {
 }
 
 impl RouterState {
+    fn allocate_attempt_id(&self) -> Result<AttemptIdentity, DispatchFault> { // iws-ipp allocate non-reused route attempt IDs without wraparound 2026-12-02-17-41
+        let mut next = self.next_attempt_id.lock().map_err(|_| DispatchFault::Unavailable)?; // iws-ipp serialize only the bounded local attempt allocation 2026-12-02-17-41
+        let value = *next; // iws-ipp read the next unused attempt number 2026-12-02-17-41
+        let following = value.checked_add(1).ok_or(DispatchFault::Unavailable)?; // iws-ipp fail closed instead of wrapping attempt identity 2026-12-02-17-41
+        let identity = AttemptIdentity::new(value).ok_or(DispatchFault::Unavailable)?; // iws-ipp reject zero if allocator state is invalid 2026-12-02-17-41
+        *next = following; // iws-ipp commit the next number only after successful validation 2026-12-02-17-41
+        Ok(identity) // iws-ipp return one unique nonzero route attempt 2026-12-02-17-41
+    } // iws-ipp finish route attempt allocation 2026-12-02-17-41
+
     fn executor(&self, channel: &str) -> Result<Arc<Executor>, DispatchFault> {
         self.executors
             .read()
@@ -451,6 +476,7 @@ impl RouterState {
         &self,
         edge: InternalEdge,
         message: DispatchMessage,
+        identity: RouteReturnIdentity, // iws-ipp carry the exact saved return binding into target execution 2026-12-02-17-41
     ) -> Result<(), DispatchFault> {
         let timeout = edge
             .timeout_ms
@@ -473,6 +499,7 @@ impl RouterState {
             source_channel_id: Some(edge.from.channel_id.clone()),
             edge_id: Some(edge.edge_id.clone()),
         };
+        let target_flow = FlowIdentity { branch: identity.target_branch.clone(), parent_return: Some(identity.clone()) }; // iws-ipp run the target under its derived branch and saved parent contract 2026-12-02-17-41
         let executor = self.executor(&edge.to.channel_id)?;
         let outcome = tokio::time::timeout(
             timeout,
@@ -483,6 +510,7 @@ impl RouterState {
                     expected_digest: None,
                 },
                 message.incidence.clone(),
+                target_flow, // iws-ipp prevent target continuation from resetting branch or request identity 2026-12-02-17-41
             ),
         )
         .await;
@@ -518,6 +546,7 @@ impl RouterState {
                 source_channel_id: Some(edge.to.channel_id.clone()),
                 edge_id: Some(edge.edge_id.clone()),
             };
+            let callback_flow = FlowIdentity { branch: identity.source_branch.clone(), parent_return: Some(identity.clone()) }; // iws-ipp return to the saved caller branch with its exact request contract 2026-12-02-17-41
             if !matches!(
                 tokio::time::timeout(
                     timeout,
@@ -528,6 +557,7 @@ impl RouterState {
                             expected_digest: None,
                         },
                         message.incidence.clone(),
+                        callback_flow, // iws-ipp keep callback re-entry bound to the original request attempt 2026-12-02-17-41
                     )
                 )
                 .await,
@@ -1011,6 +1041,7 @@ mod tests {
         let message = DispatchMessage { // iws-ipp model a peer envelope with a foreign incidence claim 2026-12-02-05-05
             incidence: admitted, // iws-ipp retain the Executor-owned admission privately 2026-12-02-05-05
             routing: serde_json::from_value::<IncidenceRoutingMetadata>(json!({"IPP_incidence": foreign.id().number()})).unwrap(), // iws-ipp decode the foreign wire claim before admission validation 2026-12-02-05-46
+            flow: FlowIdentity::root(), // iws-ipp provide trusted local branch state without Object payload fields 2026-12-02-17-41
             context: InvocationContext { // iws-ipp keep the original Object-facing context free of flow identity 2026-12-02-05-05
                 node_id: definition.node_id.clone(), // iws-ipp identify the local routing node 2026-12-02-05-05
                 channel_id: "source".to_owned(), // iws-ipp identify the route's declared source channel 2026-12-02-05-05
@@ -1031,6 +1062,31 @@ mod tests {
         assert!(node.router.pending.lock().unwrap().is_empty()); // iws-ipp prove rejected identity reserves no route state 2026-12-02-05-05
         assert!(audit.0.lock().unwrap().is_empty()); // iws-ipp prove rejection occurs before dispatch audit 2026-12-02-05-05
     } // iws-ipp finish foreign continuation rejection regression 2026-12-02-05-05
+
+    #[tokio::test] // iws-ipp reject a continuation bound to a foreign saved incidence 2026-12-02-17-44
+    async fn foreign_return_identity_is_rejected_before_object_processing() { // iws-ipp verify the saved return contract guards the Object boundary 2026-12-02-17-44
+        let definition = definition(FlowMode::RequestScoped); // iws-ipp use the existing bounded two-channel declaration 2026-12-02-17-44
+        let calls = Arc::new(Mutex::new(Vec::<String>::new())); // iws-ipp observe any forbidden Object invocation 2026-12-02-17-44
+        let bindings = ["source", "target"].into_iter().map(|channel| (channel.to_owned(), ChannelBinding { object: Arc::new(Echo(calls.clone())), policy: Arc::new(Allow) })).collect(); // iws-ipp bind deterministic offline channel handlers 2026-12-02-17-44
+        let node = RuntimeNode::build(&definition, bindings, Arc::new(Log::default()), RoutingLimits { max_pending: 8, timeout: Duration::from_secs(2) }).unwrap(); // iws-ipp construct an isolated runtime without external services 2026-12-02-17-44
+        let edge = definition.internal_topology.as_ref().unwrap().edges[0].clone(); // iws-ipp retain the exact installed route binding 2026-12-02-17-44
+        let admitted = crate::records::Incidence::allocate().unwrap(); // iws-ipp supply the continuation's trusted incidence 2026-12-02-17-44
+        let foreign = crate::records::Incidence::allocate().unwrap(); // iws-ipp bind the saved return contract to a different flow 2026-12-02-17-44
+        let request_key = RequestKey { node_id: definition.node_id.clone(), channel_id: "source".to_owned(), invocation_id: "root".to_owned(), edge_id: edge.edge_id.clone(), correlation_id: Some("correlation".to_owned()) }; // iws-ipp keep the full request key in trusted state 2026-12-02-17-44
+        let return_identity = RouteReturnIdentity::new(foreign.id(), BranchPath::root(), BranchPath::root(), request_key, AttemptIdentity::new(1).unwrap(), BindingVersion::for_edge(&edge).unwrap()); // iws-ipp model a foreign return with otherwise valid fields 2026-12-02-17-44
+        let branch = return_identity.target_branch.clone(); // iws-ipp preserve the correct branch while isolating the incidence mismatch 2026-12-02-17-44
+        let result = node.executor("target").unwrap().execute_continuation( // iws-ipp enter the real internal continuation guard 2026-12-02-17-44
+            InvocationInput { // iws-ipp provide an ordinary internal Object request 2026-12-02-17-44
+                context: InvocationContext { node_id: definition.node_id.clone(), channel_id: "target".to_owned(), invocation_id: "child".to_owned(), correlation_id: Some("correlation".to_owned()), source: InputOrigin::Internal, source_node_id: Some(definition.node_id.clone()), source_channel_id: Some("source".to_owned()), edge_id: Some(edge.edge_id.clone()) }, // iws-ipp preserve the declared source and edge qualifiers 2026-12-02-17-44
+                payload: json!({"value": 1}), // iws-ipp provide unchanged business input 2026-12-02-17-44
+                expected_digest: None, // iws-ipp let the Executor validate the ordinary payload 2026-12-02-17-44
+            }, // iws-ipp finish internal continuation input 2026-12-02-17-44
+            admitted, // iws-ipp bind the execution to the actual trusted flow 2026-12-02-17-44
+            FlowIdentity { branch, parent_return: Some(return_identity) }, // iws-ipp retain the deliberately foreign return contract 2026-12-02-17-44
+        ).await; // iws-ipp wait for return identity validation 2026-12-02-17-44
+        assert!(matches!(result, Err(ExecuteFault::InvalidContext(detail)) if detail == "return_identity_mismatch")); // iws-ipp require an explicit typed rejection 2026-12-02-17-44
+        assert!(calls.lock().unwrap().is_empty()); // iws-ipp prove foreign return state never reaches the Object 2026-12-02-17-44
+    } // iws-ipp finish foreign return identity regression 2026-12-02-17-44
 
     struct Controlled {
         started: Arc<tokio::sync::Notify>,
@@ -1108,15 +1164,86 @@ mod tests {
             Ok(Ok(permits)) => { permits.forget(); true }, // iws-ipp consume both arrival signals only after success 2026-12-02-10-09
             _ => false, // iws-ipp keep the regression bounded when an alias rejects a route 2026-12-02-10-09
         }; // iws-ipp finish the bounded arrival observation 2026-12-02-10-09
+        let sink_contracts = node.router.pending.lock().unwrap().iter().filter(|identity| identity.request_key.edge_id == "middle-sink").cloned().collect::<Vec<_>>(); // iws-ipp inspect the two live fan-out return contracts 2026-12-02-17-44
+        let distinct_fanout_branches = sink_contracts.len() == 2 && sink_contracts[0].target_branch != sink_contracts[1].target_branch; // iws-ipp require each delegated sibling to retain its own branch 2026-12-02-17-44
         sink.release.add_permits(2); // iws-ipp unblock any accepted target before joining tasks 2026-12-02-10-09
         let drained = node.drain().await; // iws-ipp join all supervised route work and surface failures 2026-12-02-10-09
         assert!(both_reached, "both nested routes must retain distinct request identities"); // iws-ipp detect delimiter-based return-key aliasing 2026-12-02-10-09
+        assert!(distinct_fanout_branches, "fan-out routes must retain distinct delegated branches"); // iws-ipp verify branch identity in live return state 2026-12-02-17-44
         assert!(drained.is_ok(), "an aliased return key must not fail the sibling route"); // iws-ipp require both bounded route tasks to settle 2026-12-02-10-09
         assert!(node.router.pending.lock().unwrap().is_empty()); // iws-ipp prove both return reservations were cleaned 2026-12-02-10-09
         let ids = sink.invocation_ids.lock().unwrap(); // iws-ipp inspect generated target request identifiers 2026-12-02-10-09
         assert_eq!(ids.len(), 2); // iws-ipp require both branches to execute the target 2026-12-02-10-09
         assert_ne!(ids[0], ids[1]); // iws-ipp forbid delimiter-joined child IDs from aliasing 2026-12-02-10-09
     } // iws-ipp finish the nested route identity regression 2026-12-02-10-09
+
+    #[tokio::test] // iws-ipp verify identical request retries retain separate pending attempts 2026-12-02-17-41
+    async fn same_request_attempts_do_not_alias_pending_routes() { // iws-ipp distinguish concurrent attempts for one exact request key 2026-12-02-17-41
+        let definition = definition(FlowMode::NonBlocking); // iws-ipp use the existing bounded offline routing fixture 2026-12-02-17-41
+        let arrivals = Arc::new(Semaphore::new(0)); // iws-ipp observe each pending target attempt 2026-12-02-17-41
+        let release = Arc::new(Semaphore::new(0)); // iws-ipp hold both attempts until identity assertions finish 2026-12-02-17-41
+        let calls = Arc::new(Mutex::new(Vec::<String>::new())); // iws-ipp keep the source Object deterministic 2026-12-02-17-41
+        let bindings = BTreeMap::from([ // iws-ipp bind a source and a controlled route target 2026-12-02-17-41
+            ("source".to_owned(), ChannelBinding { object: Arc::new(Echo(calls.clone())), policy: Arc::new(Allow) }), // iws-ipp provide the request-producing source 2026-12-02-17-41
+            ("target".to_owned(), ChannelBinding { object: Arc::new(PausedTarget { arrivals: arrivals.clone(), release: release.clone(), invocation_ids: Arc::new(Mutex::new(Vec::new())) }), policy: Arc::new(Allow) }), // iws-ipp keep route attempts pending for observation 2026-12-02-17-41
+        ]); // iws-ipp finish deterministic route bindings 2026-12-02-17-41
+        let node = RuntimeNode::build(&definition, bindings, Arc::new(Log::default()), RoutingLimits { max_pending: 8, timeout: Duration::from_secs(2) }).unwrap(); // iws-ipp construct an isolated bounded router 2026-12-02-17-41
+        let dispatcher = RoutingDispatcher { router: node.router.clone(), source_channel: "source".to_owned(), policy: Arc::new(Allow), routes: definition.internal_topology.as_ref().unwrap().edges.clone() }; // iws-ipp exercise the real dispatcher with the same request twice 2026-12-02-17-41
+        let incidence = crate::records::Incidence::allocate().unwrap(); // iws-ipp bind both attempts to one trusted root admission 2026-12-02-17-41
+        let message = DispatchMessage { // iws-ipp model two deliveries of one exact outgoing request 2026-12-02-17-41
+            incidence: incidence.clone(), // iws-ipp preserve the same Executor-owned incidence 2026-12-02-17-41
+            routing: IncidenceRoutingMetadata { incidence_id: incidence.id() }, // iws-ipp derive the peer header from the saved admission 2026-12-02-17-41
+            flow: FlowIdentity::root(), // iws-ipp assign the root branch outside caller-controlled input 2026-12-02-17-41
+            context: InvocationContext { node_id: definition.node_id.clone(), channel_id: "source".to_owned(), invocation_id: "same-invocation".to_owned(), correlation_id: Some("same-correlation".to_owned()), source: InputOrigin::Local, source_node_id: None, source_channel_id: None, edge_id: None }, // iws-ipp reuse every Section 5.8 request-key field exactly 2026-12-02-17-41
+            payload: json!({"wait": true}), // iws-ipp provide unchanged Object business data 2026-12-02-17-41
+            encoded_payload: Vec::new(), // iws-ipp leave transport encoding outside identity assertions 2026-12-02-17-41
+            digest_algorithm: iws_ipp::definition::ChecksumAlgorithm::Sha256, // iws-ipp use the declaration's offline checksum mode 2026-12-02-17-41
+            output_digest: "fixture".to_owned(), // iws-ipp use a non-sensitive deterministic test digest 2026-12-02-17-41
+        }; // iws-ipp finish the identical request fixture 2026-12-02-17-41
+        let first = dispatcher.dispatch(message.clone()).await.unwrap(); // iws-ipp admit the first attempt 2026-12-02-17-41
+        assert!(first[0].accepted); // iws-ipp distinguish accepted delivery from target completion 2026-12-02-17-41
+        let second = dispatcher.dispatch(message).await.unwrap(); // iws-ipp admit a retry without changing its request identity 2026-12-02-17-41
+        assert!(second[0].accepted); // iws-ipp require attempt identity to prevent false duplicate rejection 2026-12-02-17-41
+        let pending = node.router.pending.lock().unwrap().iter().cloned().collect::<Vec<_>>(); // iws-ipp inspect both saved return contracts before target completion 2026-12-02-17-41
+        assert_eq!(pending.len(), 2); // iws-ipp keep both attempts independently addressable 2026-12-02-17-41
+        assert_eq!(pending[0].request_key, pending[1].request_key); // iws-ipp preserve the complete Section 5.8 key across retries 2026-12-02-17-41
+        assert_eq!(pending[0].operation_id, pending[1].operation_id); // iws-ipp keep logical operation identity stable across attempts 2026-12-02-17-41
+        assert_ne!(pending[0].attempt_id, pending[1].attempt_id); // iws-ipp distinguish every individual dispatch attempt 2026-12-02-17-41
+        assert_eq!(pending[0].source_branch, BranchPath::root()); // iws-ipp preserve the branch that owns the request 2026-12-02-17-41
+        assert_eq!(pending[0].target_branch, BranchPath::root()); // iws-ipp preserve the root branch through one linear route 2026-12-02-17-44
+        assert_eq!(pending[0].binding_version, pending[1].binding_version); // iws-ipp pin retries to the same installed edge revision 2026-12-02-17-41
+        let arrivals = tokio::time::timeout(Duration::from_secs(1), arrivals.acquire_many(2)).await.unwrap().unwrap(); // iws-ipp verify both attempts reached the controlled target 2026-12-02-17-41
+        arrivals.forget(); // iws-ipp consume only the two observed arrival permits 2026-12-02-17-41
+        release.add_permits(2); // iws-ipp release both target attempts for supervised cleanup 2026-12-02-17-41
+        node.drain().await.unwrap(); // iws-ipp require both dispatched tasks to settle and release capacity 2026-12-02-17-41
+        assert!(node.router.pending.lock().unwrap().is_empty()); // iws-ipp verify settled attempt identities are removed 2026-12-02-17-41
+    } // iws-ipp finish identical-request attempt regression 2026-12-02-17-41
+
+    #[test] // iws-ipp verify branch, attempt, and binding revisions remain distinct 2026-12-02-17-41
+    fn route_return_identity_separates_branch_retry_and_binding_version() { // iws-ipp check stable operation and complete return identity 2026-12-02-17-41
+        let edge = definition(FlowMode::RequestScoped).internal_topology.unwrap().edges[0].clone(); // iws-ipp use one canonical installed edge contract 2026-12-02-17-41
+        let mut revised_edge = edge.clone(); // iws-ipp model one applicable binding revision 2026-12-02-17-41
+        revised_edge.timeout_ms = Some(2_000); // iws-ipp change a bound field without editing static IPP data 2026-12-02-17-41
+        let binding_version = BindingVersion::for_edge(&edge).unwrap(); // iws-ipp fingerprint the first exact edge binding 2026-12-02-17-41
+        let revised_binding_version = BindingVersion::for_edge(&revised_edge).unwrap(); // iws-ipp fingerprint the changed edge binding 2026-12-02-17-41
+        assert_ne!(binding_version, revised_binding_version); // iws-ipp require changed binding contracts to differ 2026-12-02-17-41
+        let incidence = crate::records::Incidence::allocate().unwrap(); // iws-ipp allocate one trusted flow identity for comparisons 2026-12-02-17-41
+        let request_key = RequestKey { node_id: "node".to_owned(), channel_id: "source".to_owned(), invocation_id: "invoke:1".to_owned(), edge_id: edge.edge_id.clone(), correlation_id: Some("corr:1".to_owned()) }; // iws-ipp preserve exact strings as separate key fields 2026-12-02-17-41
+        let left_branch = BranchPath::root().child("left:review").unwrap(); // iws-ipp retain delimiter-bearing branch segments exactly 2026-12-02-17-41
+        let right_branch = BranchPath::root().child("right").unwrap(); // iws-ipp create a sibling branch for collision checks 2026-12-02-17-41
+        let left_target_branch = left_branch.child(edge.edge_id.clone()).unwrap(); // iws-ipp name the delegated branch from the exact route edge 2026-12-02-17-44
+        let right_target_branch = right_branch.child(edge.edge_id.clone()).unwrap(); // iws-ipp retain a distinct sibling target branch 2026-12-02-17-44
+        let first = RouteReturnIdentity::new(incidence.id(), left_branch.clone(), left_target_branch.clone(), request_key.clone(), AttemptIdentity::new(1).unwrap(), binding_version); // iws-ipp create the first saved attempt contract 2026-12-02-17-44
+        let retry = RouteReturnIdentity::new(incidence.id(), left_branch.clone(), left_target_branch.clone(), request_key.clone(), AttemptIdentity::new(2).unwrap(), binding_version); // iws-ipp preserve operation identity while changing attempt 2026-12-02-17-44
+        let rebound = RouteReturnIdentity::new(incidence.id(), left_branch, left_target_branch, request_key.clone(), AttemptIdentity::new(3).unwrap(), revised_binding_version); // iws-ipp retain the same operation across a binding change 2026-12-02-17-44
+        let other_branch = RouteReturnIdentity::new(incidence.id(), right_branch, right_target_branch, request_key, AttemptIdentity::new(4).unwrap(), binding_version); // iws-ipp bind an otherwise identical request to a sibling branch 2026-12-02-17-44
+        assert_eq!(first.operation_id, retry.operation_id); // iws-ipp keep operation identity stable across retries 2026-12-02-17-41
+        assert_ne!(first, retry); // iws-ipp include attempt identity in the complete return contract 2026-12-02-17-41
+        assert_eq!(first.operation_id, rebound.operation_id); // iws-ipp keep the logical operation separate from binding version 2026-12-02-17-41
+        assert_ne!(first, rebound); // iws-ipp include the applicable binding version in return identity 2026-12-02-17-41
+        assert_ne!(first.operation_id, other_branch.operation_id); // iws-ipp prevent sibling branches from sharing an operation ID 2026-12-02-17-41
+        assert_ne!(first, other_branch); // iws-ipp keep complete branch return state distinct 2026-12-02-17-41
+    } // iws-ipp finish branch, retry, and binding identity regression 2026-12-02-17-41
 
     #[tokio::test]
     async fn request_scoped_roots_with_reused_ids_complete_independently() {

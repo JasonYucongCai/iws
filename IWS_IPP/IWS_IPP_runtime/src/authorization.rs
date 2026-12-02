@@ -89,7 +89,7 @@ impl GrantOperation { // iws-ipp enforce branch-scoped grants, budgets and polic
     } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)] // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)] // iws-ipp key trusted branch identity in pending routes 2026-12-02-17-41
 struct ScopePath(Vec<String>); // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 
 impl ScopePath { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -129,7 +129,7 @@ impl ScopePath { // iws-ipp enforce branch-scoped grants, budgets and policy evi
     } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)] // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)] // iws-ipp preserve exact branches in trusted route identity 2026-12-02-17-41
 pub struct BranchPath(ScopePath); // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 
 impl BranchPath { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27

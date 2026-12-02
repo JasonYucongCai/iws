@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH}; // iws-ipp timestamp scoped Agent effec
 use sha2::{Digest, Sha256}; // iws-ipp derive content-free effect event identities 2026-12-02-15-02
 
 use crate::authorization::{ // iws-ipp build Executor-owned tool authorization requests 2026-12-02-15-02
-    AuthorizationRequest, BranchPath, EffectReservation, // iws-ipp bind effect state to a single tool call 2026-12-02-15-02
+    AuthorizationRequest, EffectReservation, // iws-ipp bind Agent effect state to the current tool proposal 2026-12-02-17-44
     GrantDecisionEvidence, GrantFault, GrantOperation, ResourcePath, // iws-ipp retain structured scope and terminal grant evidence 2026-12-02-15-02
 }; // iws-ipp finish scoped authorization imports 2026-12-02-15-02
 use crate::executor::{ACTIVE_OBJECT_CALL, ActiveObjectCall}; // iws-ipp read only the current trusted Executor call 2026-12-02-15-02
@@ -81,8 +81,8 @@ pub async fn reserve_active_agent_tool_effect( // iws-ipp resolve Agent tool aut
             return Err(PolicyFault::Denied); // iws-ipp prevent dispatch for invalid scope 2026-12-02-15-02
         } // iws-ipp finish invalid scope path 2026-12-02-15-02
     }; // iws-ipp finish resource derivation 2026-12-02-15-02
-    let request = AuthorizationRequest::new( // iws-ipp bind the effect to the admitted root branch 2026-12-02-15-02
-        BranchPath::root(), // iws-ipp prevent caller-selected sibling or ancestor branches 2026-12-02-15-02
+    let request = AuthorizationRequest::new( // iws-ipp bind the effect to the admitted execution branch 2026-12-02-17-44
+        active.flow.branch.clone(), // iws-ipp derive Agent tool scope from the trusted Executor branch 2026-12-02-17-41
         GrantOperation::Invoke, // iws-ipp require explicit named-tool invocation authority 2026-12-02-15-02
         resource, // iws-ipp retain the descriptor-bound resource 2026-12-02-15-02
     ); // iws-ipp finish Agent tool authorization request 2026-12-02-15-02
@@ -227,3 +227,57 @@ fn update_hash_field(digest: &mut Sha256, field: &[u8]) { // iws-ipp length-pref
     digest.update((field.len() as u64).to_be_bytes()); // iws-ipp distinguish adjacent variable-length fields 2026-12-02-15-02
     digest.update(field); // iws-ipp hash the exact field bytes 2026-12-02-15-02
 } // iws-ipp finish identity field hashing 2026-12-02-15-02
+
+#[cfg(test)] // iws-ipp verify Agent effects use trusted branch identity 2026-12-02-17-41
+mod tests { // iws-ipp exercise branch propagation through the Agent effect boundary 2026-12-02-17-41
+    use std::sync::{Arc, Mutex}; // iws-ipp capture branch decisions without external services 2026-12-02-17-41
+    use std::time::Duration; // iws-ipp bound the local task-local effect check 2026-12-02-17-41
+
+    use async_trait::async_trait; // iws-ipp implement deterministic local policy and audit ports 2026-12-02-17-41
+
+    use super::*; // iws-ipp exercise the production Agent effect entry point 2026-12-02-17-41
+    use crate::authorization::{AuthorizationRequest, BranchPath, EffectReservation}; // iws-ipp inspect the exact trusted branch request 2026-12-02-17-41
+    use crate::executor::{ActiveObjectCall, ACTIVE_OBJECT_CALL}; // iws-ipp install trusted execution state for the Agent 2026-12-02-17-41
+    use crate::ports::{AuditFault, AuditReceipt, AuditStore, PolicyFault, PolicyGuard}; // iws-ipp supply offline interfaces only 2026-12-02-17-41
+    use crate::records::{FlowIdentity, Incidence, InputOrigin, InvocationContext}; // iws-ipp bind a local run without Object metadata 2026-12-02-17-41
+
+    struct BranchRecordingPolicy(Arc<Mutex<Vec<BranchPath>>>); // iws-ipp capture the branch passed to delegated authorization 2026-12-02-17-41
+
+    #[async_trait] // iws-ipp keep the regression entirely offline 2026-12-02-17-41
+    impl PolicyGuard for BranchRecordingPolicy { // iws-ipp observe branch identity at the existing guard boundary 2026-12-02-17-41
+        async fn authorize(&self, _: &InvocationContext) -> Result<(), PolicyFault> { Ok(()) } // iws-ipp permit this deterministic test invocation 2026-12-02-17-41
+
+        fn reserve_agent_tool_effect(&self, _: crate::authorization::IncidenceId, request: AuthorizationRequest, _: u64) -> Result<Option<EffectReservation>, PolicyFault> { // iws-ipp record only the executor-selected branch 2026-12-02-17-41
+            self.0.lock().unwrap().push(request.branch); // iws-ipp retain the exact typed branch scope 2026-12-02-17-41
+            Ok(None) // iws-ipp preserve the legacy no-reservation result 2026-12-02-17-41
+        } // iws-ipp finish branch-capturing policy behavior 2026-12-02-17-41
+    } // iws-ipp finish deterministic branch policy 2026-12-02-17-41
+
+    struct RecordingAudit; // iws-ipp provide a local audit port for the active call 2026-12-02-17-41
+
+    #[async_trait] // iws-ipp keep audit verification independent of SQLite 2026-12-02-17-41
+    impl AuditStore for RecordingAudit { // iws-ipp satisfy the executor-owned audit boundary 2026-12-02-17-41
+        async fn append(&self, _: AuditEvent) -> Result<AuditReceipt, AuditFault> { // iws-ipp return one deterministic receipt 2026-12-02-17-41
+            Ok(AuditReceipt { sequence: 1, event_digest: "fixture".to_owned(), previous_digest: None }) // iws-ipp avoid persistence or provider effects 2026-12-02-17-41
+        } // iws-ipp finish local audit append 2026-12-02-17-41
+    } // iws-ipp finish deterministic audit port 2026-12-02-17-41
+
+    #[tokio::test] // iws-ipp prevent Agent tool authorization from resetting delegated branch scope 2026-12-02-17-41
+    async fn agent_tool_effect_uses_executor_bound_branch() { // iws-ipp verify current branch reaches tool policy unchanged 2026-12-02-17-41
+        let branch = BranchPath::new(["review:part"]).unwrap(); // iws-ipp use a delimiter-bearing exact branch segment 2026-12-02-17-41
+        let observed = Arc::new(Mutex::new(Vec::new())); // iws-ipp capture the policy request branch 2026-12-02-17-41
+        let active = ActiveObjectCall { // iws-ipp create only trusted executor-local task state 2026-12-02-17-41
+            node: "node".to_owned(), // iws-ipp bind the test node 2026-12-02-17-41
+            channel: "assistant".to_owned(), // iws-ipp bind the Agent channel 2026-12-02-17-41
+            incidence: Incidence::allocate().unwrap(), // iws-ipp allocate a distinct trusted root 2026-12-02-17-41
+            flow: FlowIdentity { branch: branch.clone(), parent_return: None }, // iws-ipp bind a non-root branch outside the Object payload 2026-12-02-17-41
+            deadline: tokio::time::Instant::now() + Duration::from_secs(2), // iws-ipp bound the policy check to a local deadline 2026-12-02-17-41
+            context: InvocationContext { node_id: "node".to_owned(), channel_id: "assistant".to_owned(), invocation_id: "agent-run".to_owned(), correlation_id: None, source: InputOrigin::Local, source_node_id: None, source_channel_id: None, edge_id: None }, // iws-ipp provide only validated public invocation context 2026-12-02-17-41
+            policy: Arc::new(BranchRecordingPolicy(Arc::clone(&observed))), // iws-ipp attach the deterministic scoped policy 2026-12-02-17-41
+            audit: Arc::new(RecordingAudit), // iws-ipp avoid live audit storage 2026-12-02-17-41
+        }; // iws-ipp finish active Agent invocation fixture 2026-12-02-17-41
+        let result = ACTIVE_OBJECT_CALL.scope(active, reserve_active_agent_tool_effect("call-1", "tool", "1", "manual", "read-only", "{}")).await.unwrap(); // iws-ipp execute the existing Agent tool authorization path 2026-12-02-17-41
+        assert!(result.is_none()); // iws-ipp preserve legacy policy behavior without synthetic grant authority 2026-12-02-17-41
+        assert_eq!(*observed.lock().unwrap(), vec![branch]); // iws-ipp prove policy received the exact Executor-bound branch 2026-12-02-17-41
+    } // iws-ipp finish Agent branch propagation regression 2026-12-02-17-41
+} // iws-ipp finish Agent effect branch tests 2026-12-02-17-41
