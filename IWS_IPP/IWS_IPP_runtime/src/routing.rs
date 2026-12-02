@@ -17,7 +17,7 @@ use crate::ports::{
 };
 use crate::records::{
     DispatchMessage, DispatchReceipt, ExecutionResult, IncidenceId, InputOrigin, InvocationContext,
-    InvocationInput,
+    InvocationInput, // iws-ipp keep test-only routing metadata out of production imports 2026-12-02-05-13
 };
 
 pub struct ChannelBinding {
@@ -347,6 +347,9 @@ impl OutputDispatcher for RoutingDispatcher {
         {
             return Err(DispatchFault::Rejected);
         }
+        if message.routing.incidence_id != message.incidence.id() { // iws-ipp reject a foreign peer header against the saved admission 2026-12-02-05-05
+            return Err(DispatchFault::Rejected); // iws-ipp prevent unbound outflow from reaching any route 2026-12-02-05-05
+        } // iws-ipp finish saved-admission comparison 2026-12-02-05-05
         let mut receipts = Vec::new();
         for edge in &self.routes {
             if edge.mode == FlowMode::Callback
@@ -610,7 +613,7 @@ fn validate_acyclic(
 mod tests {
     use super::*;
     use crate::ports::{AuditEvent, AuditFault, AuditReceipt, ObjectFault, PolicyFault}; // iws-ipp record offline route provenance 2026-12-02-03-53
-    use crate::records::ObjectRequest;
+    use crate::records::{IncidenceRoutingMetadata, ObjectRequest}; // iws-ipp exercise typed peer routing headers in local tests 2026-12-02-05-13
     use iws_ipp::topology::Endpoint;
     use serde_json::json;
 
@@ -871,6 +874,46 @@ mod tests {
         assert!(position("audit:target:DispatchCompleted") < position("audit:source:RouteCompleted")); // iws-ipp require target settlement before route completion 2026-12-02-03-53
         assert!(position("audit:source:RouteCompleted") < position("audit:source:DispatchCompleted")); // iws-ipp require route completion before root settlement 2026-12-02-03-53
     } // iws-ipp finish local and internal provenance characterization 2026-12-02-03-53
+
+    #[tokio::test] // iws-ipp reject foreign routed incidence metadata before target dispatch 2026-12-02-05-05
+    async fn foreign_incidence_header_is_rejected_before_target_dispatch() { // iws-ipp protect the local peer continuation boundary 2026-12-02-05-05
+        let audit = Arc::new(Log::default()); // iws-ipp capture any route or dispatch audit attempt 2026-12-02-05-05
+        let calls = Arc::new(Mutex::new(Vec::new())); // iws-ipp capture whether any Object receives the foreign continuation 2026-12-02-05-05
+        let definition = definition(FlowMode::RequestScoped); // iws-ipp use the existing offline internal-route fixture 2026-12-02-05-05
+        let bindings = ["source", "target"].into_iter().map(|channel| (channel.to_owned(), ChannelBinding { // iws-ipp bind deterministic source and target Objects 2026-12-02-05-05
+            object: Arc::new(Echo(calls.clone())), policy: Arc::new(Allow), // iws-ipp record only actual Object dispatches 2026-12-02-05-05
+        })).collect(); // iws-ipp finish offline route bindings 2026-12-02-05-05
+        let node = RuntimeNode::build(&definition, bindings, audit.clone(), RoutingLimits { max_pending: 8, timeout: Duration::from_secs(2) }).unwrap(); // iws-ipp construct a bounded local peer route 2026-12-02-05-05
+        let dispatcher = RoutingDispatcher { // iws-ipp exercise the real internal dispatch boundary 2026-12-02-05-05
+            router: node.router.clone(), // iws-ipp use the node's installed route state 2026-12-02-05-05
+            source_channel: "source".to_owned(), // iws-ipp bind the declared route source 2026-12-02-05-05
+            routes: definition.internal_topology.as_ref().unwrap().edges.clone(), // iws-ipp preserve the installed internal edge 2026-12-02-05-05
+        }; // iws-ipp finish the routing boundary fixture 2026-12-02-05-05
+        let admitted = iws_ipp_incidence::Incidence::allocate().unwrap(); // iws-ipp create the trusted saved admission 2026-12-02-05-05
+        let foreign = iws_ipp_incidence::Incidence::allocate().unwrap(); // iws-ipp create a distinct wire claim 2026-12-02-05-05
+        let message = DispatchMessage { // iws-ipp model a peer envelope with a foreign incidence claim 2026-12-02-05-05
+            incidence: admitted, // iws-ipp retain the Executor-owned admission privately 2026-12-02-05-05
+            routing: serde_json::from_value::<IncidenceRoutingMetadata>(json!({"IPP_incidence": foreign.id().number()})).unwrap(), // iws-ipp decode the foreign wire claim before admission validation 2026-12-02-05-46
+            context: InvocationContext { // iws-ipp keep the original Object-facing context free of flow identity 2026-12-02-05-05
+                node_id: definition.node_id.clone(), // iws-ipp identify the local routing node 2026-12-02-05-05
+                channel_id: "source".to_owned(), // iws-ipp identify the route's declared source channel 2026-12-02-05-05
+                invocation_id: "root".to_owned(), // iws-ipp supply an ordinary invocation identifier 2026-12-02-05-05
+                correlation_id: None, // iws-ipp avoid using correlation as flow identity 2026-12-02-05-05
+                source: InputOrigin::Local, // iws-ipp mark the saved flow as a local root 2026-12-02-05-05
+                source_node_id: None, // iws-ipp omit an upstream node for the root 2026-12-02-05-05
+                source_channel_id: None, // iws-ipp omit an upstream channel for the root 2026-12-02-05-05
+                edge_id: None, // iws-ipp omit an internal edge for the root 2026-12-02-05-05
+            }, // iws-ipp finish the root invocation context 2026-12-02-05-05
+            payload: json!({"value": 1}), // iws-ipp provide unchanged business output 2026-12-02-05-05
+            encoded_payload: Vec::new(), // iws-ipp leave transport encoding outside this admission check 2026-12-02-05-05
+            digest_algorithm: iws_ipp::definition::ChecksumAlgorithm::Sha256, // iws-ipp provide the declared offline checksum mode 2026-12-02-05-05
+            output_digest: "fixture".to_owned(), // iws-ipp provide a bounded fixture digest 2026-12-02-05-05
+        }; // iws-ipp finish the deliberately mismatched routed message 2026-12-02-05-05
+        assert!(matches!(dispatcher.dispatch(message).await, Err(DispatchFault::Rejected))); // iws-ipp reject mismatch before route acceptance 2026-12-02-05-05
+        assert!(calls.lock().unwrap().is_empty()); // iws-ipp prove no Object receives the foreign continuation 2026-12-02-05-05
+        assert!(node.router.pending.lock().unwrap().is_empty()); // iws-ipp prove rejected identity reserves no route state 2026-12-02-05-05
+        assert!(audit.0.lock().unwrap().is_empty()); // iws-ipp prove rejection occurs before dispatch audit 2026-12-02-05-05
+    } // iws-ipp finish foreign continuation rejection regression 2026-12-02-05-05
 
     struct Controlled {
         started: Arc<tokio::sync::Notify>,

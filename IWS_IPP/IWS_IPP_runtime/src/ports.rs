@@ -304,7 +304,7 @@ pub enum DispatchFault {
 }
 
 #[async_trait]
-pub trait OutputDispatcher: Send + Sync {
+pub trait OutputDispatcher: Send + Sync { // iws-ipp preserve the separate routing header at the dispatch port 2026-12-02-04-57
     async fn dispatch(
         &self,
         message: DispatchMessage,

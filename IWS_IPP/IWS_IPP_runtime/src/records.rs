@@ -90,9 +90,20 @@ pub struct ObjectRequest {
     pub payload: Value,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)] // iws-ipp keep the wire incidence outside Object input 2026-12-02-04-57
+pub struct IncidenceRoutingMetadata { // iws-ipp model the separate runtime routing header 2026-12-02-04-57
+    #[serde(rename = "IPP_incidence")] // iws-ipp preserve the reserved wire field name 2026-12-02-04-57
+    pub(crate) incidence_id: iws_ipp_incidence::IncidenceId, // iws-ipp retain a validated typed flow identifier 2026-12-02-04-57
+} // iws-ipp finish the separate runtime routing metadata type 2026-12-02-04-57
+
+impl IncidenceRoutingMetadata { // iws-ipp expose the outbound JSON-safe identifier to transports 2026-12-02-04-57
+    pub fn number(&self) -> u64 { self.incidence_id.number() } // iws-ipp provide the validated wire integer 2026-12-02-04-57
+} // iws-ipp finish the routing metadata accessor 2026-12-02-04-57
+
 #[derive(Clone, Debug)]
 pub struct DispatchMessage {
     pub(crate) incidence: Incidence,
+    pub routing: IncidenceRoutingMetadata, // iws-ipp carry the separate IPP routing header to dispatchers 2026-12-02-04-57
     pub context: InvocationContext,
     pub payload: Value,
     pub encoded_payload: Vec<u8>,

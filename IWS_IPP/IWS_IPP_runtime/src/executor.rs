@@ -14,7 +14,7 @@ use crate::ports::{
 };
 use crate::records::{
     DispatchMessage, ExecutionResult, Incidence, InputOrigin, InvocationContext, InvocationInput,
-    ObjectRequest,
+    ObjectRequest, IncidenceRoutingMetadata, // iws-ipp attach validated wire metadata to outflows 2026-12-02-05-01
 };
 
 const FAILURE_FINALIZATION_TIMEOUT: Duration = Duration::from_secs(1);
@@ -328,10 +328,12 @@ impl Executor {
         }
 
         record(Stage::Dispatched);
+        let routing = IncidenceRoutingMetadata { incidence_id: incidence.id() }; // iws-ipp derive the wire header from the saved root admission 2026-12-02-05-01
         let dispatch = match tokio::time::timeout_at(
             deadline,
             self.dispatcher.dispatch(DispatchMessage {
                 incidence,
+                routing, // iws-ipp keep incidence metadata outside context and payload 2026-12-02-05-01
                 context: input.context.clone(),
                 payload: output.clone(),
                 encoded_payload: encoded_output,
@@ -567,7 +569,7 @@ mod tests {
     };
     use crate::records::{
         DispatchMessage, DispatchReceipt, InputOrigin, InvocationContext, InvocationInput,
-        ObjectRequest,
+        ObjectRequest, IncidenceRoutingMetadata, // iws-ipp test validated wire incidence headers 2026-12-02-05-01
     };
 
     struct EchoObject;
@@ -779,6 +781,37 @@ mod tests {
         assert!(dispatcher.calls.lock().unwrap().is_empty());
         assert_eq!(audit.events.lock().unwrap()[0].detail_code.as_deref(), Some("IPP_INCIDENCE_MISMATCH"));
     }
+
+    #[test] // iws-ipp validate the runtime incidence wire integer contract 2026-12-02-05-01
+    fn incidence_wire_metadata_accepts_only_positive_safe_json_integers() { // iws-ipp reject invalid routing identifiers before continuation 2026-12-02-05-01
+        let first = serde_json::from_str::<IncidenceRoutingMetadata>(r#"{"IPP_incidence":1}"#).unwrap(); // iws-ipp accept the minimum valid wire number 2026-12-02-05-01
+        assert_eq!(first.number(), 1); // iws-ipp preserve the minimum valid number 2026-12-02-05-01
+        assert_eq!(serde_json::to_value(first).unwrap(), json!({"IPP_incidence": 1})); // iws-ipp serialize the reserved field as a JSON integer 2026-12-02-05-01
+        let maximum = serde_json::from_str::<IncidenceRoutingMetadata>(r#"{"IPP_incidence":9007199254740991}"#).unwrap(); // iws-ipp accept the maximum exact JSON integer 2026-12-02-05-01
+        assert_eq!(maximum.number(), 9_007_199_254_740_991); // iws-ipp preserve the maximum valid number 2026-12-02-05-01
+        for wire in [r#"{}"#, r#"{"IPP_incidence":0}"#, r#"{"IPP_incidence":9007199254740992}"#, r#"{"IPP_incidence":18446744073709551616}"#, r#"{"IPP_incidence":-1}"#, r#"{"IPP_incidence":1.0}"#, r#"{"IPP_incidence":1.5}"#, r#"{"IPP_incidence":"1"}"#] { // iws-ipp cover missing, zero, overflow, negative, fractional, and string wire claims 2026-12-02-05-01
+            assert!(serde_json::from_str::<IncidenceRoutingMetadata>(wire).is_err(), "{wire}"); // iws-ipp reject any non-positive-safe-integer metadata 2026-12-02-05-01
+        } // iws-ipp finish invalid wire incidence cases 2026-12-02-05-01
+    } // iws-ipp finish safe wire integer regression 2026-12-02-05-01
+
+    #[tokio::test] // iws-ipp verify outgoing incidence is the saved admitted identity 2026-12-02-05-01
+    async fn dispatched_incidence_header_matches_saved_admission_and_stays_out_of_object_input() { // iws-ipp protect the Object boundary while binding outflows 2026-12-02-05-01
+        let audit = Arc::new(TestAudit::default()); // iws-ipp capture root audit incidence identity 2026-12-02-05-01
+        let dispatcher = Arc::new(TestDispatcher::default()); // iws-ipp capture the exact typed dispatch message 2026-12-02-05-01
+        let executor = executor(audit.clone(), dispatcher.clone(), json!({"type": "object"}), json!({"type": "object"})); // iws-ipp build a deterministic offline root Executor 2026-12-02-05-01
+        let (execution, snapshot) = executor.execute_traced(invocation()).await; // iws-ipp run the root through normal admission 2026-12-02-05-01
+        let execution = execution.expect("the local root completes"); // iws-ipp require the ordinary output to remain successful 2026-12-02-05-01
+        let incidence = snapshot.expect("the root admission is traced").id; // iws-ipp retain the Executor-assigned identity 2026-12-02-05-01
+        let messages = dispatcher.calls.lock().unwrap(); // iws-ipp inspect the produced outflow 2026-12-02-05-01
+        assert_eq!(messages.len(), 1); // iws-ipp require exactly one captured outflow 2026-12-02-05-01
+        let message = &messages[0]; // iws-ipp inspect the outgoing routing and business data separately 2026-12-02-05-01
+        assert_eq!(message.routing.number(), incidence.number()); // iws-ipp bind the wire claim to the saved admission 2026-12-02-05-01
+        assert_eq!(serde_json::to_value(&message.routing).unwrap(), json!({"IPP_incidence": incidence.number()})); // iws-ipp retain the protocol field outside the payload 2026-12-02-05-01
+        assert_eq!(message.payload, execution.output); // iws-ipp preserve ordinary business output 2026-12-02-05-01
+        assert!(serde_json::to_value(&message.context).unwrap().get("IPP_incidence").is_none()); // iws-ipp keep flow identity out of shared invocation context 2026-12-02-05-01
+        assert!(message.payload.get("IPP_incidence").is_none()); // iws-ipp keep flow identity out of Object business data 2026-12-02-05-01
+        assert!(audit.events.lock().unwrap().iter().all(|event| event.incidence_number == Some(incidence.number()))); // iws-ipp bind root audit evidence to the same admitted identity 2026-12-02-05-01
+    } // iws-ipp finish outgoing incidence and Object-boundary regression 2026-12-02-05-01
 
     #[tokio::test]
     async fn successful_path_persists_pre_dispatch_audit_and_fresh_output_digest() {

@@ -207,6 +207,23 @@ mod tests {
         }
     }
 
+    #[derive(Default)] // iws-agent prove bound tool calls retain the root incidence 2026-12-02-05-05
+    struct RecordingAudit(Mutex<Vec<AuditEvent>>); // iws-agent retain exact root and tool audit identities 2026-12-02-05-05
+
+    #[async_trait] // iws-agent observe bound tool execution without external storage 2026-12-02-05-05
+    impl AuditStore for RecordingAudit { // iws-agent record the in-process continuation boundary 2026-12-02-05-05
+        async fn append(&self, event: AuditEvent) -> Result<AuditReceipt, AuditFault> { // iws-agent capture each guarded audit event 2026-12-02-05-05
+            let mut events = self.0.lock().unwrap(); // iws-agent serialize access to deterministic test evidence 2026-12-02-05-05
+            events.push(event); // iws-agent retain the event with its assigned incidence 2026-12-02-05-05
+            let sequence = events.len() as u64; // iws-agent provide a local append sequence 2026-12-02-05-05
+            Ok(AuditReceipt { // iws-agent acknowledge deterministic fixture storage 2026-12-02-05-05
+                sequence, // iws-agent return the fixture sequence 2026-12-02-05-05
+                event_digest: format!("event-{sequence}"), // iws-agent return a stable fixture digest 2026-12-02-05-05
+                previous_digest: sequence.checked_sub(1).map(|previous| format!("event-{previous}")), // iws-agent preserve fixture chain order 2026-12-02-05-05
+            }) // iws-agent finish the recording receipt 2026-12-02-05-05
+        } // iws-agent finish the recording append operation 2026-12-02-05-05
+    } // iws-agent finish the local audit recorder 2026-12-02-05-05
+
     #[tokio::test]
     async fn exact_tool_channels_apply_guards_before_object() {
         let provider = Arc::new(Provider {
@@ -244,14 +261,15 @@ mod tests {
             request_schema: json!({"type":"object"}), result_schema: json!({"type":"object"}),
             authority_scope: "fixture".into(), replay_policy: ReplayPolicy::Idempotent,
         }], observed: Mutex::default() });
-        let tool = Arc::new(BasicToolNode::bind_for(provider.clone(), Arc::new(Audit), Some(ServiceCaller::new(
+        let audit = Arc::new(RecordingAudit::default()); // iws-agent observe parent and tool admission in one local audit 2026-12-02-05-05
+        let tool = Arc::new(BasicToolNode::bind_for(provider.clone(), audit.clone(), Some(ServiceCaller::new( // iws-agent route tool calls through the current bound Object 2026-12-02-05-05
             "iws-agent-basic-tools".into(), "invoke".into(),
         ))).unwrap());
         assert_eq!(tool.invoke("lookup", json!({})).await, Err(ToolFault::PermissionDenied));
         assert!(provider.observed.lock().unwrap().is_empty());
         let parent = RuntimeNode::bind_local(DECLARATION, "iws-agent-basic-tools", "invoke", ChannelBinding {
             object: Arc::new(Parent(tool)), policy: Arc::new(LocalToolPolicy { provider: provider.clone(), tool_id: "invoke".into(), origin: InputOrigin::Local }),
-        }, Arc::new(Audit), Duration::from_secs(2)).unwrap();
+        }, audit.clone(), Duration::from_secs(2)).unwrap(); // iws-agent share the recording store with the admitted root 2026-12-02-05-05
         let (result, trace) = parent.executor("invoke").unwrap().execute_traced(iws_ipp_runtime::records::InvocationInput {
             context: InvocationContext { node_id: "iws-agent-basic-tools".into(), channel_id: "invoke".into(), invocation_id: "parent".into(),
                 correlation_id: Some("fixture".into()), source: InputOrigin::Local, source_node_id: None, source_channel_id: None, edge_id: None },
@@ -259,6 +277,12 @@ mod tests {
         }).await;
         assert_eq!(result.unwrap().output, json!({"result":{"ok":true}}));
         assert_eq!(*provider.observed.lock().unwrap(), ["lookup"]);
-        assert!(trace.unwrap().events.iter().any(|event| event.channel == "lookup" && event.from_channel.as_deref() == Some("invoke")));
+        let trace = trace.unwrap(); // iws-agent inspect the saved parent admission identity 2026-12-02-05-05
+        let incidence = trace.id.number(); // iws-agent retain the Executor-assigned root number 2026-12-02-05-05
+        assert!(trace.events.iter().any(|event| event.channel == "lookup" && event.from_channel.as_deref() == Some("invoke"))); // iws-agent preserve the bound tool continuation in the parent trace 2026-12-02-05-05
+        let events = audit.0.lock().unwrap(); // iws-agent inspect parent and tool audit identities 2026-12-02-05-05
+        assert!(events.iter().any(|event| event.channel_id == "invoke" && event.incidence_number == Some(incidence))); // iws-agent bind root events to the saved admission 2026-12-02-05-05
+        assert!(events.iter().any(|event| event.channel_id == "lookup" && event.incidence_number == Some(incidence))); // iws-agent bind ServiceCaller continuation to the parent run 2026-12-02-05-05
+        assert!(events.iter().all(|event| event.incidence_number == Some(incidence))); // iws-agent reject accidental root reallocation within one bound call 2026-12-02-05-05
     }
 }
