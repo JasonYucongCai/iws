@@ -221,6 +221,15 @@ pub enum AgentMode {
 }
 
 impl AgentMode {
+    pub(crate) fn as_str(self) -> &'static str { // iws-agent pass trusted mode into scoped tool grants 2026-12-02-15-02
+        match self { // iws-agent map the fixed mode enum without model input 2026-12-02-15-02
+            Self::Ask => "ask", // iws-agent bind Ask-mode effects 2026-12-02-15-02
+            Self::Edit => "edit", // iws-agent bind Edit-mode effects 2026-12-02-15-02
+            Self::Agent => "agent", // iws-agent bind Agent-mode effects 2026-12-02-15-02
+            Self::Plan => "plan", // iws-agent bind Plan-mode effects 2026-12-02-15-02
+        } // iws-agent finish mode mapping 2026-12-02-15-02
+    } // iws-agent finish AgentMode::as_str 2026-12-02-15-02
+
     pub(crate) fn permits(self, descriptor: &ToolDescriptor) -> bool {
         match self {
             Self::Agent => true,
@@ -666,6 +675,7 @@ pub(crate) fn validate_tool_call_batch(
 
 pub(crate) struct ToolRouting<'a> {
     pub scope: &'a str,
+    pub mode: AgentMode, // iws-agent bind each effect to the admitted mode 2026-12-02-15-02
     pub tools: &'a dyn ToolProvider,
     pub hooks: &'a dyn LoopHooks,
     pub control: &'a TurnControl,
@@ -866,6 +876,87 @@ impl ToolRouting<'_> {
             return Err(error);
         }
         self.require_enabled_at_dispatch(&audit_call).await?; // iws-agent reject tools revoked after Started but before dispatch 2026-12-02-13-34
+        let encoded_arguments = match encode_tool_arguments(&call.arguments) { // iws-agent bind grant checks to bounded arguments 2026-12-02-15-02
+            Ok(encoded) => encoded, // iws-agent retain the exact compact encoding used for the grant digest 2026-12-02-15-02
+            Err(error) => { // iws-agent reject invalid arguments before effect reservation 2026-12-02-15-02
+                self.finished_with_error(&audit_call, &error.code).await?; // iws-agent close the started audit without dispatch 2026-12-02-15-02
+                return Err(error); // iws-agent preserve the bounded argument fault 2026-12-02-15-02
+            } // iws-agent finish argument encoding failure 2026-12-02-15-02
+        }; // iws-agent finish bounded argument encoding 2026-12-02-15-02
+        if validate_payload(&descriptor.request_schema, &call.arguments).is_err() { // iws-agent revalidate the exact arguments at dispatch 2026-12-02-15-02
+            let error = fault("AGENT_TOOL_ARGUMENTS"); // iws-agent use the existing typed argument rejection 2026-12-02-15-02
+            self.finished_with_error(&audit_call, &error.code).await?; // iws-agent close the started audit without provider use 2026-12-02-15-02
+            return Err(error); // iws-agent preserve the schema rejection 2026-12-02-15-02
+        } // iws-agent finish final argument validation 2026-12-02-15-02
+        let mut active_effect = match iws_ipp_runtime::agent_effect::reserve_active_agent_tool_effect( // iws-agent reserve only against the active Executor grant 2026-12-02-15-02
+            &call.call_id, // iws-agent bind the reservation to the original proposal ID 2026-12-02-15-02
+            &descriptor.tool_id, // iws-agent bind the manifest tool identity 2026-12-02-15-02
+            &descriptor.version, // iws-agent pin the manifest descriptor version 2026-12-02-15-02
+            self.mode.as_str(), // iws-agent bind the trusted execution mode 2026-12-02-15-02
+            &descriptor.authority_scope, // iws-agent bind the declared resource scope 2026-12-02-15-02
+            &encoded_arguments, // iws-agent bind only validated bounded argument JSON 2026-12-02-15-02
+        ) // iws-agent finish trusted grant reservation request 2026-12-02-15-02
+        .await { // iws-agent require the Executor's decision before dispatch 2026-12-02-15-02
+            Ok(effect) => effect, // iws-agent retain the optional legacy-compatible lease 2026-12-02-15-02
+            Err(iws_ipp_runtime::ports::PolicyFault::GrantDenied(_)) // iws-agent treat a scoped grant denial as a proposal-local refusal 2026-12-02-15-02
+            | Err(iws_ipp_runtime::ports::PolicyFault::Denied) => { // iws-agent keep denial nonterminal for the model turn 2026-12-02-15-02
+                self.finish_audit( // iws-agent close Started with a denied outcome 2026-12-02-15-02
+                    &audit_call, // iws-agent retain the original call identity 2026-12-02-15-02
+                    AgentToolAuditStatus::AuthorizationDenied, // iws-agent record the denied effect 2026-12-02-15-02
+                    Some("AGENT_TOOL_NOT_AUTHORIZED"), // iws-agent expose only the existing bounded denial code 2026-12-02-15-02
+                ) // iws-agent finish the terminal denial audit 2026-12-02-15-02
+                .await?; // iws-agent require durable denial evidence 2026-12-02-15-02
+                self.notify_finished( // iws-agent settle the visible tool state 2026-12-02-15-02
+                    &audit_call, // iws-agent scope completion to the proposed call 2026-12-02-15-02
+                    &json!({"error": "AGENT_TOOL_NOT_AUTHORIZED"}), // iws-agent return a bounded error summary 2026-12-02-15-02
+                    true, // iws-agent mark the proposal as failed 2026-12-02-15-02
+                )?; // iws-agent propagate observer failure explicitly 2026-12-02-15-02
+                return Err(fault("AGENT_TOOL_NOT_AUTHORIZED")); // iws-agent let the control loop return this denial to the model 2026-12-02-15-02
+            } // iws-agent finish ordinary grant denial handling 2026-12-02-15-02
+            Err(iws_ipp_runtime::ports::PolicyFault::Unavailable) => { // iws-agent fail closed if grant state is unavailable 2026-12-02-15-02
+                self.finished_with_error(&audit_call, "AGENT_TOOL_GRANT_UNAVAILABLE") // iws-agent close Started without dispatch 2026-12-02-15-02
+                    .await?; // iws-agent require final audit evidence 2026-12-02-15-02
+                return Err(fault("AGENT_TOOL_GRANT_UNAVAILABLE")); // iws-agent preserve the explicit grant-service failure 2026-12-02-15-02
+            } // iws-agent finish unavailable grant handling 2026-12-02-15-02
+        }; // iws-agent finish policy reservation result 2026-12-02-15-02
+        if let Err(error) = validate_tool_descriptor_snapshot(self.tools, descriptor) { // iws-agent recheck descriptor after the grant-audit await 2026-12-02-15-02
+            self.finished_with_error(&audit_call, &error.code).await?; // iws-agent release the uncommitted reservation on drift 2026-12-02-15-02
+            return Err(error); // iws-agent withhold a stale descriptor from dispatch 2026-12-02-15-02
+        } // iws-agent finish post-reservation descriptor validation 2026-12-02-15-02
+        self.require_enabled_at_dispatch(&audit_call).await?; // iws-agent recheck availability after grant-audit awaits 2026-12-02-15-02
+        if let Err(error) = self.control.admit_action() { // iws-agent recheck cancellation after grant and audit awaits 2026-12-02-15-02
+            self.finish_audit(&audit_call, AgentToolAuditStatus::Rejected, Some(&error.code)).await?; // iws-agent close Started before returning cancellation 2026-12-02-15-02
+            let summary = json!({"error": error.code.clone()}); // iws-agent prepare bounded observer evidence 2026-12-02-15-02
+            self.notify_finished(&audit_call, &summary, true)?; // iws-agent settle the visible tool state 2026-12-02-15-02
+            return Err(error); // iws-agent withhold dispatch when cancellation won admission 2026-12-02-15-02
+        } // iws-agent finish final cancellation admission 2026-12-02-15-02
+        if let Some(effect) = active_effect.as_mut() { // iws-agent recheck grant immediately before the provider call 2026-12-02-15-02
+            if let Err(policy_fault) = effect.commit().await { // iws-agent commit the exact reservation after all local guards 2026-12-02-15-02
+                match policy_fault { // iws-agent map grant changes to bounded Agent outcomes 2026-12-02-15-02
+                    iws_ipp_runtime::ports::PolicyFault::GrantDenied(_) // iws-agent preserve ordinary grant denial semantics 2026-12-02-15-02
+                    | iws_ipp_runtime::ports::PolicyFault::Denied => { // iws-agent return the denied proposal without tool dispatch 2026-12-02-15-02
+                        self.finish_audit( // iws-agent close Started with an authorization denial 2026-12-02-15-02
+                            &audit_call, // iws-agent retain the original call identity 2026-12-02-15-02
+                            AgentToolAuditStatus::AuthorizationDenied, // iws-agent distinguish grant denial from execution 2026-12-02-15-02
+                            Some("AGENT_TOOL_NOT_AUTHORIZED"), // iws-agent use the established denial code 2026-12-02-15-02
+                        ) // iws-agent finish commit-denial audit 2026-12-02-15-02
+                        .await?; // iws-agent require durable terminal evidence 2026-12-02-15-02
+                        self.notify_finished( // iws-agent clear active observer state 2026-12-02-15-02
+                            &audit_call, // iws-agent bind the observer result to this call 2026-12-02-15-02
+                            &json!({"error": "AGENT_TOOL_NOT_AUTHORIZED"}), // iws-agent return a bounded summary 2026-12-02-15-02
+                            true, // iws-agent mark the action unsuccessful 2026-12-02-15-02
+                        )?; // iws-agent propagate observer errors 2026-12-02-15-02
+                        return Err(fault("AGENT_TOOL_NOT_AUTHORIZED")); // iws-agent preserve proposal-local denial continuation 2026-12-02-15-02
+                    } // iws-agent finish denied commit handling 2026-12-02-15-02
+                    iws_ipp_runtime::ports::PolicyFault::Unavailable => { // iws-agent stop dispatch on failed grant recheck 2026-12-02-15-02
+                        self.finished_with_error(&audit_call, "AGENT_TOOL_GRANT_UNAVAILABLE") // iws-agent close the pending start audit 2026-12-02-15-02
+                            .await?; // iws-agent require final evidence before return 2026-12-02-15-02
+                        return Err(fault("AGENT_TOOL_GRANT_UNAVAILABLE")); // iws-agent surface grant-service failure 2026-12-02-15-02
+                    } // iws-agent finish unavailable commit handling 2026-12-02-15-02
+                } // iws-agent finish grant-fault mapping 2026-12-02-15-02
+            } // iws-agent finish grant commit check 2026-12-02-15-02
+        } // iws-agent keep no synthetic reservation for legacy guards 2026-12-02-15-02
+        let effect_guard = active_effect; // iws-agent retain the committed effect through provider settlement 2026-12-02-15-02
         let tools = self.tools;
         let scope = self.scope;
         let tool_id = call.tool_id.clone();
@@ -905,6 +996,7 @@ impl ToolRouting<'_> {
         };
         self.finish_audit(&audit_call, status, detail_code).await?;
         self.notify_finished(&audit_call, &result, is_error)?;
+        drop(effect_guard); // iws-agent release the effect pin only after terminal provider audit 2026-12-02-15-02
         Ok((result, content, is_error))
     }
 }

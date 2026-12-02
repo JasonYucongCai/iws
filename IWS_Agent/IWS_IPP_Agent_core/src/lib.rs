@@ -450,6 +450,9 @@ pub struct AgentConfigurationError(pub String);
 
 #[cfg(test)]
 mod tests {
+    #[path = "../agent_grant_tests.rs"] // iws-agent exercise Executor-bound tool effects end to end 2026-12-02-15-02
+    mod agent_grant_tests; // iws-agent keep grant-flow fixtures separate from existing Agent tests 2026-12-02-15-02
+
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;

@@ -1186,6 +1186,7 @@ impl AgentRuntime {
             });
             let routing = ToolRouting {
                 scope,
+                mode: self.mode, // iws-agent keep mode inside trusted tool routing state 2026-12-02-15-02
                 tools: self.tools.as_ref(),
                 hooks: self.hooks.as_ref(),
                 control,

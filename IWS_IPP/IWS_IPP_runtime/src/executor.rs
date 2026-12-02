@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256, Sha512};
 use thiserror::Error;
 
 use crate::authorization::{ // iws-ipp use typed Executor authorization context 2026-12-02-12-27
-    AuthorizationRequest, BranchPath, GrantOperation, PolicyInvocation, ResourcePath, // iws-ipp build scoped operation requests 2026-12-02-12-27
+    AuthorizationRequest, BranchPath, GrantOperation, PolicyInvocation, ResourcePath, // iws-ipp keep scoped request types in the Executor module 2026-12-02-15-02
 }; // iws-ipp pass typed runtime authority context to PolicyGuard 2026-12-02-12-27
 use crate::ports::{
     AuditEvent, AuditFault, AuditStage, AuditStore, DispatchFault, ObjectFault, OutputDispatcher,
@@ -28,6 +28,9 @@ pub(crate) struct ActiveObjectCall {
     pub(crate) channel: String,
     pub(crate) incidence: Incidence,
     pub(crate) deadline: tokio::time::Instant,
+    pub(crate) context: InvocationContext, // iws-ipp retain trusted source metadata for scoped tool audit 2026-12-02-15-02
+    pub(crate) policy: Arc<dyn PolicyGuard>, // iws-ipp bind effects to the current Executor policy instance 2026-12-02-15-02
+    pub(crate) audit: Arc<dyn AuditStore>, // iws-ipp persist per-effect policy decisions in the same chain 2026-12-02-15-02
 }
 
 tokio::task_local! {
@@ -343,7 +346,15 @@ impl Executor {
             context: input.context.clone(),
             payload: input.payload,
         };
-        let caller = ActiveObjectCall { node: input.context.node_id.clone(), channel: input.context.channel_id.clone(), incidence: incidence.clone(), deadline };
+        let caller = ActiveObjectCall { // iws-ipp bind the Agent call to trusted Executor state 2026-12-02-15-02
+            node: input.context.node_id.clone(), // iws-ipp retain the Executor-bound node 2026-12-02-15-02
+            channel: input.context.channel_id.clone(), // iws-ipp retain the Executor-bound channel 2026-12-02-15-02
+            incidence: incidence.clone(), // iws-ipp keep incidence out of Object payload and prompt 2026-12-02-15-02
+            deadline, // iws-ipp keep nested effects under the original invocation deadline 2026-12-02-15-02
+            context: input.context.clone(), // iws-ipp preserve validated source qualifiers for tool audit 2026-12-02-15-02
+            policy: Arc::clone(&self.policy), // iws-ipp pass only the active Executor's policy guard 2026-12-02-15-02
+            audit: Arc::clone(&self.audit), // iws-ipp preserve the shared append-only audit boundary 2026-12-02-15-02
+        }; // iws-ipp finish the trusted Agent execution binding 2026-12-02-15-02
         let output =
             match tokio::time::timeout_at(deadline, ACTIVE_OBJECT_CALL.scope(caller, self.object.process(object_request))).await {
                 Ok(Ok(output)) => output,

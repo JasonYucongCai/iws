@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak}; // iws-ipp enforce branch-scoped 
 use std::time::Instant; // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 
 use async_trait::async_trait; // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
-use iws_ipp_incidence::IncidenceId; // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+pub use iws_ipp_incidence::IncidenceId; // iws-ipp expose the trusted identity type for policy adapters 2026-12-02-15-02
 use serde::{Deserialize, Serialize}; // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 use thiserror::Error; // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 
@@ -245,6 +245,7 @@ impl GrantDecisionEvidence { // iws-ipp enforce branch-scoped grants, budgets an
             reason_code: reason.map(|fault| fault.reason_code().to_owned()), // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+
 } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 
 pub struct PolicyInvocation<'a> { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -719,6 +720,24 @@ impl PolicyGuard for GrantPolicyGuard { // iws-ipp enforce branch-scoped grants,
             )), // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
     } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+
+    fn reserve_agent_tool_effect( // iws-ipp reserve Agent effects only from the Executor-bound root grant 2026-12-02-15-02
+        &self, // iws-ipp retain the trusted grant manager 2026-12-02-15-02
+        incidence: IncidenceId, // iws-ipp bind the effect to its admitted flow 2026-12-02-15-02
+        request: AuthorizationRequest, // iws-ipp receive the Executor-derived tool resource scope 2026-12-02-15-02
+        cost: u64, // iws-ipp reserve the declared tool-effect cost 2026-12-02-15-02
+    ) -> Result<Option<EffectReservation>, PolicyFault> { // iws-ipp return a held grant reservation 2026-12-02-15-02
+        let grant = match self.root_handle(incidence) { // iws-ipp resolve only the root attached to this incidence 2026-12-02-15-02
+            Ok(grant) => grant, // iws-ipp continue with the bound root grant 2026-12-02-15-02
+            Err(GrantFault::Unavailable) => return Err(PolicyFault::Unavailable), // iws-ipp fail closed on unavailable grant state 2026-12-02-15-02
+            Err(fault) => return Err(PolicyFault::GrantDenied(GrantDecisionEvidence::from_request(&request, GrantDecision::Denied, Some(fault)))), // iws-ipp return bounded evidence for a missing or foreign root 2026-12-02-15-02
+        }; // iws-ipp finish root grant lookup 2026-12-02-15-02
+        match self.reserve_effect(&grant, request.clone(), cost) { // iws-ipp atomically check and reserve the exact effect 2026-12-02-15-02
+            Ok(reservation) => Ok(Some(reservation)), // iws-ipp return the reservation for dispatch settlement 2026-12-02-15-02
+            Err(GrantFault::Unavailable) => Err(PolicyFault::Unavailable), // iws-ipp distinguish policy-state failure from denial 2026-12-02-15-02
+            Err(fault) => Err(PolicyFault::GrantDenied(GrantDecisionEvidence::from_request(&request, GrantDecision::Denied, Some(fault)))), // iws-ipp preserve the scoped denial reason 2026-12-02-15-02
+        } // iws-ipp finish reservation outcome mapping 2026-12-02-15-02
+    } // iws-ipp finish Agent tool-effect reservation 2026-12-02-15-02
 } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 
 #[derive(Clone)] // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
@@ -738,6 +757,22 @@ pub struct EffectReservation { // iws-ipp enforce branch-scoped grants, budgets 
 } // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
 
 impl EffectReservation { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
+    pub fn allowed_evidence(&self) -> GrantDecisionEvidence { // iws-ipp expose the reserved effect's bounded allow evidence 2026-12-02-15-02
+        GrantDecisionEvidence::from_request( // iws-ipp bind audit evidence to the exact reserved request 2026-12-02-15-02
+            &self.request, // iws-ipp retain the immutable resource and branch selection 2026-12-02-15-02
+            GrantDecision::Allowed, // iws-ipp identify the reserved effect as allowed 2026-12-02-15-02
+            None, // iws-ipp omit a denial reason for an allowed effect 2026-12-02-15-02
+        ) // iws-ipp finish the effect allow evidence 2026-12-02-15-02
+    } // iws-ipp finish the reserved effect evidence accessor 2026-12-02-15-02
+
+    pub fn denied_evidence(&self, fault: GrantFault) -> GrantDecisionEvidence { // iws-ipp retain a terminal recheck denial reason 2026-12-02-15-02
+        GrantDecisionEvidence::from_request( // iws-ipp bind denial evidence to the saved reservation request 2026-12-02-15-02
+            &self.request, // iws-ipp retain the original resource and branch selection 2026-12-02-15-02
+            GrantDecision::Denied, // iws-ipp identify the failed effect recheck 2026-12-02-15-02
+            Some(fault), // iws-ipp persist the bounded grant fault reason 2026-12-02-15-02
+        ) // iws-ipp finish the effect denial evidence 2026-12-02-15-02
+    } // iws-ipp finish the reserved effect denial accessor 2026-12-02-15-02
+
     pub fn commit(&mut self) -> Result<(), GrantFault> { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         if self.committed { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             return Err(GrantFault::InvalidGrant); // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27

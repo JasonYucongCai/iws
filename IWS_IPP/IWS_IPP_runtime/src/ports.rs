@@ -302,6 +302,15 @@ pub trait PolicyGuard: Send + Sync {
     ) -> Result<Option<crate::authorization::GrantDecisionEvidence>, PolicyFault> { // iws-ipp return optional bounded audit evidence 2026-12-02-12-27
         self.authorize(invocation.context).await.map(|_| None) // iws-ipp keep existing PolicyGuard implementations compatible 2026-12-02-12-27
     } // iws-ipp finish the scoped authorization adapter 2026-12-02-12-27
+
+    fn reserve_agent_tool_effect( // iws-ipp bind Agent tool effects to Executor-owned grants 2026-12-02-15-02
+        &self, // iws-ipp retain the trusted Executor policy guard 2026-12-02-15-02
+        _incidence: iws_ipp_incidence::IncidenceId, // iws-ipp keep flow identity out of Agent input 2026-12-02-15-02
+        _request: crate::authorization::AuthorizationRequest, // iws-ipp scope the proposed effect to trusted metadata 2026-12-02-15-02
+        _cost: u64, // iws-ipp reserve bounded effect units 2026-12-02-15-02
+    ) -> Result<Option<crate::authorization::EffectReservation>, PolicyFault> { // iws-ipp retain compatibility for legacy guards 2026-12-02-15-02
+        Ok(None) // iws-ipp leave legacy tool policy unchanged without fabricating a grant 2026-12-02-15-02
+    } // iws-ipp finish the optional Executor tool-effect adapter 2026-12-02-15-02
 }
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
