@@ -5,7 +5,6 @@ System. The protocol authority is
 [`IWS_Kernel/IPP_specification/IPP_v0.3.0_Specification.md`](IWS_Kernel/IPP_specification/IPP_v0.3.0_Specification.md);
 the previous Python IPP project is a historical example, not the runtime source.
 
-
 IWS is a local-first agent workspace combining IPP-governed tools, the Agent
 Arsenal, Spear, Scientific Infrastructure (IWS_SI), and a private browser UI.
 The screenshots show the running local UI with demo chat, automation, and SI
