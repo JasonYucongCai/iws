@@ -106,6 +106,10 @@ and capability preferences remain under `IWS_System/runtime/data/`. Transcripts
 live in `IWS_Agent/IWS_IPP_Agent_chat_history/sessions_history/sessions.db`.
 Each project and automation has its own SQLite file under
 `IWS_Agent/IWS_IPP_Agent_chat_history/projects_and_automations_history/`.
+`validate` and `doctor` perform read-only inspection of deployment settings, IPP
+obligations, selected supplements, and Agent resources. They do not create runtime
+directories, open databases, bind listeners, construct providers, or write
+snapshots; a successful inspection is not runtime readiness.
 
 ## Four-Agent Runtime
 
@@ -155,8 +159,9 @@ cargo run -p iws-system -- --config IWS_System/runtime/profiles/deployment.offli
 
 Live commands can incur charges. Confirm provider model IDs, account access, and
 pricing before deployment; generated pricing values are configuration examples,
-not billing quotes. Tests use local mock providers, not paid requests. `validate`
-checks local construction and credential availability, not live key validity.
+not billing quotes. Tests use local mock providers, not paid requests. `serve`
+activates the selected profile and its local resources; provider availability is
+not proven until an actual provider request succeeds.
 
 Each `[[agents]]` entry selects the family, mode, manifest, workspace, and
 `allow_write`/`allow_shell` grants. Both mutation grants default to false. Question

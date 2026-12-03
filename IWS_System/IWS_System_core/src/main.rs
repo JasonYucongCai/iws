@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use iws_system::composition::{SystemError, prepare};
+use iws_system::composition::{inspect, prepare, SystemError}; // iws-system route CLI validation through read-only inspection 2026-12-03-18-00
 use iws_system_utility::secrets::OsSecretStore;
 use iws_utility::secret::SecretReference;
 use tokio::signal;
@@ -109,9 +109,13 @@ async fn run(cli: Cli) -> Result<(), SystemError> {
             workspace,
         } => ocr_terminal::run(&workspace, &filename, json).await,
         Command::Doctor | Command::Validate => {
-            let prepared = prepare(&cli.config).await?;
-            println!("IPP declaration, Agent manifest, audit chain, and local listener are valid.");
-            drop(prepared);
+            let inspection = inspect(&cli.config)?; // iws-system inspect configuration without activating runtime services 2026-12-03-18-00
+            println!( // iws-system report static validation without claiming runtime readiness 2026-12-03-18-00
+                "Profile {:?} is structurally valid (IPP node {:?}, {} channels); runtime and storage were not activated.", // iws-system state the inspection boundary explicitly 2026-12-03-18-00
+                inspection.profile_id, // iws-system identify the inspected profile 2026-12-03-18-00
+                inspection.node_id, // iws-system identify the validated IPP node 2026-12-03-18-00
+                inspection.channel_ids.len() // iws-system report the validated channel count 2026-12-03-18-00
+            ); // iws-system finish the inspection status message 2026-12-03-18-00
             Ok(())
         }
         Command::Serve => {
