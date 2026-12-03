@@ -748,6 +748,10 @@ pub async fn recognize_ocr_inbox(workspace: &Path, filename: &str) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iws_ipp_runtime::ports::{AuditEvent, AuditFault, AuditReceipt, AuditStore, PolicyFault, PolicyGuard}; // iws-system verify bound capability continuations 2026-12-02-23-35
+    use iws_ipp_runtime::records::{InputOrigin, InvocationContext, InvocationInput, ObjectRequest}; // iws-system verify bound capability continuations 2026-12-02-23-35
+    use iws_ipp_runtime::routing::{ChannelBinding, RuntimeNode}; // iws-system verify bound capability continuations 2026-12-02-23-35
+    use std::{collections::BTreeSet, sync::Mutex, time::Duration}; // iws-system verify bound capability continuations 2026-12-02-23-35
 
     #[test]
     fn capability_registry_has_exact_schema_valid_module_declarations() {
@@ -894,4 +898,179 @@ mod tests {
             state.set(capability.to_owned(), false).await.unwrap();
         }
     }
+
+    const CONTINUATION_TOOL_ID: &str = "fixture.capability_lookup"; // iws-system identify the deterministic capability adapter tool 2026-12-02-23-35
+
+    #[derive(Default)] // iws-system record both root and capability Executor events 2026-12-02-23-35
+    struct CapabilityContinuationAudit(Mutex<Vec<AuditEvent>>); // iws-system retain typed audit identity evidence 2026-12-02-23-35
+
+    #[async_trait::async_trait] // iws-system implement a deterministic in-memory audit boundary 2026-12-02-23-35
+    impl AuditStore for CapabilityContinuationAudit { // iws-system capture continuation events without external storage 2026-12-02-23-35
+        async fn append(&self, event: AuditEvent) -> Result<AuditReceipt, AuditFault> { // iws-system record each guarded root and service transition 2026-12-02-23-35
+            let mut events = self.0.lock().expect("capability audit lock"); // iws-system serialize fixture event insertion 2026-12-02-23-35
+            events.push(event); // iws-system retain the Executor-assigned incidence 2026-12-02-23-35
+            let sequence = events.len() as u64; // iws-system return a local append sequence 2026-12-02-23-35
+            Ok(AuditReceipt { // iws-system acknowledge the deterministic append 2026-12-02-23-35
+                sequence, // iws-system expose the fixture sequence 2026-12-02-23-35
+                event_digest: format!("event-{sequence}"), // iws-system return a stable fixture digest 2026-12-02-23-35
+                previous_digest: sequence.checked_sub(1).map(|previous| format!("event-{previous}")), // iws-system preserve fixture chain order 2026-12-02-23-35
+            }) // iws-system finish the recording receipt 2026-12-02-23-35
+        } // iws-system finish the audit append 2026-12-02-23-35
+    } // iws-system finish the in-memory audit store 2026-12-02-23-35
+
+    struct BoundCapabilityProvider { // iws-system hold deterministic service gates and observed business requests 2026-12-02-23-35
+        descriptors: Vec<ToolDescriptor>, // iws-system expose one exact test capability contract 2026-12-02-23-35
+        entered: tokio::sync::mpsc::UnboundedSender<(String, String)>, // iws-system signal each target admission and reused scope 2026-12-02-23-35
+        release_first: Arc<tokio::sync::Notify>, // iws-system hold root A until root B settles 2026-12-02-23-35
+        calls: Mutex<Vec<(String, Value)>>, // iws-system prove protected flow identity stays out of tool arguments 2026-12-02-23-35
+    } // iws-system finish the deterministic capability provider state 2026-12-02-23-35
+
+    #[async_trait::async_trait] // iws-system provide an offline service behind the real capability node 2026-12-02-23-35
+    impl ToolProvider for BoundCapabilityProvider { // iws-system exercise CapabilityServices provider dispatch 2026-12-02-23-35
+        fn descriptors(&self) -> &[ToolDescriptor] { &self.descriptors } // iws-system return the fixture's single bound contract 2026-12-02-23-35
+        fn is_enabled(&self, id: &str) -> bool { id == CONTINUATION_TOOL_ID } // iws-system admit only the declared test tool 2026-12-02-23-35
+        async fn invoke(&self, _: &str, _: Value) -> Result<Value, ToolFault> { Err(ToolFault::PermissionDenied) } // iws-system require the target adapter to preserve its explicit scope 2026-12-02-23-35
+        async fn invoke_in(&self, scope: &str, id: &str, request: Value) -> Result<Value, ToolFault> { // iws-system record local target work through the capability Executor 2026-12-02-23-35
+            if id != CONTINUATION_TOOL_ID { return Err(ToolFault::NotFound); } // iws-system reject undeclared fixture tools 2026-12-02-23-35
+            let run = request.get("run").and_then(Value::as_str).ok_or(ToolFault::InvalidRequest)?.to_owned(); // iws-system read only the declared business marker 2026-12-02-23-35
+            if !matches!(run.as_str(), "A" | "B") { return Err(ToolFault::InvalidRequest); } // iws-system keep the deterministic concurrency fixture bounded 2026-12-02-23-35
+            self.calls.lock().expect("capability calls lock").push((scope.to_owned(), request)); // iws-system retain the scope separately from business arguments 2026-12-02-23-35
+            self.entered.send((run.clone(), scope.to_owned())).map_err(|_| ToolFault::ExecutionFailed)?; // iws-system signal admission without network or sleeps 2026-12-02-23-35
+            if run == "A" { self.release_first.notified().await; } // iws-system make root B complete before root A 2026-12-02-23-35
+            Ok(json!({"run": run})) // iws-system return the result belonging to this exact request 2026-12-02-23-35
+        } // iws-system finish scoped fixture execution 2026-12-02-23-35
+    } // iws-system finish the deterministic capability provider 2026-12-02-23-35
+
+    struct CapabilityRootPolicy; // iws-system admit only the test's local Agent roots 2026-12-02-23-35
+
+    #[async_trait::async_trait] // iws-system implement the root's explicit local-origin guard 2026-12-02-23-35
+    impl PolicyGuard for CapabilityRootPolicy { // iws-system keep caller authorization at the parent Executor 2026-12-02-23-35
+        async fn authorize(&self, context: &InvocationContext) -> Result<(), PolicyFault> { // iws-system validate the admitted root origin 2026-12-02-23-35
+            if context.source == InputOrigin::Local { Ok(()) } else { Err(PolicyFault::Denied) } // iws-system reject non-local fixture admissions 2026-12-02-23-35
+        } // iws-system finish the local root policy 2026-12-02-23-35
+    } // iws-system finish the root policy fixture 2026-12-02-23-35
+
+    struct CapabilityContinuationParent { // iws-system invoke the System adapter only from an active Object call 2026-12-02-23-35
+        tools: Arc<CapabilityTools>, // iws-system retain the exact CapabilityTools instance bound to the Agent channel 2026-12-02-23-35
+    } // iws-system finish the test Agent Object 2026-12-02-23-35
+
+    #[async_trait::async_trait] // iws-system forward business input through the production capability adapter 2026-12-02-23-35
+    impl ProcessingObject for CapabilityContinuationParent { // iws-system provide the root Object for the continuation regression 2026-12-02-23-35
+        async fn process(&self, request: ObjectRequest) -> Result<Value, ObjectFault> { // iws-system exercise the adapter within the trusted Executor task local 2026-12-02-23-35
+            let run = request.payload["arguments"]["run"].as_str().ok_or_else(|| ObjectFault { code: ToolFault::InvalidRequest.protocol_code().into() })?; // iws-system extract only declared tool business input 2026-12-02-23-35
+            self.tools.invoke_in("reused-turn-scope", CONTINUATION_TOOL_ID, json!({"run": run})).await // iws-system reuse a non-authoritative scope across independent roots 2026-12-02-23-35
+                .map(|result| json!({"result": result})) // iws-system preserve the matching target result 2026-12-02-23-35
+                .map_err(|error| ObjectFault { code: error.protocol_code().into() }) // iws-system keep provider failures typed at the Object boundary 2026-12-02-23-35
+        } // iws-system finish the parent Object invocation 2026-12-02-23-35
+    } // iws-system finish the parent Object fixture 2026-12-02-23-35
+
+    #[tokio::test] // iws-system verify the production capability adapter retains each admitted incidence 2026-12-02-23-35
+    async fn capability_tools_continue_bound_incidence_across_concurrent_agent_roots() { // iws-system exercise caller binding, out-of-order results, and audit identity 2026-12-02-23-35
+        let directory = tempfile::tempdir().unwrap(); // iws-system isolate audit and corpus state in a temporary directory 2026-12-02-23-35
+        let audit = Arc::new(CapabilityContinuationAudit::default()); // iws-system observe both Executor boundaries 2026-12-02-23-35
+        let store = Arc::new(SqliteAuditStore::open(directory.path().join("profile.sqlite3")).await.unwrap()); // iws-system satisfy capability state storage with temporary SQLite 2026-12-02-23-35
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel(); // iws-system synchronize target admissions deterministically 2026-12-02-23-35
+        let release_first = Arc::new(tokio::sync::Notify::new()); // iws-system keep the first service result pending 2026-12-02-23-35
+        let provider = Arc::new(BoundCapabilityProvider { // iws-system bind one local fake provider to a real capability node 2026-12-02-23-35
+            descriptors: vec![ToolDescriptor { // iws-system declare the exact business request/result contract 2026-12-02-23-35
+                tool_id: CONTINUATION_TOOL_ID.into(), // iws-system use the stable fixture tool identity 2026-12-02-23-35
+                version: "1".into(), // iws-system pin the fixture descriptor version 2026-12-02-23-35
+                description: "Deterministic capability continuation fixture".into(), // iws-system keep the fixture purpose explicit 2026-12-02-23-35
+                request_schema: json!({"type":"object","required":["run"],"properties":{"run":{"enum":["A","B"]}},"additionalProperties":false}), // iws-system reject identity or undeclared fields in business arguments 2026-12-02-23-35
+                result_schema: json!({"type":"object","required":["run"],"properties":{"run":{"type":"string"}},"additionalProperties":false}), // iws-system validate the service's bounded result shape 2026-12-02-23-35
+                authority_scope: "fixture.read".into(), // iws-system keep the local test scope non-privileged 2026-12-02-23-35
+                replay_policy: ReplayPolicy::Idempotent, // iws-system avoid implying irreversible fixture effects 2026-12-02-23-35
+            }], // iws-system finish the capability tool descriptor 2026-12-02-23-35
+            entered: entered_tx, // iws-system observe calls at the target Object boundary 2026-12-02-23-35
+            release_first: release_first.clone(), // iws-system retain root A's controlled completion gate 2026-12-02-23-35
+            calls: Mutex::default(), // iws-system record requests without shared flow metadata 2026-12-02-23-35
+        }); // iws-system finish deterministic provider construction 2026-12-02-23-35
+        let provider_binding: Arc<dyn ToolProvider> = provider.clone(); // iws-system bind the fixture through the normal capability provider interface 2026-12-02-23-35
+        let services = Arc::new(CapabilityServices { // iws-system construct only the test capability's local service set 2026-12-02-23-35
+            ocr_root: None, // iws-system exclude OCR process execution from this test 2026-12-02-23-35
+            skill_root: None, // iws-system exclude filesystem-backed skills from this test 2026-12-02-23-35
+            providers: vec![(MEDICAL_IMAGE.to_owned(), provider_binding)], // iws-system bind the fake provider to one registered capability 2026-12-02-23-35
+            si_workbench: None, // iws-system exclude corpus access from this test 2026-12-02-23-35
+            news_monitor_state: None, // iws-system exclude network-capable news services from this test 2026-12-02-23-35
+        }); // iws-system finish the isolated capability service set 2026-12-02-23-35
+        let mut registry = Registry::default(); // iws-system install a real CapabilityNode registry 2026-12-02-23-35
+        registry.register( // iws-system bind the capability through its production IPP declaration 2026-12-02-23-35
+            MEDICAL_IMAGE, // iws-system select the locally registered capability identity 2026-12-02-23-35
+            capability_declaration(MEDICAL_IMAGE).unwrap(), // iws-system use its checked-in one-channel IPP declaration 2026-12-02-23-35
+            Some(Arc::new(CapabilityObject { id: MEDICAL_IMAGE, services: services.clone() })), // iws-system expose the real capability Object with a deterministic provider 2026-12-02-23-35
+            audit.clone(), // iws-system append target events to the shared test audit 2026-12-02-23-35
+            true, // iws-system enable the capability only within this fixture 2026-12-02-23-35
+        ).unwrap(); // iws-system require valid capability-node construction 2026-12-02-23-35
+        let state = Arc::new(Capabilities { // iws-system construct the same state consumed by CapabilityTools 2026-12-02-23-35
+            store, // iws-system retain temporary capability preference storage 2026-12-02-23-35
+            services, // iws-system share the registered test service implementations 2026-12-02-23-35
+            registry, // iws-system use the real bound capability Executor 2026-12-02-23-35
+            arsenal_root: None, // iws-system avoid external Arsenal discovery 2026-12-02-23-35
+            updates: tokio::sync::Mutex::new(()), // iws-system initialize isolated preference coordination 2026-12-02-23-35
+        }); // iws-system finish capability state construction 2026-12-02-23-35
+        let inner = Arc::new(iws_agent_tools::ReadOnlySiTools::open(directory.path()).unwrap()); // iws-system reuse the standard inner Agent tool provider 2026-12-02-23-35
+        let mut manifest = serde_json::from_str(include_str!("../../../examples/agent.offline.json")).unwrap(); // iws-system bind descriptors against the existing offline Agent manifest 2026-12-02-23-35
+        let tools = Arc::new(CapabilityTools::attach(inner, state, &mut manifest).with_caller(ServiceCaller::new( // iws-system use the exact production caller-binding API 2026-12-02-23-35
+            "iws-agent-basic-tools".into(), "invoke".into(), // iws-system bind the adapter to the active parent Object channel 2026-12-02-23-35
+        ))); // iws-system finish trusted capability-tool binding 2026-12-02-23-35
+        assert!(tools.is_enabled(CONTINUATION_TOOL_ID)); // iws-system verify the registered capability is available for this fixture 2026-12-02-23-35
+        assert_eq!(tools.invoke_in("reused-turn-scope", CONTINUATION_TOOL_ID, json!({"run":"A"})).await, Err(ToolFault::PermissionDenied)); // iws-system reject a scope-only call outside its bound parent Object 2026-12-02-23-35
+        assert!(provider.calls.lock().expect("capability calls lock").is_empty()); // iws-system prove the rejected standalone call never reaches the provider 2026-12-02-23-35
+        let root = RuntimeNode::bind_local( // iws-system admit test roots through the Agent tool node's actual declaration 2026-12-02-23-35
+            iws_agent_tools::ipp_node::DECLARATION, // iws-system preserve the standard root input/output contracts 2026-12-02-23-35
+            "iws-agent-basic-tools", // iws-system bind the trusted caller node identity 2026-12-02-23-35
+            "invoke", // iws-system bind the trusted caller channel identity 2026-12-02-23-35
+            ChannelBinding { // iws-system compose the root Object and local-origin policy 2026-12-02-23-35
+                object: Arc::new(CapabilityContinuationParent { tools: tools.clone() }), // iws-system route each root through CapabilityTools 2026-12-02-23-35
+                policy: Arc::new(CapabilityRootPolicy), // iws-system protect test root admission 2026-12-02-23-35
+            }, // iws-system finish the root channel binding 2026-12-02-23-35
+            audit.clone(), // iws-system share append-only audit evidence across both Executors 2026-12-02-23-35
+            Duration::from_secs(10), // iws-system use a finite root deadline 2026-12-02-23-35
+        ).unwrap(); // iws-system require successful root construction 2026-12-02-23-35
+        let make_input = |run: &str| InvocationInput { // iws-system create roots with intentionally reused request identifiers 2026-12-02-23-35
+            context: InvocationContext { // iws-system define each independent root admission 2026-12-02-23-35
+                node_id: "iws-agent-basic-tools".into(), // iws-system identify the standard test Agent node 2026-12-02-23-35
+                channel_id: "invoke".into(), // iws-system identify its bound Object channel 2026-12-02-23-35
+                invocation_id: "same-local-invocation".into(), // iws-system deliberately reuse the local invocation ID 2026-12-02-23-35
+                correlation_id: Some("same-local-correlation".into()), // iws-system deliberately reuse the local correlation ID 2026-12-02-23-35
+                source: InputOrigin::Local, // iws-system admit both as independent local roots 2026-12-02-23-35
+                source_node_id: None, // iws-system omit untrusted caller source identity 2026-12-02-23-35
+                source_channel_id: None, // iws-system omit untrusted caller channel identity 2026-12-02-23-35
+                edge_id: None, // iws-system keep direct roots outside internal-edge settlement 2026-12-02-23-35
+            }, // iws-system finish the root request context 2026-12-02-23-35
+            payload: json!({"tool_id":"invoke","arguments":{"run":run}}), // iws-system send only ordinary Agent business input 2026-12-02-23-35
+            expected_digest: None, // iws-system retain the normal local digest behavior 2026-12-02-23-35
+        }; // iws-system finish root input construction 2026-12-02-23-35
+        let executor = root.executor("invoke").unwrap(); // iws-system share the root Executor across concurrent admissions 2026-12-02-23-35
+        let first = executor.clone(); // iws-system retain the first root executor handle 2026-12-02-23-35
+        let root_a = tokio::spawn(async move { first.execute_traced(make_input("A")).await }); // iws-system leave root A pending at the capability service 2026-12-02-23-35
+        let entered_a = tokio::time::timeout(Duration::from_secs(2), entered_rx.recv()).await.unwrap().unwrap(); // iws-system wait for A's actual target admission 2026-12-02-23-35
+        assert_eq!(entered_a, ("A".into(), "reused-turn-scope".into())); // iws-system verify the first request retained the shared scope 2026-12-02-23-35
+        let second = executor.clone(); // iws-system retain the second root executor handle 2026-12-02-23-35
+        let root_b = tokio::spawn(async move { second.execute_traced(make_input("B")).await }); // iws-system admit root B while A remains pending 2026-12-02-23-35
+        let entered_b = tokio::time::timeout(Duration::from_secs(2), entered_rx.recv()).await.unwrap().unwrap(); // iws-system wait for B's distinct target request 2026-12-02-23-35
+        assert_eq!(entered_b, ("B".into(), "reused-turn-scope".into())); // iws-system prove scope reuse does not identify a flow 2026-12-02-23-35
+        let (result_b, trace_b) = tokio::time::timeout(Duration::from_secs(2), root_b).await.unwrap().unwrap(); // iws-system settle B before releasing A 2026-12-02-23-35
+        assert_eq!(result_b.unwrap().output, json!({"result":{"run":"B"}})); // iws-system verify B receives only its own result 2026-12-02-23-35
+        assert!(!root_a.is_finished()); // iws-system prove B's completion did not settle A 2026-12-02-23-35
+        release_first.notify_one(); // iws-system release A only after B has completed 2026-12-02-23-35
+        let (result_a, trace_a) = tokio::time::timeout(Duration::from_secs(2), root_a).await.unwrap().unwrap(); // iws-system settle A after its own target result is released 2026-12-02-23-35
+        assert_eq!(result_a.unwrap().output, json!({"result":{"run":"A"}})); // iws-system verify A receives only its own delayed result 2026-12-02-23-35
+        let incidence_a = trace_a.unwrap().id.number(); // iws-system read A's Executor-assigned root incidence 2026-12-02-23-35
+        let incidence_b = trace_b.unwrap().id.number(); // iws-system read B's Executor-assigned root incidence 2026-12-02-23-35
+        assert_ne!(incidence_a, incidence_b); // iws-system require unique independent-root identities 2026-12-02-23-35
+        let events = audit.0.lock().expect("capability audit lock"); // iws-system inspect the shared append-only execution evidence 2026-12-02-23-35
+        let root_incidences = events.iter().filter(|event| event.node_id == "iws-agent-basic-tools").filter_map(|event| event.incidence_number).collect::<BTreeSet<_>>(); // iws-system collect parent Executor incidence identities 2026-12-02-23-35
+        let target_events = events.iter().filter(|event| event.node_id == MEDICAL_IMAGE).collect::<Vec<_>>(); // iws-system isolate System capability Executor audit records 2026-12-02-23-35
+        let target_incidences = target_events.iter().filter_map(|event| event.incidence_number).collect::<BTreeSet<_>>(); // iws-system collect target Executor incidence identities 2026-12-02-23-35
+        let expected_incidences = BTreeSet::from([incidence_a, incidence_b]); // iws-system define the two admitted root identities 2026-12-02-23-35
+        assert_eq!(root_incidences, expected_incidences); // iws-system verify the root audit retains both identities 2026-12-02-23-35
+        assert_eq!(target_incidences, expected_incidences); // iws-system verify the capability Executor continues both identities 2026-12-02-23-35
+        assert!(target_events.iter().all(|event| event.source_node_id.as_deref() == Some("iws-agent-basic-tools"))); // iws-system verify target audit attributes each call to the bound Agent Object 2026-12-02-23-35
+        assert!(target_events.iter().all(|event| event.source_channel_id.as_deref() == Some("invoke"))); // iws-system verify target audit retains the caller channel 2026-12-02-23-35
+        assert!(target_events.iter().all(|event| event.correlation_id.as_deref() == Some("reused-turn-scope"))); // iws-system prove identical adapter scopes are not used as root identity 2026-12-02-23-35
+        let calls = provider.calls.lock().expect("capability calls lock"); // iws-system inspect exactly what reached the service Object 2026-12-02-23-35
+        assert_eq!(calls.len(), 2); // iws-system ensure the outside-call denial made no provider call 2026-12-02-23-35
+        assert!(calls.iter().all(|(scope, request)| scope == "reused-turn-scope" && request.as_object().is_some_and(|object| object.len() == 1 && object.contains_key("run")))); // iws-system keep incidence and other protected flow state out of tool arguments 2026-12-02-23-35
+    } // iws-system finish bound System capability continuation regression 2026-12-02-23-35
 }
