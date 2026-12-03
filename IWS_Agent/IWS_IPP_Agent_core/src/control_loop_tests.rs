@@ -325,6 +325,30 @@ impl LoopHooks for CancelDuringAuthorizationHook {
     }
 }
 
+struct CancelAfterStartedObserver { // iws-agent model Stop after action authorization 2026-12-03-12-50
+    control: TurnControl, // iws-agent bind cancellation to the tested turn 2026-12-03-12-50
+    started: AtomicUsize, // iws-agent confirm the dispatch boundary was reached 2026-12-03-12-50
+} // iws-agent finish observer state 2026-12-03-12-50
+
+#[async_trait::async_trait] // iws-agent provide deterministic post-authorization cancellation 2026-12-03-12-50
+impl TurnObserver for CancelAfterStartedObserver { // iws-agent exercise the final action-admission guard 2026-12-03-12-50
+    async fn authorize( // iws-agent allow the proposed action to reach Started 2026-12-03-12-50
+        &self, // iws-agent use this observer instance 2026-12-03-12-50
+        _call: &ToolCall, // iws-agent leave the manifested proposal unchanged 2026-12-03-12-50
+        _authority: &str, // iws-agent retain the declared authority scope 2026-12-03-12-50
+        _read_only: bool, // iws-agent retain the existing action classification 2026-12-03-12-50
+    ) -> Result<(), ObjectFault> { // iws-agent return a successful authorization decision 2026-12-03-12-50
+        Ok(()) // iws-agent allow the test to exercise the later Stop boundary 2026-12-03-12-50
+    } // iws-agent finish test authorization 2026-12-03-12-50
+
+    fn started(&self, _call: &ToolCall) { // iws-agent accept Stop after authorization but before dispatch 2026-12-03-12-50
+        self.started.fetch_add(1, Ordering::Relaxed); // iws-agent record the reached action boundary 2026-12-03-12-50
+        self.control.cancel(); // iws-agent cancel before final provider admission 2026-12-03-12-50
+    } // iws-agent finish post-authorization Stop callback 2026-12-03-12-50
+
+    fn finished(&self, _call_id: &str, _tool_id: &str, _result: &Value, _failed: bool) {} // iws-agent require no additional observer state 2026-12-03-12-50
+} // iws-agent finish deterministic cancellation observer 2026-12-03-12-50
+
 struct PendingAuthorizationDrop(Arc<AtomicBool>); // iws-agent detect cancellation dropping approval 2026-12-03-01-29
 
 impl Drop for PendingAuthorizationDrop { // iws-agent track pending approval future disposal 2026-12-03-01-29
@@ -6937,6 +6961,43 @@ async fn cancellation_during_authorization_prevents_tool_dispatch() {
         "a tool must not be invoked after cancellation was accepted"
     );
 }
+
+#[tokio::test] // iws-agent verify Stop after Started prevents provider dispatch 2026-12-03-12-50
+async fn cancellation_after_started_notification_prevents_tool_dispatch() { // iws-agent pin the final action-admission boundary 2026-12-03-12-50
+    let (runtime, manifest, backend, request) = // iws-agent prepare a local Copilot invocation 2026-12-03-12-50
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await; // iws-agent retain the existing manifested read tool 2026-12-03-12-50
+    *backend.turns.lock().await = VecDeque::from([vec![ToolCall { // iws-agent propose one tool call for this boundary 2026-12-03-12-50
+        call_id: "call-1".to_owned(), // iws-agent retain the proposal's correlation identity 2026-12-03-12-50
+        tool_id: "memory_read".to_owned(), // iws-agent select the manifested read tool 2026-12-03-12-50
+        arguments: json!({"key": "pending"}), // iws-agent use bounded fixture arguments 2026-12-03-12-50
+    }]]); // iws-agent finish the scripted tool-call batch 2026-12-03-12-50
+    let control = TurnControl::default(); // iws-agent create a private control for this run 2026-12-03-12-50
+    let invocations = Arc::new(Mutex::new(Vec::new())); // iws-agent record every provider dispatch 2026-12-03-12-50
+    let tools = Arc::new(RecordingDenyToolProvider { // iws-agent make any unexpected dispatch observable 2026-12-03-12-50
+        inner: Arc::clone(&runtime.tools), // iws-agent preserve the fixture's declared tool contracts 2026-12-03-12-50
+        invocations: Arc::clone(&invocations), // iws-agent share the dispatch record with the test 2026-12-03-12-50
+    }); // iws-agent finish recording provider setup 2026-12-03-12-50
+    let runtime = AgentRuntime::new(AgentKind::Copilot, AgentMode::Agent, tools); // iws-agent run through the normal guarded Agent loop 2026-12-03-12-50
+    let observer = Arc::new(CancelAfterStartedObserver { // iws-agent accept Stop only after authorization succeeds 2026-12-03-12-50
+        control: control.clone(), // iws-agent bind the observer to this turn 2026-12-03-12-50
+        started: AtomicUsize::new(0), // iws-agent count the Started callback 2026-12-03-12-50
+    }); // iws-agent finish deterministic observer setup 2026-12-03-12-50
+    let started_observer: Arc<dyn TurnObserver> = observer.clone(); // iws-agent install the observer at the real Agent boundary 2026-12-03-12-50
+
+    let error = TURN_OBSERVER // iws-agent scope the Stop callback to this invocation 2026-12-03-12-50
+        .scope( // iws-agent run with the cancellation observer installed 2026-12-03-12-50
+            started_observer, // iws-agent supply the observer that cancels at Started 2026-12-03-12-50
+            runtime.run(request, &manifest, &backend, "session", control.clone()), // iws-agent execute one bounded local turn 2026-12-03-12-50
+        ) // iws-agent finish observer scoping 2026-12-03-12-50
+        .await // iws-agent await local turn settlement 2026-12-03-12-50
+        .expect_err("Stop after Started must prevent provider dispatch"); // iws-agent require the accepted cancellation result 2026-12-03-12-50
+
+    assert_eq!(error.code, "AGENT_CANCELLED"); // iws-agent preserve the explicit local Stop outcome 2026-12-03-12-50
+    assert_eq!(control.state(), WorkflowState::Cancelled); // iws-agent verify terminal control settlement 2026-12-03-12-50
+    assert_eq!(observer.started.load(Ordering::Relaxed), 1); // iws-agent prove authorization reached Started 2026-12-03-12-50
+    assert!(invocations.lock().await.is_empty()); // iws-agent prove no tool provider call escaped the final guard 2026-12-03-12-50
+    assert_eq!(backend.observed.lock().await.len(), 1); // iws-agent prove the rejected proposal did not resume the model 2026-12-03-12-50
+} // iws-agent finish post-Started cancellation regression 2026-12-03-12-50
 
 #[tokio::test] // iws-agent test pending approval isolation 2026-12-03-01-56
 async fn approval_wait_is_turn_local() { // iws-agent check sibling progress and local cancellation 2026-12-03-01-56
