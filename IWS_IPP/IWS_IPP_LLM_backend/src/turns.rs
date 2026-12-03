@@ -37,14 +37,16 @@ pub enum TurnMessage {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)] // iws-llm serialize native model turns at the IPP boundary 2026-12-03-14-59
+#[serde(deny_unknown_fields)] // iws-llm reject undeclared turn request fields 2026-12-03-14-59
 pub struct ModelTurn {
     pub request: ModelRequest,
     pub tools: Vec<ModelTool>,
     pub conversation: Vec<TurnMessage>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)] // iws-llm serialize native model turn results at the IPP boundary 2026-12-03-14-59
+#[serde(deny_unknown_fields)] // iws-llm reject undeclared turn result fields 2026-12-03-14-59
 pub struct TurnResponse {
     pub response: ModelResponse,
     pub tool_calls: Vec<ToolCall>,

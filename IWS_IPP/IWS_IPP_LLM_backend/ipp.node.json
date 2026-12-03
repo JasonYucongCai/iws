@@ -85,6 +85,193 @@
       "error_handling": {"fallback_nodes": [], "circuit_breaker": {"failure_threshold": 1, "recovery_timeout_ms": 1000}, "escalation_policy": {"max_escalation_depth": 0, "escalation_delay_ms": 0}},
       "edge_capabilities": {"upstream_compatible": [], "downstream_compatible": [], "routing_modes": ["unicast"], "constraint_envelope": {"max_parallel_edges": 1, "acknowledgment": "unsupported", "backpressure_modes": ["buffer"], "resolution_policy": "open"}}
     }
+  }, {
+    "channel_id": "complete_turn",
+    "ipp_object": {
+      "input": {
+        "logical_type": "iws.llm.model-turn.v1",
+        "description": "Native buffered model turn with tool definitions and opaque provider continuation.",
+        "core_flow": {"payload": {}, "metadata": {}, "control_status": {}},
+        "accommodation": {"routing": {}, "policies_qos": {}},
+        "template": {
+          "schema": {
+            "type": "object",
+            "required": ["request", "tools", "conversation"],
+            "additionalProperties": false,
+            "properties": {
+              "request": {
+                "type": "object",
+                "required": ["request_id", "model_id", "messages", "max_output_tokens", "reasoning_effort", "response_schema"],
+                "additionalProperties": false,
+                "properties": {
+                  "request_id": {"type": "string", "minLength": 1},
+                  "model_id": {"type": "string", "minLength": 1},
+                  "messages": {"type": "array", "minItems": 1},
+                  "max_output_tokens": {"type": "integer", "minimum": 1},
+                  "reasoning_effort": {"type": ["string", "null"]},
+                  "response_schema": {"type": ["object", "boolean", "null"]}
+                }
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "description", "parameters"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {"type": "string", "minLength": 1},
+                    "description": {"type": "string"},
+                    "parameters": {"type": ["object", "boolean"]}
+                  }
+                }
+              },
+              "conversation": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": ["kind", "content", "tool_calls", "continuation"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "kind": {"const": "assistant"},
+                        "content": {"type": "string"},
+                        "tool_calls": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["call_id", "tool_id", "arguments"],
+                            "additionalProperties": false,
+                            "properties": {
+                              "call_id": {"type": "string"},
+                              "tool_id": {"type": "string"},
+                              "arguments": {}
+                            }
+                          }
+                        },
+                        "continuation": {}
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": ["kind", "call_id", "content", "is_error"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "kind": {"const": "tool_result"},
+                        "call_id": {"type": "string"},
+                        "content": {"type": "string"},
+                        "is_error": {"type": "boolean"}
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": ["kind", "content"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "kind": {"const": "user"},
+                        "content": {"type": "string"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "process": {"description": "Invoke the bound ModelBackend complete_turn method and check response correlation."},
+      "output": {
+        "logical_type": "iws.llm.model-turn-result.v1",
+        "description": "Versioned native response, tool calls, opaque continuation, or typed provider fault.",
+        "core_flow": {"payload": {}, "metadata": {}, "control_status": {}},
+        "accommodation": {"routing": {}, "policies_qos": {}},
+        "template": {
+          "schema": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["status", "contract_version", "response", "tool_calls", "continuation"],
+                "additionalProperties": false,
+                "properties": {
+                  "status": {"const": "completed"},
+                  "contract_version": {"const": 1},
+                  "response": {
+                    "type": "object",
+                    "required": ["request_id", "content", "finish_reason", "usage"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "request_id": {"type": "string", "minLength": 1},
+                      "content": {"type": "string"},
+                      "finish_reason": {"enum": ["stop", "length", "refusal"]},
+                      "usage": {
+                        "anyOf": [
+                          {"type": "null"},
+                          {
+                            "type": "object",
+                            "required": ["input_tokens", "output_tokens"],
+                            "additionalProperties": false,
+                            "properties": {
+                              "input_tokens": {"type": "integer", "minimum": 0},
+                              "output_tokens": {"type": "integer", "minimum": 0}
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "tool_calls": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["call_id", "tool_id", "arguments"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "call_id": {"type": "string"},
+                        "tool_id": {"type": "string"},
+                        "arguments": {}
+                      }
+                    }
+                  },
+                  "continuation": {}
+                }
+              },
+              {
+                "type": "object",
+                "required": ["status", "contract_version", "request_id", "fault"],
+                "additionalProperties": false,
+                "properties": {
+                  "status": {"const": "failed"},
+                  "contract_version": {"const": 1},
+                  "request_id": {"type": "string", "minLength": 1},
+                  "fault": {
+                    "oneOf": [
+                      {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"const": "invalid_request"}}},
+                      {"type": "object", "required": ["code", "bytes", "limit"], "additionalProperties": false, "properties": {"code": {"const": "request_too_large"}, "bytes": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 0}}},
+                      {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"const": "unavailable"}}},
+                      {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"const": "rate_limited"}}},
+                      {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"const": "timeout"}}},
+                      {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"const": "authentication_failed"}}},
+                      {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"const": "access_denied"}}},
+                      {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"const": "rejected"}}},
+                      {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"const": "invalid_response"}}},
+                      {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"const": "response_too_large"}}},
+                      {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"const": "output_schema_mismatch"}}}
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "ipp_executor": {
+      "integrity": {"checksum_algorithm": "sha256", "signature_required": false, "verification_endpoint": null, "payload_validation_schema": null},
+      "policy": {"max_cost_per_call_usd": 0, "max_latency_ms": 120000, "rate_limit_rps": 0, "security_clearance": "local", "retry_policy": {"max_retries": 0, "backoff_strategy": "constant"}},
+      "provenance": {"audit_level": "full", "log_endpoint": "local://audit", "chain_of_custody": true},
+      "error_handling": {"fallback_nodes": [], "circuit_breaker": {"failure_threshold": 1, "recovery_timeout_ms": 1000}, "escalation_policy": {"max_escalation_depth": 0, "escalation_delay_ms": 0}},
+      "edge_capabilities": {"upstream_compatible": [], "downstream_compatible": [], "routing_modes": ["unicast"], "constraint_envelope": {"max_parallel_edges": 1, "acknowledgment": "unsupported", "backpressure_modes": ["buffer"], "resolution_policy": "open"}}
+    }
   }],
   "internal_topology": {"edges": []}
 }

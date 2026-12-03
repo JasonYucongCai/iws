@@ -1,17 +1,19 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration}; // iws-llm construct both declared model channels 2026-12-03-14-59
 
 use async_trait::async_trait;
 use iws_ipp_runtime::executor::ExecuteFault; // iws-llm map guarded service failures to model faults 2026-12-03-08-50
 use iws_ipp_runtime::ports::{AuditStore, ObjectFault, PolicyFault, PolicyGuard, ProcessingObject}; // iws-llm enforce the bound Agent caller at the LLM Object 2026-12-03-08-50
 use iws_ipp_runtime::records::{InputOrigin, InvocationContext, ObjectRequest}; // iws-llm validate trusted source qualifiers for model service calls 2026-12-03-08-50
-use iws_ipp_runtime::routing::{ChannelBinding, ConstructionError, RuntimeNode, ServiceCaller}; // iws-llm continue buffered Agent calls through IPP 2026-12-03-08-50
+use iws_ipp_runtime::routing::{ChannelBinding, ConstructionError, RoutingLimits, RuntimeNode, ServiceCaller}; // iws-llm continue buffered and native Agent turns through IPP 2026-12-03-14-59
 use serde::{Deserialize, Serialize}; // iws-llm define the versioned buffered result contract 2026-12-03-08-50
 use serde_json::Value;
 
 use crate::{BackendCapabilities, ModelBackend, ModelBackendIdentity, ModelFault, ModelRequest, ModelResponse}; // iws-llm retain backend identity and typed buffered results 2026-12-03-08-50
+use crate::turns::{ModelTurn, ToolCall, TurnResponse}; // iws-llm preserve native tool calls and provider continuation 2026-12-03-14-59
 
 pub const DECLARATION: &str = include_str!("../ipp.node.json");
 pub const BUFFERED_MODEL_RESULT_VERSION: u16 = 2; // iws-llm version buffered success and typed-fault outcomes 2026-12-03-08-50
+pub const MODEL_TURN_RESULT_VERSION: u16 = 1; // iws-llm version the native tool-turn result contract 2026-12-03-14-59
 
 struct ModelObject {
     backend: Arc<dyn ModelBackend>,
@@ -97,9 +99,44 @@ impl BufferedModelOutcomeV2 { // iws-llm centralize request-correlated outcome c
     } // iws-llm finish buffered response extraction 2026-12-03-08-50
 } // iws-llm finish buffered model outcome helpers 2026-12-03-08-50
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)] // iws-llm version native tool calls and opaque continuation 2026-12-03-14-59
+#[serde(tag = "status", rename_all = "snake_case")] // iws-llm distinguish completed and failed model turns 2026-12-03-14-59
+pub enum ModelTurnOutcomeV1 { // iws-llm carry full provider turn results through the LLM Executor 2026-12-03-14-59
+    Completed { // iws-llm preserve successful native model-turn data 2026-12-03-14-59
+        contract_version: u16, // iws-llm pin the turn-result contract version 2026-12-03-14-59
+        response: ModelResponse, // iws-llm preserve request identity and token usage 2026-12-03-14-59
+        tool_calls: Vec<ToolCall>, // iws-llm preserve provider-native action proposals 2026-12-03-14-59
+        continuation: Value, // iws-llm preserve opaque provider continuation exactly 2026-12-03-14-59
+    }, // iws-llm finish successful model-turn fields 2026-12-03-14-59
+    Failed { // iws-llm preserve typed provider faults for a model turn 2026-12-03-14-59
+        contract_version: u16, // iws-llm pin the turn-result contract version 2026-12-03-14-59
+        request_id: String, // iws-llm bind the failure to its original request 2026-12-03-14-59
+        fault: BufferedModelFaultV2, // iws-llm reuse stable bounded provider fault categories 2026-12-03-14-59
+    }, // iws-llm finish failed model-turn fields 2026-12-03-14-59
+} // iws-llm finish native model-turn result contract 2026-12-03-14-59
+
+impl ModelTurnOutcomeV1 { // iws-llm validate native turn identity before returning provider data 2026-12-03-14-59
+    fn failed(request_id: String, fault: ModelFault) -> Self { // iws-llm bind a typed failure to its request 2026-12-03-14-59
+        Self::Failed { contract_version: MODEL_TURN_RESULT_VERSION, request_id, fault: fault.into() } // iws-llm emit a versioned redacted failure 2026-12-03-14-59
+    } // iws-llm finish native failure construction 2026-12-03-14-59
+
+    fn into_turn_response(self, expected_request_id: &str) -> Result<TurnResponse, ModelFault> { // iws-llm reject stale or foreign native turn results 2026-12-03-14-59
+        match self { // iws-llm verify version and request ownership before exposing a turn 2026-12-03-14-59
+            Self::Completed { contract_version, response, tool_calls, continuation } if contract_version == MODEL_TURN_RESULT_VERSION && response.request_id == expected_request_id => Ok(TurnResponse { response, tool_calls, continuation }), // iws-llm return every validated native turn field 2026-12-03-14-59
+            Self::Failed { contract_version, request_id, fault } if contract_version == MODEL_TURN_RESULT_VERSION && request_id == expected_request_id => Err(fault.into()), // iws-llm restore only the matching typed provider fault 2026-12-03-14-59
+            _ => Err(ModelFault::InvalidResponse), // iws-llm reject unsupported versions and mismatched identities 2026-12-03-14-59
+        } // iws-llm finish native turn result validation 2026-12-03-14-59
+    } // iws-llm finish native result extraction 2026-12-03-14-59
+} // iws-llm finish native model-turn outcome helpers 2026-12-03-14-59
+
 #[async_trait]
 impl ProcessingObject for ModelObject {
     async fn process(&self, request: ObjectRequest) -> Result<Value, ObjectFault> {
+        match request.context.channel_id.as_str() { // iws-llm select the schema-bound model operation 2026-12-03-14-59
+            "complete_turn" => return self.process_turn(request.payload).await, // iws-llm preserve complete native-turn payloads 2026-12-03-14-59
+            "complete" => {} // iws-llm retain the existing buffered operation 2026-12-03-14-59
+            _ => return Err(fault("LLM_IPP_CHANNEL_UNSUPPORTED")), // iws-llm reject undeclared model operations 2026-12-03-14-59
+        } // iws-llm finish operation selection 2026-12-03-14-59
         let input: ModelRequest = serde_json::from_value(request.payload)
             .map_err(|_| fault("LLM_IPP_INVALID_REQUEST"))?;
         let capabilities = self.backend.capabilities(); // iws-llm snapshot buffered capabilities for this admitted request 2026-12-03-08-50
@@ -127,9 +164,42 @@ impl ProcessingObject for ModelObject {
     }
 }
 
+impl ModelObject { // iws-llm handle the separately versioned native model-turn contract 2026-12-03-14-59
+    async fn process_turn(&self, payload: Value) -> Result<Value, ObjectFault> { // iws-llm process tool calls and provider continuation without flattening 2026-12-03-14-59
+        let input: ModelTurn = serde_json::from_value(payload).map_err(|_| fault("LLM_IPP_INVALID_REQUEST"))?; // iws-llm decode the declared native turn request 2026-12-03-14-59
+        let capabilities = self.backend.capabilities(); // iws-llm snapshot native backend capabilities for this turn 2026-12-03-14-59
+        if input.request.model_id != self.model_id { // iws-llm enforce the bound model identity before backend use 2026-12-03-14-59
+            return Err(fault("LLM_IPP_MODEL_NOT_BOUND")); // iws-llm reject foreign model requests before dispatch 2026-12-03-14-59
+        } // iws-llm finish native model identity validation 2026-12-03-14-59
+        let request_id = input.request.request_id.clone(); // iws-llm retain the expected provider request identity 2026-12-03-14-59
+        let rejected = if !capabilities.buffered_output { // iws-llm require buffered native turn results at this IPP boundary 2026-12-03-14-59
+            Some(ModelFault::InvalidRequest("buffered turn output is unavailable".to_owned())) // iws-llm reject unsupported output mode before backend use 2026-12-03-14-59
+        } else if input.request.response_schema.is_some() && !capabilities.structured_output { // iws-llm preserve structured-output capability checks 2026-12-03-14-59
+            Some(ModelFault::InvalidRequest("structured output is unavailable".to_owned())) // iws-llm reject unsupported structured turns before dispatch 2026-12-03-14-59
+        } else if self.backend.max_output_tokens().is_some_and(|max| input.request.max_output_tokens > max) { // iws-llm enforce the bound output-token ceiling 2026-12-03-14-59
+            Some(ModelFault::InvalidRequest("output-token limit exceeds the bound model".to_owned())) // iws-llm reject over-budget turns before backend use 2026-12-03-14-59
+        } else if !capabilities.tool_calls && (!input.tools.is_empty() || !input.conversation.is_empty()) { // iws-llm prevent unsupported native continuation requests 2026-12-03-14-59
+            Some(ModelFault::InvalidRequest("native tool continuation is unavailable".to_owned())) // iws-llm report unsupported continuation without invoking the backend 2026-12-03-14-59
+        } else { // iws-llm admit only capability-conforming native turns 2026-12-03-14-59
+            None // iws-llm continue with an eligible native turn 2026-12-03-14-59
+        }; // iws-llm finish native turn preflight 2026-12-03-14-59
+        let outcome = if let Some(fault) = rejected { // iws-llm return typed preflight failures without backend dispatch 2026-12-03-14-59
+            ModelTurnOutcomeV1::failed(request_id.clone(), fault) // iws-llm bind the failure to the original turn 2026-12-03-14-59
+        } else { // iws-llm invoke only a validated native model turn 2026-12-03-14-59
+            match self.backend.complete_turn(input).await { // iws-llm preserve provider-native tool calls and continuation 2026-12-03-14-59
+                Ok(turn) if turn.response.request_id == request_id => ModelTurnOutcomeV1::Completed { contract_version: MODEL_TURN_RESULT_VERSION, response: turn.response, tool_calls: turn.tool_calls, continuation: turn.continuation }, // iws-llm retain matching response, usage, calls and opaque continuation 2026-12-03-14-59
+                Ok(_) => ModelTurnOutcomeV1::failed(request_id.clone(), ModelFault::InvalidResponse), // iws-llm classify foreign provider responses as invalid 2026-12-03-14-59
+                Err(fault) => ModelTurnOutcomeV1::failed(request_id.clone(), fault), // iws-llm preserve typed provider failures without raw diagnostics 2026-12-03-14-59
+            } // iws-llm finish native provider execution 2026-12-03-14-59
+        }; // iws-llm finish request-bound native result selection 2026-12-03-14-59
+        serde_json::to_value(outcome).map_err(|_| fault("LLM_IPP_INVALID_RESPONSE")) // iws-llm serialize the versioned native result contract 2026-12-03-14-59
+    } // iws-llm finish native model-turn processing 2026-12-03-14-59
+} // iws-llm finish ModelObject native-turn operation 2026-12-03-14-59
+
 struct AgentModelPolicy { // iws-llm restrict the private LLM Object to its bound Agent caller 2026-12-03-08-50
     agent_node_id: String, // iws-llm retain the trusted parent node identity 2026-12-03-08-50
     agent_channel_id: String, // iws-llm retain the trusted parent channel identity 2026-12-03-08-50
+    target_channel_id: String, // iws-llm bind policy to the selected model operation 2026-12-03-14-59
 } // iws-llm finish bound Agent policy state 2026-12-03-08-50
 
 #[async_trait] // iws-llm apply the PolicyGuard async service authorization contract 2026-12-03-10-16
@@ -137,7 +207,7 @@ impl PolicyGuard for AgentModelPolicy { // iws-llm enforce the bound Agent-to-mo
     async fn authorize(&self, context: &InvocationContext) -> Result<(), PolicyFault> { // iws-llm validate trusted service source and model request identity 2026-12-03-08-50
         let identity_matches = context.source == InputOrigin::External // iws-llm require a bound in-process service continuation 2026-12-03-08-50
             && context.node_id == "iws-llm-backend" // iws-llm bind authorization to this model node 2026-12-03-08-50
-            && context.channel_id == "complete" // iws-llm allow only the buffered model operation 2026-12-03-08-50
+            && context.channel_id == self.target_channel_id // iws-llm allow only the specifically bound model operation 2026-12-03-14-59
             && context.source_node_id.as_deref() == Some(self.agent_node_id.as_str()) // iws-llm restrict the source to the constructed Agent node 2026-12-03-08-50
             && context.source_channel_id.as_deref() == Some(self.agent_channel_id.as_str()) // iws-llm restrict the source to the constructed Agent channel 2026-12-03-08-50
             && context.edge_id.is_none() // iws-llm reject undeclared edge claims on the service call 2026-12-03-08-50
@@ -162,6 +232,16 @@ pub enum BufferedAgentBindingError { // iws-llm describe buffered Agent binding 
     Construction(#[from] ConstructionError), // iws-llm retain the typed IPP construction failure 2026-12-03-08-50
 } // iws-llm finish buffered Agent binding errors 2026-12-03-08-50
 
+#[derive(Debug, thiserror::Error)] // iws-llm report native-turn binding failures explicitly 2026-12-03-14-59
+pub enum AgentTurnBindingError { // iws-llm describe model-turn binding preconditions 2026-12-03-14-59
+    #[error("Agent model-turn binding requires buffered model output")] // iws-llm reject streaming-only backends without a chunk contract 2026-12-03-14-59
+    UnsupportedCapabilities, // iws-llm fail closed when native turn output cannot be buffered 2026-12-03-14-59
+    #[error("Agent caller identity is required for a bound model service")] // iws-llm require a trusted Agent source for model calls 2026-12-03-14-59
+    MissingAgentIdentity, // iws-llm reject an incomplete source binding 2026-12-03-14-59
+    #[error(transparent)] // iws-llm preserve local RuntimeNode construction errors 2026-12-03-14-59
+    Construction(#[from] ConstructionError), // iws-llm retain the typed IPP construction failure 2026-12-03-14-59
+} // iws-llm finish native-turn binding errors 2026-12-03-14-59
+
 struct BoundBufferedModelBackend { // iws-llm adapt Agent model calls through a private bound LLM Executor 2026-12-03-08-50
     backend: Arc<dyn ModelBackend>, // iws-llm retain provider identity and declared capabilities 2026-12-03-08-50
     node: RuntimeNode, // iws-llm own the constructed buffered model Object and Executor 2026-12-03-08-50
@@ -183,19 +263,35 @@ pub fn bind_buffered_agent_backend( // iws-llm construct a buffered-only Agent-t
     if agent_node_id.trim().is_empty() || agent_channel_id.trim().is_empty() { // iws-llm require a concrete trusted caller binding 2026-12-03-08-50
         return Err(BufferedAgentBindingError::MissingAgentIdentity); // iws-llm fail closed on incomplete caller identity 2026-12-03-08-50
     } // iws-llm finish caller identity validation 2026-12-03-08-50
-    let node = bind_buffered( // iws-llm build the versioned buffered IPP Object 2026-12-03-08-50
-        backend.clone(), // iws-llm invoke the same deployment backend through the Object 2026-12-03-08-50
-        model_id, // iws-llm install the selected model identity 2026-12-03-08-50
-        Arc::new(AgentModelPolicy { agent_node_id: agent_node_id.clone(), agent_channel_id: agent_channel_id.clone() }), // iws-llm bind exact caller source authorization 2026-12-03-08-50
-        audit, // iws-llm preserve the configured audit store on both Executors 2026-12-03-08-50
-        timeout, // iws-llm use the configured bounded service timeout 2026-12-03-08-50
-    )?; // iws-llm fail construction if the LLM declaration cannot bind 2026-12-03-08-50
+    let node = bind_agent_model_node(backend.clone(), model_id, agent_node_id.clone(), agent_channel_id.clone(), audit, timeout)?; // iws-llm bind both buffered and versioned native-turn channels 2026-12-03-14-59
     Ok(Arc::new(BoundBufferedModelBackend { // iws-llm return the Agent-facing service-backed backend 2026-12-03-08-50
         backend, // iws-llm delegate stable provider metadata to the selected backend 2026-12-03-08-50
         node, // iws-llm retain the LLM IPP runtime privately 2026-12-03-08-50
         caller: ServiceCaller::new(agent_node_id, agent_channel_id), // iws-llm bind continuations to the active Agent Object 2026-12-03-08-50
     })) // iws-llm finish trusted buffered Agent backend construction 2026-12-03-08-50
 } // iws-llm finish buffered Agent service binding 2026-12-03-08-50
+
+pub fn bind_agent_model_backend( // iws-llm bind a native-turn-capable backend through the LLM IPP node 2026-12-03-14-59
+    backend: Arc<dyn ModelBackend>, // iws-llm retain the deployment-selected backend 2026-12-03-14-59
+    model_id: String, // iws-llm pin the model accepted by the LLM Object 2026-12-03-14-59
+    agent_node_id: String, // iws-llm authenticate the parent Agent node 2026-12-03-14-59
+    agent_channel_id: String, // iws-llm authenticate the parent Agent channel 2026-12-03-14-59
+    audit: Arc<dyn AuditStore>, // iws-llm share append-only evidence across the bound service 2026-12-03-14-59
+    timeout: Duration, // iws-llm bound the service Executor wait 2026-12-03-14-59
+) -> Result<Arc<dyn ModelBackend>, AgentTurnBindingError> { // iws-llm expose complete-turn and buffered methods to Agent 2026-12-03-15-02
+    if !backend.capabilities().buffered_output { // iws-llm require a complete result for this turn contract 2026-12-03-14-59
+        return Err(AgentTurnBindingError::UnsupportedCapabilities); // iws-llm reject unversioned streaming at construction 2026-12-03-14-59
+    } // iws-llm finish native-turn output capability check 2026-12-03-14-59
+    if agent_node_id.trim().is_empty() || agent_channel_id.trim().is_empty() { // iws-llm require a concrete trusted caller binding 2026-12-03-14-59
+        return Err(AgentTurnBindingError::MissingAgentIdentity); // iws-llm fail closed on incomplete caller identity 2026-12-03-14-59
+    } // iws-llm finish native-turn caller identity validation 2026-12-03-14-59
+    let node = bind_agent_model_node(backend.clone(), model_id, agent_node_id.clone(), agent_channel_id.clone(), audit, timeout)?; // iws-llm install both versioned model operations 2026-12-03-14-59
+    Ok(Arc::new(BoundBufferedModelBackend { // iws-llm preserve one Agent-facing backend interface 2026-12-03-14-59
+        backend, // iws-llm delegate stable backend metadata to the selected provider 2026-12-03-14-59
+        node, // iws-llm retain the dual-channel LLM IPP runtime privately 2026-12-03-14-59
+        caller: ServiceCaller::new(agent_node_id, agent_channel_id), // iws-llm bind continuations to the active Agent Object 2026-12-03-14-59
+    })) // iws-llm finish trusted native-turn Agent backend construction 2026-12-03-14-59
+} // iws-llm finish native-turn Agent model binding 2026-12-03-14-59
 
 #[async_trait] // iws-llm apply the ModelBackend async adapter contract 2026-12-03-10-16
 impl ModelBackend for BoundBufferedModelBackend { // iws-llm preserve ModelBackend compatibility through IPP 2026-12-03-08-50
@@ -211,6 +307,14 @@ impl ModelBackend for BoundBufferedModelBackend { // iws-llm preserve ModelBacke
         let outcome: BufferedModelOutcomeV2 = serde_json::from_value(execution.output).map_err(|_| ModelFault::InvalidResponse)?; // iws-llm validate the versioned LLM Object result 2026-12-03-09-34
         outcome.into_response(&request_id) // iws-llm reject mismatched or unsupported model outcomes 2026-12-03-08-50
     } // iws-llm finish bound buffered completion 2026-12-03-08-50
+
+    async fn complete_turn(&self, turn: ModelTurn) -> Result<TurnResponse, ModelFault> { // iws-llm route native provider turns through their own IPP contract 2026-12-03-14-59
+        let request_id = turn.request.request_id.clone(); // iws-llm retain exact turn identity for the return check 2026-12-03-14-59
+        let payload = serde_json::to_value(turn).map_err(|_| ModelFault::InvalidRequest("native model turn could not be encoded".to_owned()))?; // iws-llm serialize the declared turn request without IPP metadata 2026-12-03-14-59
+        let execution = self.caller.invoke(&self.node, "complete_turn", request_id.clone(), Some(request_id.clone()), payload).await.map_err(model_fault_from_execute)?; // iws-llm continue the admitted incidence through the native turn Executor 2026-12-03-14-59
+        let outcome: ModelTurnOutcomeV1 = serde_json::from_value(execution.output).map_err(|_| ModelFault::InvalidResponse)?; // iws-llm validate the versioned native result contract 2026-12-03-14-59
+        outcome.into_turn_response(&request_id) // iws-llm return only the matching tool calls and continuation 2026-12-03-14-59
+    } // iws-llm finish bound native model-turn completion 2026-12-03-14-59
 } // iws-llm finish the Agent-facing buffered ModelBackend adapter 2026-12-03-08-50
 
 fn model_fault_from_execute(fault: ExecuteFault) -> ModelFault { // iws-llm map local Executor failures without hiding provider fault envelopes 2026-12-03-08-50
@@ -237,21 +341,49 @@ pub fn bind_buffered(
     audit: Arc<dyn AuditStore>,
     timeout: Duration,
 ) -> Result<RuntimeNode, ConstructionError> {
-    if model_id.trim().is_empty() {
-        return Err(ConstructionError::MissingBinding);
-    }
-    RuntimeNode::bind_local(
-        DECLARATION,
-        "iws-llm-backend",
-        "complete",
-        ChannelBinding {
-            object: Arc::new(ModelObject { backend, model_id }),
-            policy,
-        },
-        audit,
-        timeout,
-    )
+    bind_model_node(backend, model_id, |_| policy.clone(), audit, timeout) // iws-llm bind buffered and native operations with the supplied local policy 2026-12-03-14-59
 }
+
+fn bind_agent_model_node( // iws-llm bind both model operations to the authenticated Agent source 2026-12-03-14-59
+    backend: Arc<dyn ModelBackend>, // iws-llm retain the deployment-selected backend 2026-12-03-14-59
+    model_id: String, // iws-llm install the exact model identity accepted by the node 2026-12-03-14-59
+    agent_node_id: String, // iws-llm bind the trusted caller node 2026-12-03-14-59
+    agent_channel_id: String, // iws-llm bind the trusted caller channel 2026-12-03-14-59
+    audit: Arc<dyn AuditStore>, // iws-llm preserve audit ownership at both operations 2026-12-03-14-59
+    timeout: Duration, // iws-llm use the configured service deadline 2026-12-03-14-59
+) -> Result<RuntimeNode, ConstructionError> { // iws-llm return one runtime with both declared channels 2026-12-03-15-02
+    bind_model_node( // iws-llm build both versioned model operations 2026-12-03-14-59
+        backend, // iws-llm bind the same backend across model methods 2026-12-03-14-59
+        model_id, // iws-llm preserve the selected model identity 2026-12-03-14-59
+        move |target_channel_id| -> Arc<dyn PolicyGuard> { // iws-llm scope authorization to the exact operation 2026-12-03-14-59
+            Arc::new(AgentModelPolicy { agent_node_id: agent_node_id.clone(), agent_channel_id: agent_channel_id.clone(), target_channel_id: target_channel_id.to_owned() }) // iws-llm authorize only this Agent and target channel 2026-12-03-14-59
+        }, // iws-llm finish per-channel policy construction 2026-12-03-14-59
+        audit, // iws-llm retain the shared append-only audit boundary 2026-12-03-14-59
+        timeout, // iws-llm enforce the bounded local wait 2026-12-03-14-59
+    ) // iws-llm finish dual-channel model node construction 2026-12-03-14-59
+} // iws-llm finish Agent-bound model node construction 2026-12-03-14-59
+
+fn bind_model_node( // iws-llm construct all channels in the shared model declaration 2026-12-03-14-59
+    backend: Arc<dyn ModelBackend>, // iws-llm bind the selected provider implementation 2026-12-03-14-59
+    model_id: String, // iws-llm bind the selected model identity 2026-12-03-14-59
+    policy_for_channel: impl Fn(&str) -> Arc<dyn PolicyGuard>, // iws-llm enforce per-channel caller policy 2026-12-03-14-59
+    audit: Arc<dyn AuditStore>, // iws-llm share required audit persistence across model channels 2026-12-03-14-59
+    timeout: Duration, // iws-llm set the runtime request deadline 2026-12-03-14-59
+) -> Result<RuntimeNode, ConstructionError> { // iws-llm return a fully bound model runtime 2026-12-03-15-02
+    if model_id.trim().is_empty() { // iws-llm reject a missing model binding before construction 2026-12-03-14-59
+        return Err(ConstructionError::MissingBinding); // iws-llm surface the existing explicit construction fault 2026-12-03-14-59
+    } // iws-llm finish model binding validation 2026-12-03-14-59
+    let definition = iws_ipp::validation::validate_json(DECLARATION.as_bytes()).map_err(|_| ConstructionError::InvalidDeclaration)?.definition; // iws-llm validate the complete two-channel IPP declaration 2026-12-03-14-59
+    let bindings = definition.channels.iter().map(|channel| { // iws-llm bind every declared model operation 2026-12-03-14-59
+        let channel_id = channel.channel_id.clone(); // iws-llm retain the exact declared channel identity 2026-12-03-14-59
+        let binding = ChannelBinding { // iws-llm construct one isolated Object and policy binding 2026-12-03-14-59
+            object: Arc::new(ModelObject { backend: backend.clone(), model_id: model_id.clone() }), // iws-llm share only the stateless backend adapter 2026-12-03-14-59
+            policy: policy_for_channel(&channel_id), // iws-llm bind authorization to this model channel 2026-12-03-14-59
+        }; // iws-llm finish one model channel binding 2026-12-03-14-59
+        (channel_id, binding) // iws-llm populate the runtime's declared channel map 2026-12-03-14-59
+    }).collect::<BTreeMap<_, _>>(); // iws-llm provide exact bindings for the full declaration 2026-12-03-14-59
+    RuntimeNode::build(&definition, bindings, audit, RoutingLimits { max_pending: 1, timeout }) // iws-llm construct the guarded buffered and native-turn Executors 2026-12-03-14-59
+} // iws-llm finish shared model node construction 2026-12-03-14-59
 
 #[cfg(test)]
 mod tests {
@@ -259,7 +391,9 @@ mod tests {
     use iws_ipp_runtime::executor::ExecuteFault;
     use iws_ipp_runtime::ports::{AuditEvent, AuditFault, AuditReceipt, PolicyFault};
     use iws_ipp_runtime::records::InvocationContext;
+    use crate::turns::{ModelTool, TurnMessage}; // iws-llm construct provider-native continuation fixtures 2026-12-03-15-02
     use serde_json::json;
+    use std::collections::VecDeque; // iws-llm script deterministic native-turn results 2026-12-03-15-02
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering}; // iws-llm observe cancellation and deterministic backend dispatches 2026-12-03-10-34
     use std::sync::Mutex; // iws-llm retain local test observations 2026-12-03-09-34
 
@@ -318,6 +452,36 @@ mod tests {
         );
     }
 
+    #[tokio::test] // iws-llm reject wrong-model native turns before backend dispatch 2026-12-03-15-02
+    async fn native_turn_rejects_wrong_model_before_backend_dispatch() { // iws-llm pin the native-turn model identity gate 2026-12-03-15-02
+        let response = ModelResponse { request_id: "foreign-turn".into(), content: "unused".into(), finish_reason: crate::FinishReason::Stop, usage: None }; // iws-llm prepare an outcome that must not be used 2026-12-03-15-02
+        let (raw_backend, backend) = fixed_backend(Ok(response), BackendCapabilities { buffered_output: true, structured_output: true, tool_calls: true, cancellation: false }, Some(8)); // iws-llm bind a local native-capable fake provider 2026-12-03-15-02
+        let node = bind_buffered(backend, "offline".into(), Arc::new(Local), Arc::new(Local), Duration::from_secs(2)).unwrap(); // iws-llm construct both declared model channels 2026-12-03-15-02
+        let turn = ModelTurn { request: model_request("foreign-turn", "foreign"), tools: Vec::new(), conversation: Vec::new() }; // iws-llm submit a request for a model outside the bound profile 2026-12-03-15-02
+        let result = node.invoke("complete_turn", "foreign-turn".into(), Some("foreign-turn".into()), serde_json::to_value(turn).unwrap()).await; // iws-llm exercise the native IPP model boundary 2026-12-03-15-02
+        assert!(matches!(result, Err(ExecuteFault::Object(object)) if object.code == "LLM_IPP_MODEL_NOT_BOUND")); // iws-llm return a typed binding error before provider use 2026-12-03-15-02
+        assert_eq!(raw_backend.calls.load(Ordering::SeqCst), 0); // iws-llm prove the rejected request never reached the backend 2026-12-03-15-02
+    } // iws-llm finish wrong-model native turn regression 2026-12-03-15-02
+
+    #[tokio::test] // iws-llm verify native-turn provider faults survive the IPP result schema 2026-12-03-15-06
+    async fn native_turn_preserves_typed_provider_faults() { // iws-llm retain the provider's stable rate-limit category 2026-12-03-15-06
+        let backend = Arc::new(NativeTurnBackend { // iws-llm prepare one local typed provider failure 2026-12-03-15-06
+            turns: Mutex::new(Vec::new()), // iws-llm record any attempted native turn 2026-12-03-15-06
+            responses: Mutex::new(VecDeque::from([Err(ModelFault::RateLimited)])), // iws-llm script a rate-limited provider response 2026-12-03-15-06
+            calls: AtomicUsize::new(0), // iws-llm count the native provider attempt 2026-12-03-15-06
+        }); // iws-llm finish typed fault backend fixture 2026-12-03-15-06
+        let node = bind_buffered(backend.clone(), "offline".into(), Arc::new(Local), Arc::new(Local), Duration::from_secs(2)).unwrap(); // iws-llm construct both validated model operations 2026-12-03-15-06
+        let turn = ModelTurn { request: model_request("rate-limited-turn", "offline"), tools: Vec::new(), conversation: Vec::new() }; // iws-llm create a valid first-turn request 2026-12-03-15-06
+        let output = node.invoke("complete_turn", "rate-limited-turn".into(), Some("rate-limited-turn".into()), serde_json::to_value(turn).unwrap()).await.unwrap().output; // iws-llm route the typed fault through the native IPP channel 2026-12-03-15-06
+        assert_eq!(output["status"], "failed"); // iws-llm preserve the failure outcome discriminator 2026-12-03-15-06
+        assert_eq!(output["contract_version"], MODEL_TURN_RESULT_VERSION); // iws-llm pin the native result version 2026-12-03-15-06
+        assert_eq!(output["request_id"], "rate-limited-turn"); // iws-llm correlate failure to the original request 2026-12-03-15-06
+        assert_eq!(output["fault"]["code"], "rate_limited"); // iws-llm preserve the stable typed provider fault 2026-12-03-15-06
+        let decoded: ModelTurnOutcomeV1 = serde_json::from_value(output).expect("native fault envelope decodes"); // iws-llm decode the versioned native outcome 2026-12-03-15-06
+        assert_eq!(decoded.into_turn_response("rate-limited-turn"), Err(ModelFault::RateLimited)); // iws-llm restore the public provider fault 2026-12-03-15-06
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 1); // iws-llm prove the failure came from one backend call 2026-12-03-15-06
+    } // iws-llm finish native typed fault regression 2026-12-03-15-06
+
     struct FixedBackend { // iws-llm provide a deterministic backend for the bound-service regression 2026-12-03-09-34
         result: Result<ModelResponse, ModelFault>, // iws-llm script a successful response or typed provider fault 2026-12-03-09-34
         calls: Arc<AtomicUsize>, // iws-llm observe whether the provider boundary was invoked 2026-12-03-09-34
@@ -373,6 +537,57 @@ mod tests {
         } // iws-llm finish parent Object invocation 2026-12-03-09-34
     } // iws-llm finish Agent-call fixture Object 2026-12-03-09-34
 
+    struct NativeTurnBackend { // iws-llm script exact native responses for two-round integration 2026-12-03-15-02
+        turns: Mutex<Vec<ModelTurn>>, // iws-llm retain exact provider-bound turn inputs 2026-12-03-15-02
+        responses: Mutex<VecDeque<Result<TurnResponse, ModelFault>>>, // iws-llm return typed local turn fixtures 2026-12-03-15-02
+        calls: AtomicUsize, // iws-llm count provider turn dispatches 2026-12-03-15-02
+    } // iws-llm finish native-turn backend fixture 2026-12-03-15-02
+
+    #[async_trait] // iws-llm implement only the native turn path for deterministic tests 2026-12-03-15-02
+    impl ModelBackend for NativeTurnBackend { // iws-llm exercise the versioned complete_turn channel 2026-12-03-15-02
+        fn backend_id(&self) -> &str { "native.fixture" } // iws-llm provide a stable local backend identity 2026-12-03-15-02
+        fn capabilities(&self) -> BackendCapabilities { BackendCapabilities { buffered_output: true, structured_output: true, tool_calls: true, cancellation: false } } // iws-llm advertise the locally tested native-turn capabilities 2026-12-03-15-02
+
+        async fn complete(&self, _: ModelRequest) -> Result<ModelResponse, ModelFault> { // iws-llm make accidental buffered dispatch observable 2026-12-03-15-02
+            Err(ModelFault::InvalidRequest("native turn fixture only".to_owned())) // iws-llm require callers to preserve the complete turn 2026-12-03-15-02
+        } // iws-llm finish unused buffered fixture path 2026-12-03-15-02
+
+        async fn complete_turn(&self, turn: ModelTurn) -> Result<TurnResponse, ModelFault> { // iws-llm record each exact provider-native round 2026-12-03-15-02
+            self.calls.fetch_add(1, Ordering::SeqCst); // iws-llm count native round dispatches 2026-12-03-15-02
+            self.turns.lock().expect("native turn lock").push(turn); // iws-llm retain tool results and opaque continuation for assertions 2026-12-03-15-02
+            self.responses.lock().expect("native response lock").pop_front().unwrap_or(Err(ModelFault::Unavailable)) // iws-llm return the next fixed provider outcome 2026-12-03-15-02
+        } // iws-llm finish native provider turn 2026-12-03-15-02
+    } // iws-llm finish native-turn backend implementation 2026-12-03-15-02
+
+    struct TurnCallerObject { // iws-llm execute consecutive native turns inside one Agent invocation 2026-12-03-15-02
+        backend: Arc<dyn ModelBackend>, // iws-llm retain the bound Agent-facing model adapter 2026-12-03-15-02
+        tools: Vec<ModelTool>, // iws-llm submit only declared test tool definitions 2026-12-03-15-02
+        observed: Arc<Mutex<Option<Vec<TurnResponse>>>>, // iws-llm retain exact typed rounds for assertions 2026-12-03-15-02
+    } // iws-llm finish native-turn parent fixture 2026-12-03-15-02
+
+    #[async_trait] // iws-llm execute native model rounds through the active parent Object 2026-12-03-15-02
+    impl ProcessingObject for TurnCallerObject { // iws-llm exercise trusted ServiceCaller incidence inheritance 2026-12-03-15-02
+        async fn process(&self, request: ObjectRequest) -> Result<Value, ObjectFault> { // iws-llm run one or two correlated native model turns 2026-12-03-15-02
+            let request: ModelRequest = serde_json::from_value(request.payload).map_err(|_| fault("TEST_MODEL_REQUEST_INVALID"))?; // iws-llm decode only the declared test model request 2026-12-03-15-02
+            let first = self.backend.complete_turn(ModelTurn { request: request.clone(), tools: self.tools.clone(), conversation: Vec::new() }).await.map_err(|_| fault("TEST_MODEL_TURN_FAILED"))?; // iws-llm preserve the first complete turn across IPP 2026-12-03-15-02
+            let mut turns = vec![first.clone()]; // iws-llm retain the first provider response for assertions 2026-12-03-15-02
+            let mut responses = vec![first.response.clone()]; // iws-llm keep response usage visible in the test result 2026-12-03-15-02
+            if let Some(call) = first.tool_calls.first() { // iws-llm continue only when the provider proposed a native call 2026-12-03-15-02
+                let mut next_request = request; // iws-llm preserve sampling and context for the next round 2026-12-03-15-02
+                next_request.request_id = format!("{}-followup", first.response.request_id); // iws-llm assign a distinct model-round identity 2026-12-03-15-02
+                let conversation = vec![ // iws-llm reconstruct provider history without dropping opaque state 2026-12-03-15-02
+                    TurnMessage::Assistant { content: first.response.content.clone(), tool_calls: first.tool_calls.clone(), continuation: first.continuation.clone() }, // iws-llm retain the original native call and provider continuation 2026-12-03-15-02
+                    TurnMessage::ToolResult { call_id: call.call_id.clone(), content: json!({"error":"AGENT_TOOL_NOT_AUTHORIZED"}).to_string(), is_error: true }, // iws-llm return an explicit denied result to the original call ID 2026-12-03-15-02
+                ]; // iws-llm finish provider-native continuation history 2026-12-03-15-02
+                let second = self.backend.complete_turn(ModelTurn { request: next_request, tools: self.tools.clone(), conversation }).await.map_err(|_| fault("TEST_MODEL_TURN_FAILED"))?; // iws-llm route denial and continuation through the next IPP round 2026-12-03-15-02
+                responses.push(second.response.clone()); // iws-llm retain the second response and usage 2026-12-03-15-02
+                turns.push(second); // iws-llm retain the final typed provider turn 2026-12-03-15-02
+            } // iws-llm finish optional provider continuation 2026-12-03-15-02
+            *self.observed.lock().expect("observed turn lock") = Some(turns); // iws-llm expose only local typed observations to the fixture 2026-12-03-15-02
+            Ok(json!({"rounds": responses})) // iws-llm return a schema-valid test envelope 2026-12-03-15-02
+        } // iws-llm finish consecutive native Agent turns 2026-12-03-15-02
+    } // iws-llm finish native-turn parent Object 2026-12-03-15-02
+
     fn fixed_backend( // iws-llm construct a local model backend with observable calls 2026-12-03-09-34
         result: Result<ModelResponse, ModelFault>, // iws-llm select the typed result under test 2026-12-03-09-34
         capabilities: BackendCapabilities, // iws-llm configure supported model features 2026-12-03-09-34
@@ -387,6 +602,15 @@ mod tests {
         }); // iws-llm finish deterministic backend fixture construction 2026-12-03-09-34
         (backend.clone(), backend) // iws-llm provide both call recorder and trait object 2026-12-03-09-34
     } // iws-llm finish test backend factory 2026-12-03-09-34
+
+    fn native_turn_backend(responses: Vec<TurnResponse>) -> (Arc<NativeTurnBackend>, Arc<dyn ModelBackend>) { // iws-llm bind a deterministic tool-capable native backend 2026-12-03-15-02
+        let backend = Arc::new(NativeTurnBackend { // iws-llm create one isolated fake provider 2026-12-03-15-02
+            turns: Mutex::new(Vec::new()), // iws-llm start with no provider-bound turn data 2026-12-03-15-02
+            responses: Mutex::new(responses.into_iter().map(Ok).collect()), // iws-llm queue exact typed turn results 2026-12-03-15-02
+            calls: AtomicUsize::new(0), // iws-llm start with zero native dispatches 2026-12-03-15-02
+        }); // iws-llm finish fake native provider construction 2026-12-03-15-02
+        (backend.clone(), backend) // iws-llm provide concrete assertions and a trait object 2026-12-03-15-02
+    } // iws-llm finish native backend factory 2026-12-03-15-02
 
     fn model_request(request_id: &str, model_id: &str) -> ModelRequest { // iws-llm create a bounded user-content test request 2026-12-03-09-34
         ModelRequest { // iws-llm use the published buffered request contract 2026-12-03-09-34
@@ -405,6 +629,7 @@ mod tests {
         declaration["channels"][0]["channel_id"] = json!("assistant"); // iws-llm give the parent its own trusted channel identity 2026-12-03-09-34
         declaration["channels"][0]["ipp_object"]["output"]["logical_type"] = json!("iws.test.model-result"); // iws-llm identify the test-only parent result type 2026-12-03-09-34
         declaration["channels"][0]["ipp_object"]["output"]["template"]["schema"] = json!({"type": "object"}); // iws-llm allow the test parent's small observation envelope 2026-12-03-09-34
+        declaration["channels"].as_array_mut().expect("LLM channels are declared").truncate(1); // iws-llm bind a single-channel parent fixture 2026-12-03-15-02
         serde_json::to_string(&declaration).expect("test Agent declaration serializes") // iws-llm emit a local in-memory parent declaration 2026-12-03-09-34
     } // iws-llm finish test Agent declaration construction 2026-12-03-09-34
 
@@ -427,6 +652,56 @@ mod tests {
         let observed = observed.lock().expect("model result lock").take(); // iws-llm retrieve the exact typed backend outcome 2026-12-03-09-34
         (output, observed) // iws-llm return local evidence for assertions 2026-12-03-09-34
     } // iws-llm finish trusted Agent-to-LLM fixture 2026-12-03-09-34
+
+    fn native_turn_parent( // iws-llm compose the two-channel LLM service under one Agent root 2026-12-03-15-02
+        backend: Arc<dyn ModelBackend>, // iws-llm supply the deterministic native-turn backend 2026-12-03-15-02
+        tools: Vec<ModelTool>, // iws-llm bind the turn's model-visible tool definitions 2026-12-03-15-02
+        observed: Arc<Mutex<Option<Vec<TurnResponse>>>>, // iws-llm collect native results for local assertions 2026-12-03-15-02
+        audit: Arc<RecordingAudit>, // iws-llm audit the root and both nested model turns 2026-12-03-15-02
+    ) -> RuntimeNode { // iws-llm return the test Agent's guarded runtime 2026-12-03-15-05
+        let backend = bind_agent_model_backend(backend, "offline".into(), "test-agent".into(), "assistant".into(), audit.clone(), Duration::from_secs(5)).expect("native-turn model backend binds"); // iws-llm use only the trusted Agent caller identity 2026-12-03-15-02
+        RuntimeNode::bind_local( // iws-llm admit native model turns from an active parent Object 2026-12-03-15-02
+            &test_agent_declaration(), // iws-llm use a one-channel local Agent declaration 2026-12-03-15-02
+            "test-agent", // iws-llm bind the test Agent node identity 2026-12-03-15-02
+            "assistant", // iws-llm bind the test Agent channel identity 2026-12-03-15-02
+            ChannelBinding { object: Arc::new(TurnCallerObject { backend, tools, observed }), policy: Arc::new(Local) }, // iws-llm install the active caller Object and local root policy 2026-12-03-15-02
+            audit, // iws-llm preserve shared audit evidence across model rounds 2026-12-03-15-02
+            Duration::from_secs(5), // iws-llm bound the parent invocation 2026-12-03-15-02
+        ).expect("native-turn Agent Executor binds") // iws-llm require valid local construction 2026-12-03-15-02
+    } // iws-llm finish native-turn Agent composition 2026-12-03-15-02
+
+    #[tokio::test] // iws-llm verify native turns preserve provider state across Agent rounds 2026-12-03-15-02
+    async fn native_agent_turns_preserve_tool_results_continuation_usage_and_incidence() { // iws-llm exercise two full ServiceCaller round trips 2026-12-03-15-02
+        let tool_call = ToolCall { call_id: "native-call-1".to_owned(), tool_id: "memory_read".to_owned(), arguments: json!({"key": "item"}) }; // iws-llm prepare a provider-native proposal with a stable call ID 2026-12-03-15-02
+        let continuation = json!({"provider_handle":"opaque-123","blocks":[{"kind":"private","value":"keep-exact"}]}); // iws-llm represent opaque provider continuation without interpreting it 2026-12-03-15-02
+        let first = TurnResponse { response: ModelResponse { request_id: "native-round-1".to_owned(), content: "lookup".to_owned(), finish_reason: crate::FinishReason::Stop, usage: Some(crate::TokenUsage { input_tokens: 17, output_tokens: 4 }) }, tool_calls: vec![tool_call.clone()], continuation: continuation.clone() }; // iws-llm return a tool call, usage, and opaque continuation 2026-12-03-15-02
+        let second = TurnResponse { response: ModelResponse { request_id: "native-round-1-followup".to_owned(), content: "done".to_owned(), finish_reason: crate::FinishReason::Stop, usage: Some(crate::TokenUsage { input_tokens: 9, output_tokens: 2 }) }, tool_calls: Vec::new(), continuation: json!({"provider_handle":"opaque-next"}) }; // iws-llm return the correlated follow-up response 2026-12-03-15-02
+        let (raw_backend, backend) = native_turn_backend(vec![first.clone(), second.clone()]); // iws-llm retain exact backend calls while exercising the adapter 2026-12-03-15-02
+        let audit = Arc::new(RecordingAudit::default()); // iws-llm observe both Executor boundaries 2026-12-03-15-02
+        let observed = Arc::new(Mutex::new(None)); // iws-llm collect typed native results 2026-12-03-15-02
+        let tool = ModelTool { name: "memory_read".to_owned(), description: "Read a local item".to_owned(), parameters: json!({"type":"object","properties":{"key":{"type":"string"}}}) }; // iws-llm declare one bounded test tool 2026-12-03-15-02
+        let parent = native_turn_parent(backend, vec![tool.clone()], observed.clone(), audit.clone()); // iws-llm bind the native service to the test Agent 2026-12-03-15-02
+        let output = parent.invoke("assistant", "root-invocation".into(), Some("session".into()), serde_json::to_value(model_request("native-round-1", "offline")).expect("turn request serializes")).await.expect("native Agent turns complete").output; // iws-llm admit both provider rounds under one incidence 2026-12-03-15-02
+        assert_eq!(output["rounds"][0]["request_id"], "native-round-1"); // iws-llm preserve the first request identity 2026-12-03-15-02
+        assert_eq!(output["rounds"][0]["usage"]["input_tokens"], 17); // iws-llm preserve first-round input usage 2026-12-03-15-02
+        assert_eq!(output["rounds"][1]["request_id"], "native-round-1-followup"); // iws-llm preserve the follow-up request identity 2026-12-03-15-02
+        assert_eq!(output["rounds"][1]["usage"]["output_tokens"], 2); // iws-llm preserve follow-up output usage 2026-12-03-15-02
+        assert_eq!(raw_backend.calls.load(Ordering::SeqCst), 2); // iws-llm prove exactly two native calls crossed IPP 2026-12-03-15-02
+        let provider_turns = raw_backend.turns.lock().expect("native turn lock"); // iws-llm inspect provider inputs without IPP metadata 2026-12-03-15-02
+        assert_eq!(provider_turns[0].tools, vec![tool.clone()]); // iws-llm preserve offered tool definitions 2026-12-03-15-02
+        assert_eq!(provider_turns[0].request.request_id, "native-round-1"); // iws-llm bind the first turn to its request ID 2026-12-03-15-02
+        assert_eq!(provider_turns[1].request.request_id, "native-round-1-followup"); // iws-llm bind the follow-up to a distinct request ID 2026-12-03-15-02
+        assert_eq!(provider_turns[1].tools, vec![tool]); // iws-llm retain the tool contract on the next provider round 2026-12-03-15-02
+        assert_eq!(provider_turns[1].conversation, vec![TurnMessage::Assistant { content: "lookup".to_owned(), tool_calls: vec![tool_call.clone()], continuation: continuation.clone() }, TurnMessage::ToolResult { call_id: "native-call-1".to_owned(), content: json!({"error":"AGENT_TOOL_NOT_AUTHORIZED"}).to_string(), is_error: true }]); // iws-llm preserve the exact proposal, opaque continuation, and denied result 2026-12-03-15-02
+        drop(provider_turns); // iws-llm release the provider observation lock before audit checks 2026-12-03-15-02
+        assert_eq!(*observed.lock().expect("observed turn lock"), Some(vec![first, second])); // iws-llm recover both complete typed provider results 2026-12-03-15-02
+        let events = audit.events.lock().expect("recording audit lock"); // iws-llm compare root and nested turn audit identities 2026-12-03-15-02
+        let root_incidence = events.iter().find(|event| event.node_id == "test-agent" && event.channel_id == "assistant").and_then(|event| event.incidence_number).expect("Agent admission has an incidence"); // iws-llm read the Executor-assigned root incidence 2026-12-03-15-02
+        let turn_events: Vec<_> = events.iter().filter(|event| event.node_id == "iws-llm-backend" && event.channel_id == "complete_turn").collect(); // iws-llm select both native-turn Executor records 2026-12-03-15-02
+        assert!(turn_events.iter().all(|event| event.incidence_number == Some(root_incidence))); // iws-llm prove both rounds continued the admitted incidence 2026-12-03-15-02
+        let turn_ids = turn_events.iter().map(|event| event.invocation_id.as_str()).collect::<std::collections::BTreeSet<_>>(); // iws-llm compare distinct turn identities across stage audit records 2026-12-03-15-05
+        assert_eq!(turn_ids, std::collections::BTreeSet::from(["native-round-1", "native-round-1-followup"])); // iws-llm prove both model rounds were audited under their own request IDs 2026-12-03-15-05
+    } // iws-llm finish native turn continuation regression 2026-12-03-15-02
 
     #[tokio::test] // iws-llm verify buffered Agent model requests preserve IPP binding and usage 2026-12-03-09-34
     async fn buffered_agent_model_service_preserves_response_and_admitted_incidence() { // iws-llm exercise the real Agent-to-LLM ServiceCaller path 2026-12-03-09-34
@@ -556,6 +831,23 @@ mod tests {
         assert!(task.await.expect_err("cancelled parent task").is_cancelled()); // iws-llm assert local task cancellation 2026-12-03-10-34
         assert!(dropped.load(Ordering::SeqCst)); // iws-llm prove the nested local provider future was dropped 2026-12-03-10-34
     } // iws-llm finish local cancellation propagation regression 2026-12-03-10-34
+
+    #[tokio::test] // iws-llm verify parent cancellation drops a pending native-turn wait 2026-12-03-15-02
+    async fn cancelling_parent_drops_pending_native_model_turn_wait() { // iws-llm prove local cancellation propagates through complete_turn 2026-12-03-15-02
+        let (entered, mut entered_rx) = tokio::sync::mpsc::unbounded_channel(); // iws-llm observe native backend admission 2026-12-03-15-02
+        let dropped = Arc::new(AtomicBool::new(false)); // iws-llm initialize the local future-drop signal 2026-12-03-15-02
+        let backend: Arc<dyn ModelBackend> = Arc::new(PendingBackend { entered, dropped: dropped.clone() }); // iws-llm use a no-tool buffered backend with a pending completion 2026-12-03-15-02
+        let audit = Arc::new(RecordingAudit::default()); // iws-llm share a local audit store across both Executors 2026-12-03-15-02
+        let observed = Arc::new(Mutex::new(None)); // iws-llm retain no result until the pending turn settles 2026-12-03-15-02
+        let parent = native_turn_parent(backend, Vec::new(), observed, audit); // iws-llm bind the complete_turn channel to this Agent 2026-12-03-15-02
+        let task = tokio::spawn(async move { // iws-llm expose a cancellable outer Agent request 2026-12-03-15-02
+            parent.invoke("assistant", "root-invocation".into(), Some("session".into()), serde_json::to_value(model_request("pending-native-turn", "offline")).unwrap()).await // iws-llm wait through the native-turn ServiceCaller path 2026-12-03-15-02
+        }); // iws-llm finish pending native Agent request setup 2026-12-03-15-02
+        tokio::time::timeout(Duration::from_secs(2), entered_rx.recv()).await.expect("native model call enters").expect("provider signal is sent"); // iws-llm require proof of local provider admission 2026-12-03-15-02
+        task.abort(); // iws-llm cancel only the local parent wait 2026-12-03-15-02
+        assert!(task.await.expect_err("cancelled parent task").is_cancelled()); // iws-llm assert local task cancellation 2026-12-03-15-02
+        assert!(dropped.load(Ordering::SeqCst)); // iws-llm prove the nested native provider future was dropped 2026-12-03-15-02
+    } // iws-llm finish native-turn cancellation regression 2026-12-03-15-02
 
     #[tokio::test] // iws-llm verify structured-output and output-token gates precede backend dispatch 2026-12-03-09-34
     async fn buffered_node_rejects_unsupported_schema_and_output_budget_before_backend_call() { // iws-llm preserve buffered request guardrails 2026-12-03-09-34
