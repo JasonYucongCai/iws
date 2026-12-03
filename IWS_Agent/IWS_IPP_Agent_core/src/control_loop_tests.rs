@@ -1526,6 +1526,46 @@ async fn direct_runtime_rejects_invalid_manifest_before_backend_call() {
     );
 }
 
+#[tokio::test] // iws-agent reject unsupported child-task budgets 2026-12-03-16-55
+async fn direct_runtime_rejects_unsupported_child_task_budget_before_execution() { // iws-agent start child-budget rejection regression 2026-12-03-16-55
+    let (runtime, mut manifest, backend, request) = // iws-agent prepare an offline Agent fixture 2026-12-03-16-55
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await; // iws-agent use the existing read-only tool binding 2026-12-03-16-55
+    *backend.turns.lock().await = VecDeque::from([Vec::new()]); // iws-agent make an accepted manifest complete without proposing tools 2026-12-03-16-55
+    manifest.execution_budget.max_child_tasks = 1; // iws-agent declare an unsupported positive child budget 2026-12-03-16-55
+    assert!(manifest.validate().is_ok()); // iws-agent preserve the generic static manifest contract 2026-12-03-16-55
+    let validation = runtime.validate(&manifest); // iws-agent check this runtime's supported configuration 2026-12-03-16-55
+    let control = TurnControl::default(); // iws-agent observe terminal rejection state 2026-12-03-16-55
+    let result = runtime // iws-agent exercise the direct runtime admission boundary 2026-12-03-16-55
+        .run( // iws-agent invoke the guarded Agent entry point 2026-12-03-16-55
+            request.clone(), // iws-agent supply the ordinary business request and retain it for cancellation coverage 2026-12-03-16-55
+            &manifest, // iws-agent provide the unsupported runtime budget 2026-12-03-16-55
+            &backend, // iws-agent use only the deterministic local backend 2026-12-03-16-55
+            "session", // iws-agent provide the existing fixture scope 2026-12-03-16-55
+            control.clone(), // iws-agent retain the control for state verification 2026-12-03-16-55
+        ) // iws-agent close the direct runtime call 2026-12-03-16-55
+        .await; // iws-agent await local admission and settlement 2026-12-03-16-55
+    assert!(validation.is_err()); // iws-agent reject configuration before provider discovery 2026-12-03-16-55
+    let error = result.expect_err("positive child-task budgets are unsupported"); // iws-agent require explicit rejection 2026-12-03-16-55
+    assert_eq!(error.code, "AGENT_CHILD_TASKS_UNSUPPORTED"); // iws-agent expose the unsupported capability precisely 2026-12-03-16-55
+    assert_eq!(control.state(), WorkflowState::Failed); // iws-agent settle the rejected turn as failed 2026-12-03-16-55
+    assert!(backend.observed.lock().await.is_empty()); // iws-agent prove no model request or tool proposal occurred 2026-12-03-16-55
+    let cancelled_control = TurnControl::default(); // iws-agent exercise cancellation precedence on the unsupported path 2026-12-03-16-55
+    cancelled_control.cancel(); // iws-agent accept Stop before runtime admission 2026-12-03-16-55
+    let cancellation_error = runtime // iws-agent preserve the same runtime guard for a stopped turn 2026-12-03-16-55
+        .run( // iws-agent invoke the guarded direct entry point again 2026-12-03-16-55
+            request, // iws-agent reuse the ordinary business request 2026-12-03-16-55
+            &manifest, // iws-agent retain the positive unsupported budget 2026-12-03-16-55
+            &backend, // iws-agent keep the deterministic backend untouched 2026-12-03-16-55
+            "session", // iws-agent use the fixture scope 2026-12-03-16-55
+            cancelled_control.clone(), // iws-agent inspect the cancellation outcome 2026-12-03-16-55
+        ) // iws-agent close the stopped runtime call 2026-12-03-16-55
+        .await // iws-agent await local cancellation settlement 2026-12-03-16-55
+        .expect_err("accepted cancellation takes precedence over unsupported budgets"); // iws-agent require cancellation to remain explicit 2026-12-03-16-55
+    assert_eq!(cancellation_error.code, "AGENT_CANCELLED"); // iws-agent preserve Stop's existing fault code 2026-12-03-16-55
+    assert_eq!(cancelled_control.state(), WorkflowState::Cancelled); // iws-agent preserve terminal cancellation state 2026-12-03-16-55
+    assert!(backend.observed.lock().await.is_empty()); // iws-agent prove cancellation and unsupported budget both avoid model calls 2026-12-03-16-55
+} // iws-agent finish child-budget rejection regression 2026-12-03-16-55
+
 #[tokio::test]
 async fn direct_runtime_rejects_oversized_tool_contract_list_before_backend_call() {
     let (runtime, mut manifest, backend, request) =

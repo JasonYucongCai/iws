@@ -424,6 +424,17 @@ pub struct AgentRuntime {
     audit: Option<Arc<dyn AuditStore>>,
 }
 
+pub(crate) fn validate_child_task_budget( // iws-agent validate supported child-task execution 2026-12-03-16-55
+    manifest: &AgentManifest, // iws-agent inspect the declared child-task budget 2026-12-03-16-55
+) -> Result<(), AgentConfigurationError> { // iws-agent return explicit construction compatibility 2026-12-03-16-55
+    if manifest.execution_budget.max_child_tasks != 0 { // iws-agent reject budgets this runtime cannot enforce 2026-12-03-16-55
+        return Err(AgentConfigurationError( // iws-agent fail construction without implying child-task support 2026-12-03-16-55
+            "positive max_child_tasks is unsupported by this Agent runtime".to_owned(), // iws-agent report the precise unsupported capability 2026-12-03-16-55
+        )); // iws-agent finish explicit child-budget rejection 2026-12-03-16-55
+    } // iws-agent retain only the implemented zero-child budget 2026-12-03-16-55
+    Ok(()) // iws-agent accept currently supported Agent budgets 2026-12-03-16-55
+} // iws-agent finish child-budget compatibility validation 2026-12-03-16-55
+
 impl AgentRuntime {
     pub(crate) fn begin_tool_turn(
         &self,
@@ -480,6 +491,7 @@ impl AgentRuntime {
         manifest
             .validate()
             .map_err(|error| AgentConfigurationError(error.to_string()))?;
+        validate_child_task_budget(manifest)?; // iws-agent reject unsupported child-task budgets before descriptor queries 2026-12-03-16-55
         let descriptors = query_tool_descriptors(self.tools.as_ref()).map_err(|error| {
             let message = if error.code == "AGENT_TOOL_DESCRIPTOR_LIMIT" {
                 format!(
@@ -546,6 +558,14 @@ impl AgentRuntime {
             };
             return Err(fault(code));
         }
+        if validate_child_task_budget(manifest).is_err() { // iws-agent block direct execution for unsupported child-task budgets 2026-12-03-16-55
+            let code = if control.fail_if_unsettled() { // iws-agent preserve accepted cancellation precedence 2026-12-03-16-55
+                "AGENT_CANCELLED" // iws-agent report cancellation when it wins admission 2026-12-03-16-55
+            } else { // iws-agent otherwise report unsupported runtime capability 2026-12-03-16-55
+                "AGENT_CHILD_TASKS_UNSUPPORTED" // iws-agent identify the unsupported child-task path 2026-12-03-16-55
+            }; // iws-agent finish terminal child-budget code selection 2026-12-03-16-55
+            return Err(fault(code)); // iws-agent settle before model or tool dispatch 2026-12-03-16-55
+        } // iws-agent finish direct child-budget admission guard 2026-12-03-16-55
         let pending_audit = Arc::new(Mutex::new(None));
         let outcome = control
             .run_bounded(

@@ -55,6 +55,7 @@ impl AgentObject {
         manifest
             .validate()
             .map_err(|error| AgentConfigurationError(error.to_string()))?;
+        control_loop::validate_child_task_budget(&manifest)?; // iws-agent reject unsupported child-task budgets during Object construction 2026-12-03-16-55
         if !manifest
             .prompt_contract
             .untrusted_inputs
@@ -1615,6 +1616,21 @@ mod tests {
         let backend: Arc<dyn ModelBackend> = Arc::new(DeterministicBackend::new("offline"));
         assert!(AgentObject::new(manifest, "offline", backend).is_err());
     }
+
+    #[test] // iws-agent reject unsupported child-task budgets at construction 2026-12-03-16-55
+    fn agent_object_rejects_unsupported_child_task_budget() { // iws-agent start constructor child-budget regression 2026-12-03-16-55
+        let mut agent_manifest = manifest(); // iws-agent build a valid local manifest 2026-12-03-16-55
+        agent_manifest.execution_budget.max_child_tasks = 1; // iws-agent declare child work unsupported by this runtime 2026-12-03-16-55
+        assert!(agent_manifest.validate().is_ok()); // iws-agent preserve the generic static manifest contract 2026-12-03-16-55
+        let backend: Arc<dyn ModelBackend> = Arc::new(DeterministicBackend::new("offline")); // iws-agent use a deterministic backend only 2026-12-03-16-55
+        let error = AgentObject::new(agent_manifest, "offline", backend) // iws-agent exercise public AgentObject construction 2026-12-03-16-55
+            .err() // iws-agent capture unsupported configuration as an error 2026-12-03-16-55
+            .map(|error| error.0); // iws-agent inspect the bounded configuration reason 2026-12-03-16-55
+        assert_eq!( // iws-agent require a specific unsupported-budget diagnostic 2026-12-03-16-55
+            error.as_deref(), // iws-agent compare the owned error text by reference 2026-12-03-16-55
+            Some("positive max_child_tasks is unsupported by this Agent runtime") // iws-agent assert the reason without exposing user data 2026-12-03-16-55
+        ); // iws-agent finish the constructor error assertion 2026-12-03-16-55
+    } // iws-agent finish constructor child-budget regression 2026-12-03-16-55
 
     #[test]
     fn agent_accepts_model_id_at_utf8_byte_limit() {
