@@ -6968,6 +6968,70 @@ async fn approval_wait_is_turn_local() { // iws-agent check sibling progress and
     assert_eq!(sibling_control.state(), WorkflowState::Completed); // iws-agent preserve sibling's terminal state 2026-12-03-01-56
 } // iws-agent finish turn-local pending approval regression 2026-12-03-01-56
 
+#[tokio::test] // iws-agent verify pending approval deadline cleanup 2026-12-03-03-28
+async fn pending_approval_timeout_drops_wait_without_dispatch() { // iws-agent bound approval by the run deadline 2026-12-03-03-28
+    let (runtime, mut manifest, backend, mut request) = fixture( // iws-agent create a deterministic Agent fixture 2026-12-03-03-28
+        AgentKind::Copilot, // iws-agent use the existing Copilot contract 2026-12-03-03-28
+        "memory_read", // iws-agent select the declared read tool 2026-12-03-03-28
+        AgentMode::Agent, // iws-agent enable the proposed action 2026-12-03-03-28
+    ).await; // iws-agent finish fixture setup 2026-12-03-03-28
+    manifest.execution_budget.timeout_ms = 1_000; // iws-agent impose a finite approval wait 2026-12-03-03-28
+    request.request_id = "timed-approval-turn".to_owned(); // iws-agent identify this run 2026-12-03-03-28
+    *backend.turns.lock().await = VecDeque::from([vec![ToolCall { // iws-agent propose one action before the wait 2026-12-03-03-28
+        call_id: "timed-approval".to_owned(), // iws-agent bind the approval to its proposal 2026-12-03-03-28
+        tool_id: "memory_read".to_owned(), // iws-agent use the declared read tool 2026-12-03-03-28
+        arguments: json!({"key": "pending"}), // iws-agent supply bounded local arguments 2026-12-03-03-28
+    }]]); // iws-agent finish the scripted tool proposal 2026-12-03-03-28
+    let invocations = Arc::new(Mutex::new(Vec::new())); // iws-agent record any provider dispatch 2026-12-03-03-28
+    let tools = Arc::new(RecordingDenyToolProvider { // iws-agent make unexpected invocation observable 2026-12-03-03-28
+        inner: Arc::clone(&runtime.tools), // iws-agent preserve the fixture's tool contracts 2026-12-03-03-28
+        invocations: Arc::clone(&invocations), // iws-agent share the dispatch record 2026-12-03-03-28
+    }); // iws-agent finish recording provider setup 2026-12-03-03-28
+    let runtime = Arc::new(AgentRuntime::new( // iws-agent share the Agent runtime with its task 2026-12-03-03-28
+        AgentKind::Copilot, // iws-agent bind the Copilot family 2026-12-03-03-28
+        AgentMode::Agent, // iws-agent retain the admitted Agent mode 2026-12-03-03-28
+        tools, // iws-agent use the recording provider 2026-12-03-03-28
+    )); // iws-agent finish runtime setup 2026-12-03-03-28
+    let manifest = Arc::new(manifest); // iws-agent share the finite-budget manifest 2026-12-03-03-28
+    let backend = Arc::new(backend); // iws-agent share the scripted model backend 2026-12-03-03-28
+    let control = TurnControl::default(); // iws-agent own this turn's lifecycle 2026-12-03-03-28
+    let task_control = control.clone(); // iws-agent retain a handle for final-state assertions 2026-12-03-03-28
+    let observer = Arc::new(PendingAuthorizationObserver { // iws-agent suspend the real approval boundary 2026-12-03-03-28
+        entered: Notify::new(), // iws-agent signal when approval is pending 2026-12-03-03-28
+        dropped: Arc::new(AtomicBool::new(false)), // iws-agent observe deadline cleanup 2026-12-03-03-28
+        started: AtomicUsize::new(0), // iws-agent count actions admitted after approval 2026-12-03-03-28
+    }); // iws-agent finish pending observer setup 2026-12-03-03-28
+    let approval_entered = observer.entered.notified(); // iws-agent await the actual pending state 2026-12-03-03-28
+    let scoped_observer: Arc<dyn TurnObserver> = observer.clone(); // iws-agent bind the observer to this task 2026-12-03-03-28
+    let task_runtime = Arc::clone(&runtime); // iws-agent retain the runtime for the pending task 2026-12-03-03-28
+    let task_manifest = Arc::clone(&manifest); // iws-agent retain its validated manifest 2026-12-03-03-28
+    let task_backend = Arc::clone(&backend); // iws-agent retain the scripted backend 2026-12-03-03-28
+    let pending_task = tokio::spawn(async move { // iws-agent run until approval or deadline 2026-12-03-03-28
+        TURN_OBSERVER.scope(scoped_observer, task_runtime.run( // iws-agent install the pending observer 2026-12-03-03-28
+            request, // iws-agent submit the timed approval request 2026-12-03-03-28
+            &task_manifest, // iws-agent pass its validated contract 2026-12-03-03-28
+            task_backend.as_ref(), // iws-agent use the scripted backend 2026-12-03-03-28
+            "pending-run", // iws-agent keep the tool scope local 2026-12-03-03-28
+            task_control, // iws-agent use only this turn's control 2026-12-03-03-28
+        )).await // iws-agent await bounded turn settlement 2026-12-03-03-28
+    }); // iws-agent finish pending task setup 2026-12-03-03-28
+    tokio::time::timeout(std::time::Duration::from_secs(2), approval_entered) // iws-agent bound pending-state synchronization 2026-12-03-03-28
+        .await // iws-agent wait for the authorization callback 2026-12-03-03-28
+        .expect("the proposal reaches pending authorization"); // iws-agent require the real approval wait 2026-12-03-03-28
+    assert_eq!(control.state(), WorkflowState::AwaitingAuthorization); // iws-agent confirm the wait precedes expiry 2026-12-03-03-28
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(3), pending_task) // iws-agent bound deadline settlement 2026-12-03-03-28
+        .await // iws-agent wait for the configured run timeout 2026-12-03-03-28
+        .expect("the Agent deadline settles pending approval") // iws-agent require local expiry 2026-12-03-03-28
+        .expect("the pending Agent task does not panic"); // iws-agent surface unexpected task failure 2026-12-03-03-28
+    let error = outcome.expect_err("an expired approval must not complete the turn"); // iws-agent require a typed timeout 2026-12-03-03-28
+    assert_eq!(error.code, "AGENT_TIMEOUT"); // iws-agent distinguish expiry from explicit Stop 2026-12-03-03-28
+    assert_eq!(control.state(), WorkflowState::Failed); // iws-agent settle the timed-out turn as failed 2026-12-03-03-28
+    assert!(observer.dropped.load(Ordering::Acquire)); // iws-agent prove the local approval future was dropped 2026-12-03-03-28
+    assert_eq!(observer.started.load(Ordering::Relaxed), 0); // iws-agent prove no action entered dispatch 2026-12-03-03-28
+    assert!(invocations.lock().await.is_empty()); // iws-agent prove no tool provider was invoked 2026-12-03-03-28
+    assert_eq!(backend.observed.lock().await.len(), 1); // iws-agent prove timeout starts no follow-up model round 2026-12-03-03-28
+} // iws-agent finish pending approval deadline regression 2026-12-03-03-28
+
 #[tokio::test]
 async fn cancellation_between_tool_calls_prevents_later_dispatch() {
     let (runtime, manifest, backend, request) =
