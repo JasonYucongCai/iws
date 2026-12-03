@@ -825,7 +825,7 @@ fn decode_with_api_type(
                         .checked_add(cache_tokens)
                         .ok_or(ModelFault::InvalidResponse)?;
                 }
-                Ok(TokenUsage {
+                Ok::<TokenUsage, ModelFault>(TokenUsage { // iws-llm fix provider usage error inference on Rust 1.100 2026-12-03-09-34
                     input_tokens,
                     output_tokens: usage["output_tokens"]
                         .as_u64()
@@ -869,7 +869,7 @@ fn decode_with_api_type(
             .get("usage")
             .filter(|usage| !usage.is_null())
             .map(|usage| {
-                Ok(TokenUsage {
+                Ok::<TokenUsage, ModelFault>(TokenUsage { // iws-llm fix Responses usage error inference on Rust 1.100 2026-12-03-09-34
                     input_tokens: usage["prompt_tokens"]
                         .as_u64()
                         .ok_or(ModelFault::InvalidResponse)?,
@@ -964,7 +964,7 @@ fn decode_responses(request_id: &str, value: Value) -> Result<TurnResponse, Mode
         .get("usage")
         .filter(|usage| !usage.is_null())
         .map(|usage| {
-            Ok(TokenUsage {
+            Ok::<TokenUsage, ModelFault>(TokenUsage { // iws-llm fix provider usage error inference on Rust 1.100 2026-12-03-09-34
                 input_tokens: usage["input_tokens"]
                     .as_u64()
                     .ok_or(ModelFault::InvalidResponse)?,

@@ -442,6 +442,19 @@ pub(crate) async fn construct_node(
             managed_secrets.clone(),
         )
         .await?;
+        let backend = if matches!(&settings.model, ModelBindingSettings::Deterministic) { // iws-system route the offline Agent model through the buffered LLM Object 2026-12-03-08-50
+            iws_llm::ipp_node::bind_buffered_agent_backend( // iws-system construct a trusted LLM service continuation for this Agent channel 2026-12-03-08-50
+                backend, // iws-system retain the existing deterministic backend binding 2026-12-03-08-50
+                model.clone(), // iws-system pin the same model identity at both boundaries 2026-12-03-08-50
+                definition.node_id.clone(), // iws-system bind ServiceCaller to the admitted Agent node 2026-12-03-08-50
+                channel_id.clone(), // iws-system bind ServiceCaller to the admitted Agent channel 2026-12-03-08-50
+                audit.clone(), // iws-system append LLM service events to the existing audit store 2026-12-03-08-50
+                Duration::from_millis(settings.limits.default_timeout_ms), // iws-system bound the nested LLM Executor wait 2026-12-03-08-50
+            ) // iws-system finish the buffered IPP model binding 2026-12-03-08-50
+            .map_err(|error| SystemError::AgentBinding(error.to_string()))? // iws-system report unsupported or invalid LLM binding explicitly 2026-12-03-08-50
+        } else { // iws-system preserve established provider bindings until native continuation is versioned 2026-12-03-08-50
+            backend // iws-system leave provider-backed Agent paths unchanged 2026-12-03-08-50
+        }; // iws-system finish deterministic-profile routing selection 2026-12-03-08-50
         let mut tool_effect_resources = BTreeSet::new(); // iws-system bind only this channel's advertised tool scopes 2026-12-02-16-34
         let runtime = if let Some(binding) = binding {
             let kind: AgentKind = serde_json::from_value(serde_json::json!(binding.kind))
