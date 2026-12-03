@@ -84,11 +84,13 @@ impl TurnActivities {
     }
 
     pub fn cancel(&self, session: &str, id: Uuid) -> Result<(), UiApplicationError> {
-        let turn = self
-            .get(session)
-            .filter(|turn| turn.id == id && turn.active())
-            .ok_or(UiApplicationError::NotFound)?;
-        turn.control.cancel();
+        let turn = self.get(session).ok_or(UiApplicationError::NotFound)?; // iws-system resolve the targeted turn before locking its state 2026-12-03-12-18
+        let mut state = turn.state.lock().expect("turn activity lock"); // iws-system serialize Stop with approval decisions 2026-12-03-12-18
+        if turn.id != id || !state.active { // iws-system reject a foreign or ended turn 2026-12-03-12-18
+            return Err(UiApplicationError::NotFound); // iws-system preserve the public missing-turn result 2026-12-03-12-18
+        } // iws-system close the turn-identity guard 2026-12-03-12-18
+        turn.control.cancel(); // iws-system publish Stop while decision admission is excluded 2026-12-03-12-18
+        state.approval = None; // iws-system revoke the pending approval atomically with Stop 2026-12-03-12-18
         Ok(())
     }
 
@@ -248,14 +250,22 @@ impl TurnObserver for TurnActivity {
         {
             return Ok(());
         }
-        let id = Uuid::new_v4();
-        let (decision, pending) = oneshot::channel();
-        self.state.lock().expect("turn activity lock").approval = Some(Approval {
-            id,
-            info: json!({"id": id.to_string(), "tool": call.tool_id, "authority": authority,
-                "input": capability_input(call), "arguments": call.arguments}),
-            decision,
-        });
+        let id = Uuid::new_v4(); // iws-system create a one-use approval handle 2026-12-03-12-18
+        let (decision, pending) = oneshot::channel(); // iws-system create the local decision channel 2026-12-03-12-18
+        { // iws-system bound the approval-state lock to admission only 2026-12-03-12-18
+            let mut state = self.state.lock().expect("turn activity lock"); // iws-system serialize approval admission with Stop 2026-12-03-12-18
+            if !state.active || self.control.cancellation_requested() { // iws-system refuse approval for an ended or stopped turn 2026-12-03-12-18
+                return Err(ObjectFault { // iws-system return the existing cancellation fault 2026-12-03-12-18
+                    code: "AGENT_CANCELLED".to_owned(), // iws-system distinguish Stop from ordinary denial 2026-12-03-12-18
+                }); // iws-system close the cancellation fault 2026-12-03-12-18
+            } // iws-system close the live-turn approval guard 2026-12-03-12-18
+            state.approval = Some(Approval { // iws-system publish approval while holding the turn lock 2026-12-03-12-18
+                id, // iws-system bind the pending decision to its one-use ID 2026-12-03-12-18
+                info: json!({"id": id.to_string(), "tool": call.tool_id, "authority": authority, // iws-system include action identity in bounded approval metadata 2026-12-03-12-20
+                    "input": capability_input(call), "arguments": call.arguments}), // iws-system retain the exact proposal metadata 2026-12-03-12-18
+                decision, // iws-system install the live decision sender 2026-12-03-12-18
+            }); // iws-system finish publishing the pending approval 2026-12-03-12-18
+        } // iws-system release turn state before awaiting a decision 2026-12-03-12-18
         if pending.await == Ok(true) {
             Ok(())
         } else {
@@ -362,4 +372,41 @@ mod tests {
             "denied"
         );
     }
+
+    #[tokio::test] // iws-system reject a decision after stop 2026-12-03-12-18
+    async fn cancellation_rejects_late_approval() { // iws-system cover pending approval settlement 2026-12-03-12-18
+        let activities = TurnActivities::default(); // iws-system create the per-session turn registry 2026-12-03-12-18
+        let turn_id = Uuid::new_v4(); // iws-system bind cancellation to the owning turn 2026-12-03-12-18
+        let turn = activities // iws-system create the approval-owning run 2026-12-03-12-18
+            .begin("first", PermissionMode::Manual, turn_id, 16, 50) // iws-system start one bounded manual turn 2026-12-03-12-18
+            .unwrap(); // iws-system require turn admission 2026-12-03-12-18
+        let call = ToolCall { // iws-system describe the proposal awaiting approval 2026-12-03-12-18
+            call_id: "stoppable".to_owned(), // iws-system bind the pending action identity 2026-12-03-12-18
+            tool_id: "create_file".to_owned(), // iws-system select an action requiring approval 2026-12-03-12-18
+            arguments: json!({"path": "note.txt", "content": "approved"}), // iws-system keep the fixture local and bounded 2026-12-03-12-18
+        }; // iws-system finish the proposal fixture 2026-12-03-12-18
+        let approval = turn.0.authorize(&call, "workspace_write", false); // iws-system begin the live approval wait 2026-12-03-12-18
+        tokio::pin!(approval); // iws-system keep the approval future pending for the race 2026-12-03-12-18
+        assert!( // iws-system require approval to be pending before Stop 2026-12-03-12-18
+            std::future::poll_fn(|context| std::task::Poll::Ready( // iws-system poll once without waiting for human input 2026-12-03-12-18
+                approval.as_mut().poll(context).is_pending() // iws-system verify the pending proposal has not been decided 2026-12-03-12-18
+            )) // iws-system finish the pending-state poll 2026-12-03-12-18
+            .await // iws-system complete the deterministic poll 2026-12-03-12-18
+        ); // iws-system assert the approval wait is live 2026-12-03-12-18
+        let snapshot = activities.snapshot("first"); // iws-system read the exact active approval handle 2026-12-03-12-18
+        let approval_id = Uuid::parse_str(snapshot["approval"]["id"].as_str().unwrap()).unwrap(); // iws-system retain its opaque one-use ID 2026-12-03-12-18
+        activities.cancel("first", turn_id).unwrap(); // iws-system accept Stop for the owning turn 2026-12-03-12-18
+        assert!(activities.decide("first", approval_id, true).is_err()); // iws-system reject approval after Stop 2026-12-03-12-18
+        assert!(activities.snapshot("first")["approval"].is_null()); // iws-system remove stale approval from the live view 2026-12-03-12-18
+        let late_authorization = tokio::time::timeout( // iws-system bound a new authorization attempt after Stop 2026-12-03-12-18
+            std::time::Duration::from_secs(1), // iws-system prevent an unbounded approval-wait regression 2026-12-03-12-18
+            turn.0.authorize(&call, "workspace_write", false), // iws-system retry the same action after cancellation 2026-12-03-12-18
+        ) // iws-system finish the bounded authorization attempt 2026-12-03-12-18
+        .await // iws-system wait for the immediate cancellation result 2026-12-03-12-18
+        .expect("stopped turns must not create another approval") // iws-system reject a new pending authorization wait 2026-12-03-12-18
+        .expect_err("a stopped turn cannot authorize another action"); // iws-system require cancellation rather than approval 2026-12-03-12-18
+        assert_eq!(late_authorization.code, "AGENT_CANCELLED"); // iws-system preserve the typed stop outcome 2026-12-03-12-18
+        assert!(activities.snapshot("first")["approval"].is_null()); // iws-system ensure no late approval is published 2026-12-03-12-18
+        assert!(approval.await.is_err()); // iws-system ensure cancellation closes the pending decision channel 2026-12-03-12-18
+    } // iws-system finish the late-approval regression 2026-12-03-12-18
 }

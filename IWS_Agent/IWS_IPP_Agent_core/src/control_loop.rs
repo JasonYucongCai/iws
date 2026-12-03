@@ -198,6 +198,9 @@ impl TurnControl {
             self.cancelled.send_replace(true);
         }
     }
+    pub fn cancellation_requested(&self) -> bool { // iws-agent expose Stop state to the trusted approval boundary 2026-12-03-12-18
+        *self.cancelled.borrow() // iws-agent read the turn-local cancellation signal 2026-12-03-12-18
+    } // iws-agent finish the cancellation query 2026-12-03-12-18
     pub fn state(&self) -> WorkflowState {
         *self.state.borrow()
     }
