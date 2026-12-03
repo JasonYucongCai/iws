@@ -119,7 +119,7 @@ impl Executor {
 
     pub async fn execute_traced(&self, input: InvocationInput) -> (Result<ExecutionResult, ExecuteFault>, Option<iws_ipp_incidence::Snapshot>) {
         let mut trace = None;
-        let result = self.execute_with_incidence(input, None, None, None, &mut trace).await; // iws-ipp initialize root flow identity only after trusted admission 2026-12-02-17-41
+        let result = self.execute_with_incidence(input, None, None, None, None, &mut trace).await; // iws-ipp initialize root flow identity only after trusted admission 2026-12-02-17-41 // iws-ipp keep service-only authorization out of root activation 2026-12-02-21-02
         (result, trace.map(|trace| {
             let mut snapshot = trace.snapshot();
             snapshot.graph = self.installed_graph.clone();
@@ -128,11 +128,12 @@ impl Executor {
     }
 
     pub(crate) async fn execute_continuation(&self, input: InvocationInput, incidence: Incidence, flow: FlowIdentity) -> Result<ExecutionResult, ExecuteFault> { // iws-ipp require trusted route-return state for every continuation 2026-12-02-17-41
-        self.execute_with_incidence(input, Some(incidence), Some(flow), None, &mut None).await // iws-ipp preserve the saved branch and parent return contract 2026-12-02-17-41
+        self.execute_with_incidence(input, Some(incidence), Some(flow), None, None, &mut None).await // iws-ipp preserve the saved branch and parent return contract 2026-12-02-17-41 // iws-ipp reserve effect rechecks for bound service continuations 2026-12-02-21-02
     } // iws-ipp finish guarded continuation admission 2026-12-02-17-41
 
     pub(crate) async fn execute_bound_service(&self, input: InvocationInput, caller: ActiveObjectCall) -> Result<ExecutionResult, ExecuteFault> { // iws-ipp retain the caller's trusted flow identity across bound service calls 2026-12-02-17-41
-        self.execute_with_incidence(input, Some(caller.incidence), Some(caller.flow), Some(caller.deadline), &mut None).await // iws-ipp prevent nested service calls from resetting branch context 2026-12-02-17-41
+        let service_effect = crate::agent_effect::current_active_agent_tool_effect(); // iws-ipp bind the current committed tool scope to this trusted service call 2026-12-02-21-02
+        self.execute_with_incidence(input, Some(caller.incidence), Some(caller.flow), Some(caller.deadline), service_effect, &mut None).await // iws-ipp prevent nested service calls from resetting branch context 2026-12-02-17-41 // iws-ipp carry the exact active Agent effect to target admission 2026-12-02-21-02
     } // iws-ipp finish bound service continuation 2026-12-02-17-41
 
     async fn execute_with_incidence(
@@ -141,6 +142,7 @@ impl Executor {
         incidence: Option<Incidence>,
         flow: Option<FlowIdentity>, // iws-ipp distinguish trusted continuation identity from caller input 2026-12-02-17-41
         parent_deadline: Option<tokio::time::Instant>,
+        service_effect: Option<Arc<crate::agent_effect::ActiveAgentToolEffect>>, // iws-ipp retain only the tool authority bound by trusted ServiceCaller 2026-12-02-21-02
         observed: &mut Option<Incidence>,
     ) -> Result<ExecutionResult, ExecuteFault> {
         let deadline = tokio::time::Instant::now()
@@ -191,7 +193,7 @@ impl Executor {
             context.source_channel_id.as_deref(), context.edge_id.as_deref());
         use iws_ipp_incidence::Stage;
         record(Stage::Received);
-        let result = AUDIT_INCIDENCE.scope(Some(incidence.id().number()), self.run_guarded(input, incidence.clone(), flow, is_root, deadline, &record)).await; /* iws-ipp retain the admitted flow and root-grant scope 2026-12-02-17-41 */ // iws-incidence audit identity 2026-12-01-22-16
+        let result = AUDIT_INCIDENCE.scope(Some(incidence.id().number()), self.run_guarded(input, incidence.clone(), flow, is_root, deadline, service_effect, &record)).await; /* iws-ipp retain the admitted flow and root-grant scope 2026-12-02-17-41 */ // iws-incidence audit identity 2026-12-01-22-16 // iws-ipp deliver bound effect context to the final service gate 2026-12-02-21-02
         record(if result.is_ok() { Stage::Completed } else { Stage::Failed });
         result
     }
@@ -203,6 +205,7 @@ impl Executor {
         flow: FlowIdentity, // iws-ipp retain the Executor-bound branch and return state through processing 2026-12-02-17-41
         is_root: bool, // iws-ipp distinguish root-grant binding from continuation 2026-12-02-12-27
         deadline: tokio::time::Instant,
+        service_effect: Option<Arc<crate::agent_effect::ActiveAgentToolEffect>>, // iws-ipp enforce the active tool grant at service Object admission 2026-12-02-21-02
         record: &(impl Fn(iws_ipp_incidence::Stage) + Sync),
     ) -> Result<ExecutionResult, ExecuteFault> {
         use iws_ipp_incidence::Stage;
@@ -386,6 +389,39 @@ impl Executor {
             policy: Arc::clone(&self.policy), // iws-ipp pass only the active Executor's policy guard 2026-12-02-15-02
             audit: Arc::clone(&self.audit), // iws-ipp preserve the shared append-only audit boundary 2026-12-02-15-02
         }; // iws-ipp finish the trusted Agent execution binding 2026-12-02-15-02
+        if let Some(effect) = service_effect.as_ref() { // iws-ipp gate target processing on the current Agent tool grant 2026-12-02-21-02
+            match tokio::time::timeout_at(deadline, effect.authorize_bound_service(&input.context, Arc::clone(&self.audit))).await { // iws-ipp recheck after target policy and persist scope evidence to the target audit 2026-12-02-21-51
+                Ok(Ok(())) => {} // iws-ipp proceed only while the exact committed scope remains live 2026-12-02-21-02
+                Ok(Err(fault)) => { // iws-ipp reject revoked, expired, or unavailable service authority 2026-12-02-21-02
+                    record(Stage::PolicyDenied); // iws-ipp keep the service denial in the incidence trace 2026-12-02-21-02
+                    let code = match &fault { // iws-ipp preserve typed grant failure distinctions 2026-12-02-21-02
+                        PolicyFault::Denied | PolicyFault::GrantDenied(_) => "IPP_AGENT_TOOL_SERVICE_GRANT_DENIED", // iws-ipp expose only a bounded denial code 2026-12-02-21-02
+                        PolicyFault::Unavailable => "IPP_AGENT_TOOL_SERVICE_GRANT_UNAVAILABLE", // iws-ipp fail closed when grant or audit state is unavailable 2026-12-02-21-02
+                    }; // iws-ipp finish bound-service fault mapping 2026-12-02-21-02
+                    return self.finalize_failure( // iws-ipp audit the target-boundary denial before returning 2026-12-02-21-02
+                        &input.context, // iws-ipp identify the exact target service invocation 2026-12-02-21-02
+                        AuditStage::PolicyDenied, // iws-ipp distinguish grant rejection from target execution 2026-12-02-21-02
+                        code, // iws-ipp record the bounded service decision 2026-12-02-21-02
+                        Some(input_digest), // iws-ipp preserve the validated service input digest 2026-12-02-21-02
+                        None, // iws-ipp record no target output on denial 2026-12-02-21-02
+                        ExecuteFault::Policy(fault), // iws-ipp return the structured grant denial evidence 2026-12-02-21-02
+                    ) // iws-ipp finish target service denial finalization 2026-12-02-21-02
+                    .await; // iws-ipp require target-boundary denial evidence before return 2026-12-02-21-02
+                } // iws-ipp finish bound-service grant denial branch 2026-12-02-21-02
+                Err(_) => { // iws-ipp reject a service grant check beyond the inherited deadline 2026-12-02-21-02
+                    record(Stage::PolicyDenied); // iws-ipp trace the timed-out service authorization 2026-12-02-21-02
+                    return self.finalize_failure( // iws-ipp withhold target Object invocation after timeout 2026-12-02-21-02
+                        &input.context, // iws-ipp retain the target invocation identity 2026-12-02-21-02
+                        AuditStage::PolicyDenied, // iws-ipp classify the admission timeout as policy-gated 2026-12-02-21-02
+                        "IPP_AGENT_TOOL_SERVICE_GRANT_TIMEOUT", // iws-ipp preserve a bounded timeout detail 2026-12-02-21-02
+                        Some(input_digest), // iws-ipp retain the validated service input digest 2026-12-02-21-02
+                        None, // iws-ipp record no target output on timeout 2026-12-02-21-02
+                        ExecuteFault::Timeout, // iws-ipp preserve the standard Executor timeout 2026-12-02-21-02
+                    ) // iws-ipp finish timed-out service authorization 2026-12-02-21-02
+                    .await; // iws-ipp require the failure audit before returning 2026-12-02-21-02
+                } // iws-ipp finish bound-service grant timeout branch 2026-12-02-21-02
+            } // iws-ipp finish active tool grant recheck 2026-12-02-21-02
+        } // iws-ipp finish optional bound-service authorization gate 2026-12-02-21-02
         let output =
             match tokio::time::timeout_at(deadline, ACTIVE_OBJECT_CALL.scope(caller, self.object.process(object_request))).await {
                 Ok(Ok(output)) => output,

@@ -274,6 +274,39 @@ impl PolicyGuard for CapturingGrantPolicy { // iws-agent add only test observabi
     } // iws-agent finish effect reservation forwarding 2026-12-02-15-02
 } // iws-agent finish CapturingGrantPolicy adapter 2026-12-02-15-02
 
+struct BoundServiceGrantProvider { // iws-agent exercise allowed and revoked committed grants at service admission 2026-12-02-21-36
+    service: Arc<iws_agent_tools::ipp_node::BasicToolNode>, // iws-agent route the Agent proposal through the real bound-service adapter 2026-12-02-21-36
+    policy: Arc<CapturingGrantPolicy>, // iws-agent inspect and optionally revoke the Executor-owned test grant 2026-12-02-21-36
+    revoke_scope: Option<String>, // iws-agent select only the root whose grant changes before service admission 2026-12-02-21-36
+    budget_at_service: Arc<Mutex<HashMap<String, (iws_ipp_runtime::authorization::GrantBudgetSnapshot, iws_ipp_runtime::authorization::GrantBudgetSnapshot)>>>, // iws-agent compare effect accounting before and after service recheck 2026-12-02-21-36
+} // iws-agent finish bound-service grant fixture 2026-12-02-21-36
+
+#[async_trait] // iws-agent keep the bound-service grant regression fully offline 2026-12-02-21-36
+impl ToolProvider for BoundServiceGrantProvider { // iws-agent wrap a real ServiceCaller-backed Agent tool 2026-12-02-21-36
+    fn descriptors(&self) -> &[ToolDescriptor] { // iws-agent expose only the existing bound tool contract 2026-12-02-21-36
+        self.service.descriptors() // iws-agent preserve the descriptor used by the Agent grant 2026-12-02-21-36
+    } // iws-agent finish bound tool descriptor query 2026-12-02-21-36
+
+    fn is_enabled(&self, tool_id: &str) -> bool { // iws-agent retain the service provider's existing availability 2026-12-02-21-36
+        self.service.is_enabled(tool_id) // iws-agent do not widen target exposure in the test wrapper 2026-12-02-21-36
+    } // iws-agent finish bound tool availability query 2026-12-02-21-36
+
+    async fn invoke(&self, tool_id: &str, request: Value) -> Result<Value, ToolFault> { // iws-agent preserve direct provider compatibility 2026-12-02-21-36
+        self.service.invoke(tool_id, request).await // iws-agent keep direct calls on the existing service path 2026-12-02-21-36
+    } // iws-agent finish direct bound tool invocation 2026-12-02-21-36
+
+    async fn invoke_in(&self, scope: &str, tool_id: &str, request: Value) -> Result<Value, ToolFault> { // iws-agent change one root only after Agent effect commit and before ServiceCaller 2026-12-02-21-36
+        if self.revoke_scope.as_deref() == Some(scope) { // iws-agent target the designated revocation case only 2026-12-02-21-36
+            self.policy.revoke(scope); // iws-agent simulate revocation at the exact service boundary 2026-12-02-21-36
+        } // iws-agent finish optional post-commit revocation 2026-12-02-21-36
+        let before = self.policy.budget_for(scope); // iws-agent snapshot the committed Agent effect before service admission 2026-12-02-21-36
+        let result = self.service.invoke_in(scope, tool_id, request).await; // iws-agent enter the existing trusted ServiceCaller continuation 2026-12-02-21-36
+        let after = self.policy.budget_for(scope); // iws-agent snapshot the same grant after service settlement but before Agent release 2026-12-02-21-36
+        self.budget_at_service.lock().expect("service budget lock").insert(scope.to_owned(), (before, after)); // iws-agent retain both snapshots for no-double-charge assertions 2026-12-02-21-36
+        result // iws-agent preserve the actual bound-service outcome 2026-12-02-21-36
+    } // iws-agent finish bound-service invocation 2026-12-02-21-36
+} // iws-agent finish bound-service provider wrapper 2026-12-02-21-36
+
 struct RevokeBeforeTool { // iws-agent revoke only the current run before its tool reservation 2026-12-02-15-02
     policy: Arc<CapturingGrantPolicy>, // iws-agent keep revocation control outside model input 2026-12-02-15-02
 } // iws-agent finish revocation hook state 2026-12-02-15-02
@@ -318,7 +351,7 @@ fn contract() -> ToolContract { // iws-agent bind the fixture descriptor into th
 } // iws-agent finish contract helper 2026-12-02-15-02
 
 fn make_agent( // iws-agent compose a real AgentObject with an injected tool provider 2026-12-02-15-02
-    provider: Arc<GrantToolProvider>, // iws-agent share the recording provider across roots 2026-12-02-15-02
+    provider: Arc<dyn ToolProvider>, // iws-agent admit concrete and bound-service providers through the same fixture 2026-12-02-21-02
     backend: Arc<GrantBackend>, // iws-agent isolate each model transcript 2026-12-02-15-02
     audit: Arc<GrantAudit>, // iws-agent write Agent and Executor evidence to one store 2026-12-02-15-02
     declared: bool, // iws-agent select whether the descriptor is in the manifest 2026-12-02-15-02
@@ -495,6 +528,65 @@ async fn revoked_executor_grant_withholds_tool_dispatch() { // iws-agent ensure 
     assert_eq!(denied.incidence_number, Some(snapshot.id.number())); // iws-agent prevent a sibling root's grant from authorizing this call 2026-12-02-15-02
     assert_eq!(policy.inner.root_handle(snapshot.id).err(), Some(GrantFault::UnknownGrant)); // iws-agent prove failed grant commit refunds and closes the root 2026-12-02-15-41
 } // iws-agent finish revoked-grant regression 2026-12-02-15-02
+
+#[tokio::test] // iws-agent verify bound services recheck committed grants without recharging effects 2026-12-02-21-36
+async fn bound_service_rechecks_committed_agent_grant_without_recharging() { // iws-agent cover revoked denial and permitted service admission 2026-12-02-21-36
+    let audit = Arc::new(GrantAudit::default()); // iws-agent retain parent and service-boundary evidence 2026-12-02-21-36
+    let policy = CapturingGrantPolicy::new(1); // iws-agent allow exactly one Agent effect unit per root 2026-12-02-21-36
+    let service_provider = Arc::new(GrantToolProvider::new(None, None, None)); // iws-agent count target Object effects without external services 2026-12-02-21-36
+    let service = Arc::new(iws_agent_tools::ipp_node::BasicToolNode::bind_for( // iws-agent exercise the production BasicToolNode continuation 2026-12-02-21-36
+        service_provider.clone(), // iws-agent bind the target Object to a deterministic local provider 2026-12-02-21-36
+        audit.clone(), // iws-agent write target audit records to the local recorder 2026-12-02-21-36
+        Some(iws_ipp_runtime::routing::ServiceCaller::new("node".to_owned(), "assistant".to_owned())), // iws-agent bind the caller to the admitted Agent Object 2026-12-02-21-36
+    ).expect("bound service constructs")); // iws-agent require a valid local service node 2026-12-02-21-36
+    let budget_at_service = Arc::new(Mutex::new(HashMap::new())); // iws-agent compare budget before and after each grant recheck 2026-12-02-21-36
+    let provider = Arc::new(BoundServiceGrantProvider { // iws-agent install one revoked and one allowed service run 2026-12-02-21-36
+        service, // iws-agent keep the existing target node and exposure policy 2026-12-02-21-36
+        policy: policy.clone(), // iws-agent use the same Executor grant manager for both roots 2026-12-02-21-36
+        revoke_scope: Some("revoked-service".to_owned()), // iws-agent revoke only the first root after effect commit 2026-12-02-21-36
+        budget_at_service: budget_at_service.clone(), // iws-agent retain per-root before/after accounting snapshots 2026-12-02-21-36
+    }); // iws-agent finish bound-service provider fixture 2026-12-02-21-36
+    let revoked_backend = backend("revoked-service", TOOL_ID, "denial-observed"); // iws-agent continue the first turn after a proposal-local denial 2026-12-02-21-48
+    let agent = make_agent(provider.clone(), revoked_backend.clone(), audit.clone(), true, None); // iws-agent run the real Agent guardrail dispatch path 2026-12-02-21-48
+    let executor = make_executor(agent, policy.clone(), audit.clone()); // iws-agent bind the real root grant and service audit 2026-12-02-21-36
+    let (result, snapshot) = executor.execute_traced(input("turn", "revoked-service", "inspect")).await; // iws-agent revoke after tool commit and observe target admission 2026-12-02-21-36
+    assert_eq!(result.expect("service denial remains proposal-local").output["message"], "denial-observed"); // iws-agent preserve the enclosing Agent turn after denial 2026-12-02-21-36
+    let revoked_snapshot = snapshot.expect("revoked root snapshot"); // iws-agent retain the first Executor-assigned incidence 2026-12-02-21-36
+    assert!(service_provider.calls().is_empty()); // iws-agent prove the denied service Object never called its provider 2026-12-02-21-36
+    let (revoked_before, revoked_after) = budget_at_service.lock().expect("service budget lock").get("revoked-service").cloned().expect("revoked service reached"); // iws-agent inspect budget on both sides of the target recheck 2026-12-02-21-36
+    assert_eq!(revoked_before.spent, 1); // iws-agent prove the Agent effect was charged once before the service 2026-12-02-21-36
+    assert_eq!(revoked_after.spent, 1); // iws-agent prove the revoked service recheck does not charge again 2026-12-02-21-36
+    assert_eq!(revoked_after.reserved_effects, 0); // iws-agent prove no second effect reservation remains 2026-12-02-21-36
+    assert_eq!(revoked_after.active_effects, 1); // iws-agent retain the original effect lease through service settlement 2026-12-02-21-36
+    let events = audit.ipp_events(); // iws-agent inspect trusted Agent and target Executor records for the revoked root 2026-12-02-21-36
+    let denied = events.iter().find(|event| event.detail_code.as_deref() == Some("IPP_AGENT_TOOL_SERVICE_GRANT_DENIED")).expect("service grant denial evidence"); // iws-agent require the exact effect scope to be rechecked 2026-12-02-21-36
+    assert_eq!(denied.stage, AuditStage::PolicyDenied); // iws-agent distinguish revocation from target execution 2026-12-02-21-36
+    assert_eq!(denied.channel_id, TOOL_ID); // iws-agent attribute grant rejection to the target service boundary 2026-12-02-21-51
+    assert_eq!(denied.policy_evidence.as_ref().unwrap().reason_code.as_deref(), Some("revoked")); // iws-agent verify the current grant state won admission 2026-12-02-21-36
+    assert_eq!(denied.incidence_number, Some(revoked_snapshot.id.number())); // iws-agent bind the denial to this admitted root 2026-12-02-21-36
+    assert!(events.iter().any(|event| event.channel_id == TOOL_ID && event.stage == AuditStage::PolicyDenied && event.detail_code.as_deref() == Some("IPP_AGENT_TOOL_SERVICE_GRANT_DENIED") && event.incidence_number == Some(revoked_snapshot.id.number()))); // iws-agent prove the target service boundary records the same denied incidence 2026-12-02-21-36
+    assert_eq!(tool_result(&revoked_backend), r#"{"error":"tool action requires deployment permission or human approval"}"#); // iws-agent preserve the existing public denial result for this proposal 2026-12-02-21-48
+    let allowed_backend = backend("allowed-service", TOOL_ID, "allowed-final"); // iws-agent script an unchanged live grant through the same ServiceCaller 2026-12-02-21-36
+    let allowed_agent = make_agent(provider, allowed_backend.clone(), audit.clone(), true, None); // iws-agent reuse the same bound provider without changing target exposure 2026-12-02-21-36
+    let allowed_executor = make_executor(allowed_agent, policy.clone(), audit.clone()); // iws-agent admit a second independent root under the shared policy 2026-12-02-21-36
+    let (allowed_result, allowed_snapshot) = allowed_executor.execute_traced(input("turn", "allowed-service", "inspect")).await; // iws-agent confirm the exact current tool grant still permits service use 2026-12-02-21-36
+    assert_eq!(allowed_result.expect("authorized service completes").output["message"], "allowed-final"); // iws-agent preserve normal Agent completion after target execution 2026-12-02-21-36
+    let allowed_snapshot = allowed_snapshot.expect("allowed root snapshot"); // iws-agent retain the second Executor-assigned incidence 2026-12-02-21-36
+    let (allowed_before, allowed_after) = budget_at_service.lock().expect("service budget lock").get("allowed-service").cloned().expect("allowed service reached"); // iws-agent inspect budget on both sides of successful admission 2026-12-02-21-36
+    assert_eq!(allowed_before.spent, 1); // iws-agent prove the Agent effect was charged exactly once 2026-12-02-21-36
+    assert_eq!(allowed_after.spent, 1); // iws-agent prove successful service recheck does not reset or charge the budget 2026-12-02-21-36
+    assert_eq!(allowed_after.reserved_effects, 0); // iws-agent prove successful admission leaves no duplicate reservation 2026-12-02-21-36
+    assert_eq!(allowed_after.active_effects, 1); // iws-agent retain the same single effect lease through target settlement 2026-12-02-21-36
+    assert_eq!(service_provider.calls().len(), 1); // iws-agent prove only the permitted target Object ran 2026-12-02-21-36
+    assert_eq!(service_provider.calls()[0].0, "allowed-service"); // iws-agent prove the revoked root did not reach target execution 2026-12-02-21-36
+    let allowed_events = audit.ipp_events(); // iws-agent inspect the successful root's service grant evidence 2026-12-02-21-36
+    let allowed_event = allowed_events.iter().find(|event| event.detail_code.as_deref() == Some("IPP_AGENT_TOOL_SERVICE_GRANT_ALLOWED") && event.incidence_number == Some(allowed_snapshot.id.number())).expect("bound-service allow evidence"); // iws-agent retain the exact scope at the successful service boundary 2026-12-02-21-36
+    assert_eq!(allowed_event.channel_id, TOOL_ID); // iws-agent attribute successful grant evidence to the target service 2026-12-02-21-51
+    assert_eq!(allowed_event.policy_evidence.as_ref().unwrap().decision, GrantDecision::Allowed); // iws-agent verify the grant remained valid through final admission 2026-12-02-21-36
+    assert_ne!(revoked_snapshot.id.number(), allowed_snapshot.id.number()); // iws-agent keep both service outcomes isolated by incidence 2026-12-02-21-36
+    assert_eq!(policy.inner.root_handle(revoked_snapshot.id).err(), Some(GrantFault::UnknownGrant)); // iws-agent release the revoked root after denial settlement 2026-12-02-21-36
+    assert_eq!(policy.inner.root_handle(allowed_snapshot.id).err(), Some(GrantFault::UnknownGrant)); // iws-agent release the allowed root after provider settlement 2026-12-02-21-36
+} // iws-agent finish bound-service grant recheck regression 2026-12-02-21-36
 
 #[tokio::test] // iws-agent verify cancellation while grant evidence is persisted 2026-12-02-15-02
 async fn cancellation_during_grant_audit_releases_uncommitted_effect() { // iws-agent withhold a provider call when cancellation wins final admission 2026-12-02-15-02

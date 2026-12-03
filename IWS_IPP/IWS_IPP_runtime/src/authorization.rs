@@ -835,6 +835,19 @@ impl EffectReservation { // iws-ipp enforce branch-scoped grants, budgets and po
         ) // iws-ipp finish the effect denial evidence 2026-12-02-15-02
     } // iws-ipp finish the reserved effect denial accessor 2026-12-02-15-02
 
+    pub(crate) fn recheck_committed(&self) -> Result<(), GrantFault> { // iws-ipp revalidate committed effects without charging their budget twice 2026-12-02-21-02
+        if !self.committed { // iws-ipp require an existing committed effect lease for service use 2026-12-02-21-02
+            return Err(GrantFault::InvalidGrant); // iws-ipp reject uncommitted reservation tokens 2026-12-02-21-02
+        } // iws-ipp finish committed-effect state check 2026-12-02-21-02
+        let shared = self.state.upgrade().ok_or(GrantFault::Unavailable)?; // iws-ipp require the original live grant manager 2026-12-02-21-02
+        let state = shared.lock().map_err(|_| GrantFault::Unavailable)?; // iws-ipp serialize recheck with revocation and expiry state 2026-12-02-21-02
+        let chain = ancestor_chain(&state, self.grant_id)?; // iws-ipp resolve the original grant lineage 2026-12-02-21-02
+        if chain != self.chain { // iws-ipp reject changed or foreign grant ancestry 2026-12-02-21-02
+            return Err(GrantFault::UnknownGrant); // iws-ipp fail closed when the saved grant chain no longer matches 2026-12-02-21-02
+        } // iws-ipp finish original grant-chain validation 2026-12-02-21-02
+        check_request_on_chain(&state, &chain, &self.local_policy, &self.request, Instant::now()) // iws-ipp recheck live scope, revocation, expiry, and limits without reserving more budget 2026-12-02-21-02
+    } // iws-ipp finish committed effect authorization recheck 2026-12-02-21-02
+
     pub fn commit(&mut self) -> Result<(), GrantFault> { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
         if self.committed { // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27
             return Err(GrantFault::InvalidGrant); // iws-ipp enforce branch-scoped grants, budgets and policy evidence 2026-12-02-12-27

@@ -1,3 +1,5 @@
+use std::future::Future; // iws-ipp scope committed Agent effect authority to the tool future 2026-12-02-21-02
+use std::sync::Arc; // iws-ipp share the committed effect lease with bound-service admission 2026-12-02-21-02
 use std::time::{SystemTime, UNIX_EPOCH}; // iws-ipp timestamp scoped Agent effect decisions 2026-12-02-15-02
 
 use sha2::{Digest, Sha256}; // iws-ipp derive content-free effect event identities 2026-12-02-15-02
@@ -7,7 +9,7 @@ use crate::authorization::{ // iws-ipp build Executor-owned tool authorization r
     GrantDecisionEvidence, GrantFault, GrantOperation, ResourcePath, // iws-ipp retain structured scope and terminal grant evidence 2026-12-02-15-02
 }; // iws-ipp finish scoped authorization imports 2026-12-02-15-02
 use crate::executor::{ACTIVE_OBJECT_CALL, ActiveObjectCall}; // iws-ipp read only the current trusted Executor call 2026-12-02-15-02
-use crate::ports::{AuditEvent, AuditStage, PolicyFault}; // iws-ipp persist grant decisions through the existing audit port 2026-12-02-15-02
+use crate::ports::{AuditEvent, AuditStage, AuditStore, PolicyFault}; // iws-ipp persist grant decisions at Agent and target service boundaries 2026-12-02-21-51
 
 pub struct ActiveAgentToolEffect { // iws-ipp pin an effect reservation until local provider settlement 2026-12-02-15-02
     active: ActiveObjectCall, // iws-ipp retain the Executor-owned admission binding 2026-12-02-15-02
@@ -39,7 +41,96 @@ impl ActiveAgentToolEffect { // iws-ipp revalidate the bound grant immediately b
             } // iws-ipp finish rejected effect commit 2026-12-02-15-02
         } // iws-ipp finish final grant check 2026-12-02-15-02
     } // iws-ipp finish ActiveAgentToolEffect::commit 2026-12-02-15-02
+
+    pub(crate) async fn authorize_bound_service( // iws-ipp recheck the committed tool scope at each trusted service boundary 2026-12-02-21-51
+        &self, // iws-ipp retain the original committed Agent effect 2026-12-02-21-51
+        context: &crate::records::InvocationContext, // iws-ipp attribute evidence to the exact target service invocation 2026-12-02-21-51
+        audit: Arc<dyn AuditStore>, // iws-ipp append through the target Executor's audit boundary 2026-12-02-21-51
+    ) -> Result<(), PolicyFault> { // iws-ipp preserve typed service-admission failures 2026-12-02-21-51
+        if let Err(fault) = self.reservation.recheck_committed() { // iws-ipp reject a grant revoked or expired before service admission 2026-12-02-21-02
+            return self.reject_bound_service(fault, context, audit).await; // iws-ipp persist the denial before target Object invocation 2026-12-02-21-51
+        } // iws-ipp finish initial bound-service grant check 2026-12-02-21-02
+        self.append_bound_service_policy_event( // iws-ipp audit the exact tool grant at the target service boundary 2026-12-02-21-51
+            context, // iws-ipp bind the decision to this service invocation, not only its Agent parent 2026-12-02-21-51
+            Arc::clone(&audit), // iws-ipp preserve the target audit port for the final denial check 2026-12-02-21-51
+            AuditStage::PolicyAllowed, // iws-ipp distinguish service grant evidence from execution results 2026-12-02-21-51
+            "IPP_AGENT_TOOL_SERVICE_GRANT_ALLOWED", // iws-ipp use a bounded service-boundary decision code 2026-12-02-21-51
+            Some(self.reservation.allowed_evidence()), // iws-ipp retain the exact committed resource and branch 2026-12-02-21-51
+        ) // iws-ipp finish bound-service allow evidence 2026-12-02-21-51
+        .await?; // iws-ipp require target audit persistence before the final live check 2026-12-02-21-51
+        match self.reservation.recheck_committed() { // iws-ipp close the audit-await race before Object invocation 2026-12-02-21-02
+            Ok(()) => Ok(()), // iws-ipp admit only while the same committed scope remains current 2026-12-02-21-02
+            Err(fault) => self.reject_bound_service(fault, context, audit).await, // iws-ipp reject changes that win during audit persistence 2026-12-02-21-51
+        } // iws-ipp finish final bound-service grant check 2026-12-02-21-02
+    } // iws-ipp finish bound-service authorization check 2026-12-02-21-02
+
+    async fn reject_bound_service( // iws-ipp record and return a failed service-boundary recheck 2026-12-02-21-51
+        &self, // iws-ipp retain the exact committed effect lease 2026-12-02-21-51
+        fault: GrantFault, // iws-ipp preserve the current grant failure 2026-12-02-21-51
+        context: &crate::records::InvocationContext, // iws-ipp identify the target service invocation 2026-12-02-21-51
+        audit: Arc<dyn AuditStore>, // iws-ipp record denial on the target's audit boundary 2026-12-02-21-51
+    ) -> Result<(), PolicyFault> { // iws-ipp fail closed on denied service admission 2026-12-02-21-51
+        let evidence = self.reservation.denied_evidence(fault); // iws-ipp preserve the exact scope and grant-failure reason 2026-12-02-21-02
+        self.append_bound_service_policy_event( // iws-ipp require target-bound denial evidence before Object execution is withheld 2026-12-02-21-51
+            context, // iws-ipp identify the exact target service invocation 2026-12-02-21-51
+            audit, // iws-ipp preserve the target Executor's audit ownership 2026-12-02-21-51
+            AuditStage::PolicyDenied, // iws-ipp classify the failed service grant recheck 2026-12-02-21-51
+            "IPP_AGENT_TOOL_SERVICE_GRANT_DENIED", // iws-ipp use a bounded service-boundary denial code 2026-12-02-21-51
+            Some(evidence.clone()), // iws-ipp retain the structured denial evidence 2026-12-02-21-51
+        ) // iws-ipp finish bound-service denial evidence 2026-12-02-21-51
+        .await?; // iws-ipp fail closed if the denial cannot be persisted 2026-12-02-21-51
+        if fault == GrantFault::Unavailable { // iws-ipp distinguish policy-state failure from ordinary denial 2026-12-02-21-02
+            Err(PolicyFault::Unavailable) // iws-ipp preserve the unavailable grant-service outcome 2026-12-02-21-02
+        } else { // iws-ipp retain an auditable typed denial for revoked or expired grants 2026-12-02-21-02
+            Err(PolicyFault::GrantDenied(evidence)) // iws-ipp prevent target invocation under a stale grant 2026-12-02-21-02
+        } // iws-ipp finish bound-service grant-fault mapping 2026-12-02-21-02
+    } // iws-ipp finish bound-service denial handling 2026-12-02-21-02
+
+    async fn append_bound_service_policy_event( // iws-ipp bind decision evidence to each unique target service invocation 2026-12-02-21-51
+        &self, // iws-ipp retain the original Agent effect lease and proposal identity 2026-12-02-21-51
+        context: &crate::records::InvocationContext, // iws-ipp use target-owned source qualifiers and invocation ID 2026-12-02-21-51
+        audit: Arc<dyn AuditStore>, // iws-ipp append to the target Executor's audit store 2026-12-02-21-51
+        stage: AuditStage, // iws-ipp distinguish current allow and denial decisions 2026-12-02-21-51
+        detail_code: &str, // iws-ipp keep the decision code bounded and stable 2026-12-02-21-51
+        evidence: Option<GrantDecisionEvidence>, // iws-ipp preserve the immutable Agent tool scope 2026-12-02-21-51
+    ) -> Result<(), PolicyFault> { // iws-ipp propagate audit unavailability before target execution 2026-12-02-21-51
+        let mut active = self.active.clone(); // iws-ipp retain the Executor-assigned incidence and deadline 2026-12-02-21-51
+        active.node = context.node_id.clone(); // iws-ipp attribute the policy event to the bound target node 2026-12-02-21-51
+        active.channel = context.channel_id.clone(); // iws-ipp attribute the policy event to the bound target channel 2026-12-02-21-51
+        active.context = context.clone(); // iws-ipp bind event identity to the target invocation and correlation 2026-12-02-21-51
+        active.audit = audit; // iws-ipp use the target Executor's append-only audit port 2026-12-02-21-51
+        append_policy_event( // iws-ipp reuse bounded policy event encoding with target-owned identity 2026-12-02-21-51
+            &active, // iws-ipp preserve the saved incidence and inherited deadline 2026-12-02-21-51
+            &self.tool_call_id, // iws-ipp correlate the Agent effect that authorized this service 2026-12-02-21-51
+            &self.arguments_digest, // iws-ipp store only the validated Agent argument digest 2026-12-02-21-51
+            stage, // iws-ipp persist the current grant decision at the service boundary 2026-12-02-21-51
+            detail_code, // iws-ipp distinguish the service grant outcome 2026-12-02-21-51
+            evidence, // iws-ipp retain the exact authorized resource and reason 2026-12-02-21-51
+        ) // iws-ipp finish target-bound policy event encoding 2026-12-02-21-51
+        .await // iws-ipp require target audit persistence before Object processing 2026-12-02-21-51
+    } // iws-ipp finish target-bound service policy evidence 2026-12-02-21-51
 } // iws-ipp finish the held tool effect API 2026-12-02-15-02
+
+tokio::task_local! { // iws-ipp keep the active effect scope on the trusted Agent provider future 2026-12-02-21-02
+    static ACTIVE_AGENT_TOOL_EFFECT: Arc<ActiveAgentToolEffect>; // iws-ipp expose no tool authority through Agent payload or prompt 2026-12-02-21-02
+} // iws-ipp finish task-local service authorization binding 2026-12-02-21-02
+
+pub async fn with_active_agent_tool_effect<F>( // iws-ipp bind the committed effect lease around provider execution 2026-12-02-21-02
+    effect: Option<Arc<ActiveAgentToolEffect>>, // iws-ipp preserve legacy providers without synthetic grant state 2026-12-02-21-02
+    future: F, // iws-ipp scope the exact future that may enter a bound service 2026-12-02-21-02
+) -> F::Output // iws-ipp return the provider's original result type 2026-12-02-21-02
+where // iws-ipp constrain the scoped provider future 2026-12-02-21-02
+    F: Future, // iws-ipp avoid imposing new provider or runtime traits 2026-12-02-21-02
+{ // iws-ipp begin task-local effect scope 2026-12-02-21-02
+    match effect { // iws-ipp retain compatibility when no grant-aware effect was reserved 2026-12-02-21-02
+        Some(effect) => ACTIVE_AGENT_TOOL_EFFECT.scope(effect, future).await, // iws-ipp make the opaque committed lease available only inside this tool call 2026-12-02-21-02
+        None => future.await, // iws-ipp preserve existing legacy PolicyGuard behavior 2026-12-02-21-02
+    } // iws-ipp finish scoped provider future 2026-12-02-21-02
+} // iws-ipp finish active Agent effect scope helper 2026-12-02-21-02
+
+pub(crate) fn current_active_agent_tool_effect() -> Option<Arc<ActiveAgentToolEffect>> { // iws-ipp transfer only the current tool lease into a bound Executor continuation 2026-12-02-21-02
+    ACTIVE_AGENT_TOOL_EFFECT.try_with(Arc::clone).ok() // iws-ipp reject caller-selected or absent service authority by construction 2026-12-02-21-02
+} // iws-ipp finish trusted service lease lookup 2026-12-02-21-02
 
 pub async fn reserve_active_agent_tool_effect( // iws-ipp resolve Agent tool authority from the Executor task local 2026-12-02-15-02
     tool_call_id: &str, // iws-ipp bind the reservation to the validated proposal identity 2026-12-02-15-02

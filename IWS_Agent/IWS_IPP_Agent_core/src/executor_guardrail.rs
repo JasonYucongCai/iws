@@ -956,13 +956,17 @@ impl ToolRouting<'_> {
                 } // iws-agent finish grant-fault mapping 2026-12-02-15-02
             } // iws-agent finish grant commit check 2026-12-02-15-02
         } // iws-agent keep no synthetic reservation for legacy guards 2026-12-02-15-02
-        let effect_guard = active_effect; // iws-agent retain the committed effect through provider settlement 2026-12-02-15-02
+        let effect_guard = active_effect.map(Arc::new); // iws-agent retain the committed effect through provider settlement 2026-12-02-15-02 // iws-agent share its opaque lease with the bound-service task scope 2026-12-02-21-02
+        let provider_effect = effect_guard.clone(); // iws-agent keep the terminal lease alive after the scoped future returns 2026-12-02-21-02
         let tools = self.tools;
         let scope = self.scope;
         let tool_id = call.tool_id.clone();
         let arguments = call.arguments;
         let provider_result = catch_unwind_future(move || async move {
-            tools.invoke_in(scope, &tool_id, arguments).await
+            iws_ipp_runtime::agent_effect::with_active_agent_tool_effect( // iws-agent bind the committed tool grant to trusted service continuations 2026-12-02-21-02
+                provider_effect, // iws-agent expose only the current Agent tool lease 2026-12-02-21-02
+                tools.invoke_in(scope, &tool_id, arguments), // iws-agent keep the existing provider contract and target scope 2026-12-02-21-02
+            ).await // iws-agent finish grant-scoped provider execution 2026-12-02-21-02
         })
         .await;
         let (result, is_error) = match provider_result {
