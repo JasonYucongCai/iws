@@ -413,4 +413,154 @@ mod tests {
             _ => false, // iws-agent reject missing or unrecognized test correlations 2026-12-02-20-08
         })); // iws-agent finish exact service audit ownership assertion 2026-12-02-20-08
     } // iws-agent finish out-of-order bound-service regression 2026-12-02-19-52
+
+    struct LateResultProvider { // iws-agent model target work completing after a local waiter is cancelled 2026-12-02-22-10
+        descriptors: Vec<ToolDescriptor>, // iws-agent bind one deterministic service contract 2026-12-02-22-10
+        entered: tokio::sync::mpsc::UnboundedSender<String>, // iws-agent signal each admitted service operation 2026-12-02-22-10
+        completed: tokio::sync::mpsc::UnboundedSender<(String, bool)>, // iws-agent report whether a result still had a local receiver 2026-12-02-22-10
+        release_a: Arc<tokio::sync::Notify>, // iws-agent hold A's simulated target completion after cancellation 2026-12-02-22-10
+        release_b: Arc<tokio::sync::Notify>, // iws-agent keep B pending while A's late result arrives 2026-12-02-22-10
+    } // iws-agent finish the controlled late-result provider 2026-12-02-22-10
+
+    #[async_trait] // iws-agent simulate target completion independently from its local waiter 2026-12-02-22-10
+    impl ToolProvider for LateResultProvider { // iws-agent exercise the bound ServiceCaller path without network access 2026-12-02-22-10
+        fn descriptors(&self) -> &[ToolDescriptor] { &self.descriptors } // iws-agent expose the fixed tool contract 2026-12-02-22-10
+        fn is_enabled(&self, id: &str) -> bool { id != "disabled" } // iws-agent retain default enabled-tool behavior 2026-12-02-22-10
+        async fn invoke(&self, id: &str, request: Value) -> Result<Value, ToolFault> { // iws-agent separate local cancellation from detached target completion 2026-12-02-22-10
+            if id != "lookup" { return Err(ToolFault::NotFound); } // iws-agent reject calls outside the declared service tool 2026-12-02-22-10
+            let run = request["run"].as_str().ok_or(ToolFault::InvalidRequest)?.to_owned(); // iws-agent retain the test-only result owner 2026-12-02-22-10
+            let release = match run.as_str() { // iws-agent select a distinct target-completion gate for each root 2026-12-02-22-10
+                "A" => self.release_a.clone(), // iws-agent keep A's remote-like result pending after cancellation 2026-12-02-22-10
+                "B" => self.release_b.clone(), // iws-agent hold B's result until A's late result is discarded 2026-12-02-22-10
+                _ => return Err(ToolFault::InvalidRequest), // iws-agent reject unknown fixture identities 2026-12-02-22-10
+            }; // iws-agent finish the per-root completion gate selection 2026-12-02-22-10
+            let (result_tx, result_rx) = tokio::sync::oneshot::channel(); // iws-agent keep each local result receiver request-owned 2026-12-02-22-10
+            let completed = self.completed.clone(); // iws-agent observe target completion independently of the caller 2026-12-02-22-10
+            let remote_run = run.clone(); // iws-agent retain the result owner after the provider future is dropped 2026-12-02-22-10
+            tokio::spawn(async move { // iws-agent let simulated target work outlive local request cancellation 2026-12-02-22-10
+                release.notified().await; // iws-agent hold the target result until the deterministic test releases it 2026-12-02-22-10
+                let delivered = result_tx.send(json!({"run": remote_run.clone()})).is_ok(); // iws-agent detect that a late result has no cancelled request receiver 2026-12-02-22-10
+                completed.send((remote_run, delivered)).expect("test completion receiver remains active"); // iws-agent report target completion separately from local settlement 2026-12-02-22-10
+            }); // iws-agent detach only the simulated target completion task 2026-12-02-22-10
+            self.entered.send(run).expect("test admission receiver remains active"); // iws-agent let the test cancel only after the result waiter exists 2026-12-02-22-10
+            result_rx.await.map_err(|_| ToolFault::ExecutionFailed) // iws-agent surface only a result delivered to its original waiter 2026-12-02-22-10
+        } // iws-agent finish the provider's request-owned result wait 2026-12-02-22-10
+    } // iws-agent finish the deterministic late-result provider 2026-12-02-22-10
+
+    #[tokio::test] // iws-agent verify cancelled bound-service waiters reject late results from sibling roots 2026-12-02-22-10
+    async fn cancelled_bound_service_wait_drops_late_result_without_resuming_sibling() { // iws-agent keep local cancellation separate from detached target completion 2026-12-02-22-10
+        let (entered_tx, mut entered) = tokio::sync::mpsc::unbounded_channel(); // iws-agent observe bound-service admission before cancellation 2026-12-02-22-10
+        let (completed_tx, mut completed) = tokio::sync::mpsc::unbounded_channel(); // iws-agent observe target completion and local result delivery separately 2026-12-02-22-10
+        let release_a = Arc::new(tokio::sync::Notify::new()); // iws-agent leave A's simulated target result outstanding 2026-12-02-22-10
+        let release_b = Arc::new(tokio::sync::Notify::new()); // iws-agent keep B's own service result pending 2026-12-02-22-10
+        let provider = Arc::new(LateResultProvider { // iws-agent share one local provider between concurrent roots 2026-12-02-22-10
+            descriptors: vec![ToolDescriptor { // iws-agent bind the service result to its declared tool 2026-12-02-22-10
+                tool_id: "lookup".into(), // iws-agent use the exact bound service tool ID 2026-12-02-22-10
+                version: "1".into(), // iws-agent retain the fixture descriptor version 2026-12-02-22-10
+                description: "Fixture".into(), // iws-agent keep the service description local 2026-12-02-22-10
+                request_schema: json!({"type":"object"}), // iws-agent accept bounded structured fixture arguments 2026-12-02-22-10
+                result_schema: json!({"type":"object"}), // iws-agent validate structured fixture results 2026-12-02-22-10
+                authority_scope: "fixture".into(), // iws-agent retain the existing test-only authority scope 2026-12-02-22-10
+                replay_policy: ReplayPolicy::Idempotent, // iws-agent avoid asserting remote replay guarantees 2026-12-02-22-10
+            }], // iws-agent finish the single-service descriptor catalog 2026-12-02-22-10
+            entered: entered_tx, // iws-agent install the deterministic admission signal 2026-12-02-22-10
+            completed: completed_tx, // iws-agent install the detached completion signal 2026-12-02-22-10
+            release_a: release_a.clone(), // iws-agent share A's target result gate 2026-12-02-22-10
+            release_b: release_b.clone(), // iws-agent share B's target result gate 2026-12-02-22-10
+        }); // iws-agent finish the isolated provider fixture 2026-12-02-22-10
+        let audit = Arc::new(RecordingAudit::default()); // iws-agent retain audit identity evidence for both boundaries 2026-12-02-22-10
+        let tool = Arc::new(BasicToolNode::bind_for( // iws-agent construct the normal guarded service node 2026-12-02-22-10
+            provider.clone(), // iws-agent use only the deterministic local provider 2026-12-02-22-10
+            audit.clone(), // iws-agent share the recording audit store across Executors 2026-12-02-22-10
+            Some(ServiceCaller::new("iws-agent-basic-tools".into(), "invoke".into())), // iws-agent bind trusted continuation to the active parent Object 2026-12-02-22-10
+        ).unwrap()); // iws-agent require successful service-node construction 2026-12-02-22-10
+        let parent = RuntimeNode::bind_local( // iws-agent admit both requests through the same root Executor 2026-12-02-22-10
+            DECLARATION, // iws-agent use the existing single-channel Agent declaration 2026-12-02-22-10
+            "iws-agent-basic-tools", // iws-agent bind the declared root node identity 2026-12-02-22-10
+            "invoke", // iws-agent bind the root channel that calls the service 2026-12-02-22-10
+            ChannelBinding { // iws-agent install the guarded forwarding Object 2026-12-02-22-10
+                object: Arc::new(ConcurrentParent(tool)), // iws-agent route each root's own business request through ServiceCaller 2026-12-02-22-10
+                policy: Arc::new(LocalToolPolicy { // iws-agent retain the existing root invocation policy 2026-12-02-22-10
+                    provider: provider.clone(), // iws-agent query current local tool availability 2026-12-02-22-10
+                    tool_id: "invoke".into(), // iws-agent bind authorization to the root channel 2026-12-02-22-10
+                    origin: InputOrigin::Local, // iws-agent admit only local roots in this fixture 2026-12-02-22-10
+                }), // iws-agent finish root policy construction 2026-12-02-22-10
+            }, // iws-agent finish the root channel binding 2026-12-02-22-10
+            audit.clone(), // iws-agent keep append-only evidence shared across both roots 2026-12-02-22-10
+            Duration::from_secs(5), // iws-agent bound each parent request with a finite inherited deadline 2026-12-02-22-10
+        ).unwrap(); // iws-agent require the deterministic root Executor 2026-12-02-22-10
+        let input = |run: &str| iws_ipp_runtime::records::InvocationInput { // iws-agent create colliding local request IDs for separate roots 2026-12-02-22-10
+            context: InvocationContext { // iws-agent keep the caller-supplied context identical across roots 2026-12-02-22-10
+                node_id: "iws-agent-basic-tools".into(), // iws-agent target the same bound node 2026-12-02-22-10
+                channel_id: "invoke".into(), // iws-agent target the same bound channel 2026-12-02-22-10
+                invocation_id: "same-local-id".into(), // iws-agent intentionally reuse a non-authoritative invocation label 2026-12-02-22-10
+                correlation_id: Some("same-correlation".into()), // iws-agent intentionally reuse a non-authoritative correlation label 2026-12-02-22-10
+                source: InputOrigin::Local, // iws-agent distinguish the root activation origin 2026-12-02-22-10
+                source_node_id: None, // iws-agent omit caller-claimed source-node identity 2026-12-02-22-10
+                source_channel_id: None, // iws-agent omit caller-claimed source-channel identity 2026-12-02-22-10
+                edge_id: None, // iws-agent keep the direct root outside declared internal-edge delivery 2026-12-02-22-10
+            }, // iws-agent finish root request context 2026-12-02-22-10
+            payload: json!({"tool_id":"lookup","arguments":{"run":run}}), // iws-agent pass only the declared service request to the Object 2026-12-02-22-10
+            expected_digest: None, // iws-agent preserve the Executor's normal local digest handling 2026-12-02-22-10
+        }; // iws-agent finish the root request fixture 2026-12-02-22-10
+        let executor_a = parent.executor("invoke").unwrap(); // iws-agent retain the root Executor for A 2026-12-02-22-10
+        let task_a = tokio::spawn(async move { executor_a.execute_traced(input("A")).await }); // iws-agent start A's bound service request 2026-12-02-22-10
+        assert_eq!( // iws-agent require A's provider waiter to be installed before cancellation 2026-12-02-22-10
+            tokio::time::timeout(Duration::from_secs(2), entered.recv()).await.unwrap(), // iws-agent bound the service-admission wait 2026-12-02-22-10
+            Some("A".to_owned()), // iws-agent identify A as the first pending root 2026-12-02-22-10
+        ); // iws-agent finish A's service-admission assertion 2026-12-02-22-10
+        task_a.abort(); // iws-agent cancel only A's local root future 2026-12-02-22-10
+        let cancellation = match tokio::time::timeout(Duration::from_secs(2), task_a).await { // iws-agent wait for local future-drop settlement 2026-12-02-22-10
+            Ok(Err(error)) => error, // iws-agent retain Tokio's explicit local-cancellation outcome 2026-12-02-22-10
+            Ok(Ok(_)) => panic!("cancelled root unexpectedly returned"), // iws-agent reject a fabricated successful local result 2026-12-02-22-10
+            Err(_) => panic!("cancelled root did not settle locally"), // iws-agent keep test cancellation bounded 2026-12-02-22-10
+        }; // iws-agent finish local cancellation observation 2026-12-02-22-10
+        assert!(cancellation.is_cancelled()); // iws-agent distinguish local cancellation from target completion 2026-12-02-22-10
+        let executor_b = parent.executor("invoke").unwrap(); // iws-agent retain the independent root Executor for B 2026-12-02-22-10
+        let task_b = tokio::spawn(async move { executor_b.execute_traced(input("B")).await }); // iws-agent start B while A's target work remains pending 2026-12-02-22-10
+        assert_eq!( // iws-agent require B's own service waiter to be active 2026-12-02-22-10
+            tokio::time::timeout(Duration::from_secs(2), entered.recv()).await.unwrap(), // iws-agent bound B's service-admission wait 2026-12-02-22-10
+            Some("B".to_owned()), // iws-agent identify B as a separate pending root 2026-12-02-22-10
+        ); // iws-agent finish B's service-admission assertion 2026-12-02-22-10
+        release_a.notify_one(); // iws-agent deliver A's simulated target result only after B starts 2026-12-02-22-10
+        let remote_a = tokio::time::timeout(Duration::from_secs(2), completed.recv()).await; // iws-agent wait for target-side completion independently of the cancelled request 2026-12-02-22-10
+        let (remote_run_a, delivered_a) = match remote_a { // iws-agent inspect whether A's late result reached any local waiter 2026-12-02-22-10
+            Ok(Some(value)) => value, // iws-agent retain A's detached target completion evidence 2026-12-02-22-10
+            Ok(None) => panic!("target completion signal closed"), // iws-agent fail explicitly if local fixture evidence is lost 2026-12-02-22-10
+            Err(_) => panic!("target completion did not arrive"), // iws-agent bound the late-result wait 2026-12-02-22-10
+        }; // iws-agent finish A's target completion observation 2026-12-02-22-10
+        assert_eq!(remote_run_a, "A"); // iws-agent prove the late result still belongs to A 2026-12-02-22-10
+        assert!(!delivered_a); // iws-agent prove the cancelled local receiver cannot accept A's late result 2026-12-02-22-10
+        assert!(!task_b.is_finished()); // iws-agent prove A's late completion did not resume B 2026-12-02-22-10
+        release_b.notify_one(); // iws-agent release only B's own bound-service result 2026-12-02-22-10
+        let remote_b = tokio::time::timeout(Duration::from_secs(2), completed.recv()).await; // iws-agent wait for B's distinct target completion 2026-12-02-22-10
+        let (remote_run_b, delivered_b) = match remote_b { // iws-agent inspect B's original request-owned receiver 2026-12-02-22-10
+            Ok(Some(value)) => value, // iws-agent retain B's target completion evidence 2026-12-02-22-10
+            Ok(None) => panic!("target completion signal closed"), // iws-agent fail explicitly if local fixture evidence is lost 2026-12-02-22-10
+            Err(_) => panic!("target completion did not arrive"), // iws-agent bound B's completion wait 2026-12-02-22-10
+        }; // iws-agent finish B's target completion observation 2026-12-02-22-10
+        assert_eq!(remote_run_b, "B"); // iws-agent prove B's target result retains its own identity 2026-12-02-22-10
+        assert!(delivered_b); // iws-agent prove B's active local receiver accepts only B's result 2026-12-02-22-10
+        let (result_b, trace_b) = match tokio::time::timeout(Duration::from_secs(2), task_b).await { // iws-agent settle B only after its own target result 2026-12-02-22-10
+            Ok(Ok(value)) => value, // iws-agent retain B's guarded execution and trace 2026-12-02-22-10
+            Ok(Err(error)) => panic!("B root failed: {error}"), // iws-agent expose an unexpected B execution failure 2026-12-02-22-10
+            Err(_) => panic!("B root did not settle"), // iws-agent keep sibling settlement bounded 2026-12-02-22-10
+        }; // iws-agent finish B's local settlement observation 2026-12-02-22-10
+        let output_b = match result_b { // iws-agent inspect B's own returned business result 2026-12-02-22-10
+            Ok(result) => result.output, // iws-agent retain the successful B result 2026-12-02-22-10
+            Err(error) => panic!("B service failed: {error}"), // iws-agent expose an unexpected service failure 2026-12-02-22-10
+        }; // iws-agent finish B's result extraction 2026-12-02-22-10
+        assert_eq!(output_b, json!({"result":{"run":"B"}})); // iws-agent prove B receives only B's service result 2026-12-02-22-10
+        let incidence_b = trace_b.expect("B root must retain its admitted incidence").id.number(); // iws-agent retain B's Executor-assigned root identity 2026-12-02-22-10
+        let events = audit.0.lock().unwrap(); // iws-agent inspect target settlement evidence after both paths resolve 2026-12-02-22-10
+        let service_events: Vec<_> = events.iter().filter(|event| event.channel_id == "lookup").collect(); // iws-agent isolate service-side events from the shared audit 2026-12-02-22-10
+        assert!(service_events.iter().any(|event| event.correlation_id.as_deref() == Some("B") // iws-agent find B's completed target-side audit entry 2026-12-02-22-10
+            && event.incidence_number == Some(incidence_b))); // iws-agent match target audit identity to B's returned root trace 2026-12-02-22-10
+        assert!(service_events.iter().filter(|event| event.correlation_id.as_deref() == Some("B")) // iws-agent inspect all retained records for B's completed service call 2026-12-02-22-10
+            .all(|event| event.incidence_number == Some(incidence_b))); // iws-agent keep B's settlement evidence within B's root 2026-12-02-22-10
+        assert!(!service_events.iter().any(|event| event.correlation_id.as_deref() == Some("A") // iws-agent distinguish target admission from target-side execution completion 2026-12-02-22-10
+            && event.stage == iws_ipp_runtime::ports::AuditStage::PreparedForDispatch)); // iws-agent do not fabricate target completion after A's local waiter is cancelled 2026-12-02-22-10
+        assert!(service_events.iter().any(|event| event.correlation_id.as_deref() == Some("B") // iws-agent require B's successful target result to reach the Executor 2026-12-02-22-10
+            && event.stage == iws_ipp_runtime::ports::AuditStage::PreparedForDispatch)); // iws-agent retain the observed completion boundary for B only 2026-12-02-22-10
+    } // iws-agent finish local-cancellation and late-result isolation regression 2026-12-02-22-10
 }
