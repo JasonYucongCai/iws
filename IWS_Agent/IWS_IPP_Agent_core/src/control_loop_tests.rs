@@ -6971,6 +6971,7 @@ async fn cancellation_after_started_notification_prevents_tool_dispatch() { // i
         tool_id: "memory_read".to_owned(), // iws-agent select the manifested read tool 2026-12-03-12-50
         arguments: json!({"key": "pending"}), // iws-agent use bounded fixture arguments 2026-12-03-12-50
     }]]); // iws-agent finish the scripted tool-call batch 2026-12-03-12-50
+    let backend = Arc::new(backend); // iws-agent share the same scripted backend with the audited task 2026-12-03-13-49
     let control = TurnControl::default(); // iws-agent create a private control for this run 2026-12-03-12-50
     let invocations = Arc::new(Mutex::new(Vec::new())); // iws-agent record every provider dispatch 2026-12-03-12-50
     let tools = Arc::new(RecordingDenyToolProvider { // iws-agent make any unexpected dispatch observable 2026-12-03-12-50
@@ -6984,19 +6985,29 @@ async fn cancellation_after_started_notification_prevents_tool_dispatch() { // i
     }); // iws-agent finish deterministic observer setup 2026-12-03-12-50
     let started_observer: Arc<dyn TurnObserver> = observer.clone(); // iws-agent install the observer at the real Agent boundary 2026-12-03-12-50
 
-    let error = TURN_OBSERVER // iws-agent scope the Stop callback to this invocation 2026-12-03-12-50
-        .scope( // iws-agent run with the cancellation observer installed 2026-12-03-12-50
-            started_observer, // iws-agent supply the observer that cancels at Started 2026-12-03-12-50
-            runtime.run(request, &manifest, &backend, "session", control.clone()), // iws-agent execute one bounded local turn 2026-12-03-12-50
-        ) // iws-agent finish observer scoping 2026-12-03-12-50
-        .await // iws-agent await local turn settlement 2026-12-03-12-50
-        .expect_err("Stop after Started must prevent provider dispatch"); // iws-agent require the accepted cancellation result 2026-12-03-12-50
+    let audit = Arc::new(RecordingToolAuditStore::default()); // iws-agent verify the terminal pre-dispatch audit 2026-12-03-13-49
+    let outcome = spawn_observer_turn( // iws-agent run the same cancellation scenario with audit enabled 2026-12-03-13-49
+        runtime, // iws-agent retain the normal guarded Agent runtime 2026-12-03-13-49
+        manifest, // iws-agent use the validated fixture manifest 2026-12-03-13-49
+        Arc::clone(&backend), // iws-agent preserve the scripted model backend 2026-12-03-13-49
+        request, // iws-agent submit the same local tool proposal 2026-12-03-13-49
+        started_observer, // iws-agent cancel only after authorization reaches Started 2026-12-03-13-49
+        control.clone(), // iws-agent inspect the turn's terminal state after settlement 2026-12-03-13-49
+        Arc::clone(&audit), // iws-agent capture content-free tool audit events 2026-12-03-13-49
+        tool_audit_context(), // iws-agent bind audit evidence to a local invocation 2026-12-03-13-49
+    ) // iws-agent finish the audited observer turn 2026-12-03-13-49
+    .await // iws-agent wait for bounded local settlement 2026-12-03-13-49
+    .expect("the observer turn task should not panic"); // iws-agent preserve typed turn errors for assertions 2026-12-03-13-49
+    let error = outcome.expect_err("Stop after Started must prevent provider dispatch"); // iws-agent require the accepted cancellation result 2026-12-03-13-49
 
     assert_eq!(error.code, "AGENT_CANCELLED"); // iws-agent preserve the explicit local Stop outcome 2026-12-03-12-50
     assert_eq!(control.state(), WorkflowState::Cancelled); // iws-agent verify terminal control settlement 2026-12-03-12-50
     assert_eq!(observer.started.load(Ordering::Relaxed), 1); // iws-agent prove authorization reached Started 2026-12-03-12-50
     assert!(invocations.lock().await.is_empty()); // iws-agent prove no tool provider call escaped the final guard 2026-12-03-12-50
     assert_eq!(backend.observed.lock().await.len(), 1); // iws-agent prove the rejected proposal did not resume the model 2026-12-03-12-50
+    let events = audit.events(); // iws-agent inspect the final decision without reading payload data 2026-12-03-13-49
+    assert_eq!(events.iter().map(|event| event.status).collect::<Vec<_>>(), vec![AgentToolAuditStatus::AuthorizationAllowed, AgentToolAuditStatus::Started, AgentToolAuditStatus::Rejected]); // iws-agent distinguish pre-dispatch cancellation from an unknown effect 2026-12-03-13-49
+    assert_eq!(events[2].detail_code.as_deref(), Some("AGENT_CANCELLED")); // iws-agent retain the typed local cancellation reason 2026-12-03-13-49
 } // iws-agent finish post-Started cancellation regression 2026-12-03-12-50
 
 #[tokio::test] // iws-agent test pending approval isolation 2026-12-03-01-56
