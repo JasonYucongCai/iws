@@ -550,7 +550,7 @@ describe("session message requests", () => {
     expect(await screen.findByRole("dialog", { name: "Guardrail approval" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Approve once" }));
     expect(api.sendMessage).toHaveBeenCalledWith(sessionA.session_id, "Read scan.png", "copilot", undefined, undefined, "manual", { tool: "arsenal_ocr", input: "scan.png" }, expect.any(String));
-    expect(api.decideTool).toHaveBeenCalledWith(sessionA.session_id, "permit", true);
+    expect(api.decideTool).toHaveBeenCalledWith(sessionA.session_id, vi.mocked(api.sendMessage).mock.calls[0][7], "permit", true); // iws-ui verify approval carries its originating turn ID 2026-12-03-15-58
     expect(await screen.findByText("Recognized result")).toBeTruthy();
     expect(screen.getByText("Review required")).toBeTruthy();
   });
@@ -668,7 +668,7 @@ describe("session message requests", () => {
     await waitFor(() => expect(api.runAutomation).toHaveBeenCalledWith(automationA.id, automationSession.session_id, expect.any(String))); // iws-ui require a separate automation session and turn ID 2026-12-02-00-38
     fireEvent.change(screen.getByLabelText("Choose conversation"), { target: { value: sessionA.session_id } }); // iws-ui reopen the chat that still needs a decision 2026-12-02-00-38
     fireEvent.click(await screen.findByRole("button", { name: "Deny" })); // iws-ui send a denial for the original approval 2026-12-02-00-38
-    expect(api.decideTool).toHaveBeenCalledWith(sessionA.session_id, "approval-a", false); // iws-ui never apply denial to the selected automation or other chat 2026-12-02-00-38
+    expect(api.decideTool).toHaveBeenCalledWith(sessionA.session_id, vi.mocked(api.sendMessage).mock.calls[0][7], "approval-a", false); // iws-ui keep denial bound to the original turn and session 2026-12-03-15-58
     expect(screen.getByRole("button", { name: "Stop response" })).toBeTruthy(); // iws-ui preserve the denied turn until it answers 2026-12-02-00-38
     await act(async () => { second.resolve(completedTurn(messageB)); await second.promise; }); // iws-ui settle the second chat out of order 2026-12-02-00-38
     expect(screen.getByText("First pending")).toBeTruthy(); // iws-ui keep the first chat pending after another run completes 2026-12-02-00-38

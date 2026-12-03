@@ -210,7 +210,7 @@ function App() {
     const turnId = pendingMessage.message_id; // iws-ui capture the approval owner across navigation 2026-12-02-00-27
     updatePendingTurn(sendingSession, turnId, { deciding: true, approvalError: "" }); // iws-ui mark only this approval in flight 2026-12-02-00-27
     try {
-      await api.decideTool(sendingSession, approval.id, allow);
+      await api.decideTool(sendingSession, turnId, approval.id, allow); // iws-ui send the decision only for its originating turn 2026-12-03-15-58
       updatePendingTurn(sendingSession, turnId, { approvalId: approval.id }); // iws-ui dismiss only the acknowledged approval 2026-12-02-00-27
     } catch (caught) {
       updatePendingTurn(sendingSession, turnId, { approvalError: caught instanceof Error ? caught.message : "Could not send the approval decision." }); // iws-ui keep decision errors with their turn 2026-12-02-00-27

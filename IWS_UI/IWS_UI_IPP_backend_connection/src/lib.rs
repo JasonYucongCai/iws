@@ -263,6 +263,7 @@ pub trait UiApplication: Send + Sync {
     fn decide_tool(
         &self,
         _session_id: &SessionId,
+        _turn_id: uuid::Uuid, // iws-ui require the expected active turn for decisions 2026-12-03-15-58
         _id: uuid::Uuid,
         _allow: bool,
     ) -> Result<(), UiApplicationError> {
@@ -950,6 +951,7 @@ async fn turn_diagnostics(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ToolDecision {
+    turn_id: String, // iws-ui bind approval decisions to the active turn 2026-12-03-15-58
     id: String,
     allow: bool,
 }
@@ -961,10 +963,13 @@ async fn decide_tool(
 ) -> Result<StatusCode, ApiResponseError> {
     let session_id = SessionId::parse(session_id)
         .map_err(|_| ApiResponseError::new(StatusCode::BAD_REQUEST, "UI_SESSION_ID_INVALID"))?;
+    let turn_id = // iws-ui bind the decision to its active run 2026-12-03-15-58
+        uuid::Uuid::parse_str(&request.turn_id) // iws-ui parse the submitted turn identity 2026-12-03-15-58
+            .map_err(|_| UiApplicationError::InvalidRequest)?; // iws-ui reject malformed turn identities 2026-12-03-15-58
     let id = uuid::Uuid::parse_str(&request.id).map_err(|_| UiApplicationError::InvalidRequest)?;
     state
         .application
-        .decide_tool(&session_id, id, request.allow)?;
+        .decide_tool(&session_id, turn_id, id, request.allow)?; // iws-ui forward both turn and action identity 2026-12-03-15-58
     Ok(StatusCode::NO_CONTENT)
 }
 

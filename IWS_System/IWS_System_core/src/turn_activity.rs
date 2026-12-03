@@ -134,14 +134,20 @@ impl TurnActivities {
         }) //DeepSeek-V4-flash
     } //DeepSeek-V4-flash
 
-    pub fn decide(&self, session: &str, id: Uuid, allow: bool) -> Result<(), UiApplicationError> {
+    pub fn decide( // iws-system require turn-bound one-use approval 2026-12-03-16-01
+        &self, // iws-system bind approval decisions to their active turn 2026-12-03-15-58
+        session: &str, // iws-system retain session lookup for the pending action 2026-12-03-15-58
+        turn_id: Uuid, // iws-system require the owning turn identity 2026-12-03-15-58
+        approval_id: Uuid, // iws-system require the expected one-use action 2026-12-03-15-58
+        allow: bool, // iws-system preserve the explicit approval decision 2026-12-03-15-58
+    ) -> Result<(), UiApplicationError> { // iws-system preserve the existing public result 2026-12-03-15-58
         let turn = self.get(session).ok_or(UiApplicationError::NotFound)?;
         let mut state = turn.state.lock().expect("turn activity lock");
-        if state
-            .approval
-            .as_ref()
-            .is_none_or(|approval| approval.id != id)
-        {
+        let approval_matches = state // iws-system compare the expected action under the turn lock 2026-12-03-15-58
+            .approval // iws-system inspect only the current pending decision 2026-12-03-15-58
+            .as_ref() // iws-system borrow approval state without consuming it 2026-12-03-15-58
+            .is_some_and(|approval| approval.id == approval_id); // iws-system keep stale decisions from matching 2026-12-03-15-58
+        if turn.id != turn_id || !state.active || !approval_matches { // iws-system reject wrong-turn and ended-turn decisions 2026-12-03-15-58
             return Err(UiApplicationError::NotFound);
         }
         state
@@ -304,8 +310,9 @@ mod tests {
     #[tokio::test]
     async fn assisted_allows_arsenal_read_and_awaits_a_matching_write_decision() {
         let activities = TurnActivities::default();
+        let turn_id = Uuid::from_u128(1); // iws-system use a stable expected turn identity 2026-12-03-15-58
         let turn = activities
-            .begin("first", PermissionMode::Assisted, Uuid::new_v4(), 16, 50) //DeepSeek-V4-flash
+            .begin("first", PermissionMode::Assisted, turn_id, 16, 50) // iws-system bind the approval to this run 2026-12-03-15-58
             .unwrap();
         let ocr = ToolCall {
             call_id: "read".into(),
@@ -335,18 +342,25 @@ mod tests {
         assert_eq!(snapshot["approval"]["tool"], write.tool_id);
         assert_eq!(snapshot["approval"]["arguments"], write.arguments);
         let id = Uuid::parse_str(snapshot["approval"]["id"].as_str().unwrap()).unwrap();
-        assert!(activities.decide("other", id, true).is_err());
-        activities.decide("first", id, true).unwrap();
+        assert!(activities.decide("other", turn_id, id, true).is_err()); // iws-system reject decisions from another session 2026-12-03-15-58
+        let wrong_turn_id = Uuid::from_u128(2); // iws-system exercise a foreign turn in the owning session 2026-12-03-15-58
+        assert!(activities.decide("first", wrong_turn_id, id, true).is_err()); // iws-system reject a wrong-turn decision 2026-12-03-15-58
+        assert_eq!( // iws-system preserve the approval after a rejected decision 2026-12-03-16-01
+            activities.snapshot("first")["approval"]["id"], // iws-system inspect the still-pending action 2026-12-03-16-01
+            json!(id.to_string()) // iws-system compare its exact one-use ID 2026-12-03-16-01
+        ); // iws-system finish the non-consuming decision assertion 2026-12-03-16-01
+        activities.decide("first", turn_id, id, true).unwrap(); // iws-system accept only the matching turn and action 2026-12-03-15-58
         approval.await.unwrap();
-        assert!(activities.decide("first", id, true).is_err());
+        assert!(activities.decide("first", turn_id, id, true).is_err()); // iws-system keep an accepted decision one-use 2026-12-03-15-58
         assert!(activities.snapshot("first")["approval"].is_null());
     }
 
     #[tokio::test]
     async fn manual_decision_is_single_use_and_bound_to_its_session() {
         let activities = TurnActivities::default();
+        let turn_id = Uuid::new_v4(); // iws-system retain the manual turn identity for decisions 2026-12-03-15-58
         let turn = activities
-            .begin("first", PermissionMode::Manual, Uuid::new_v4(), 16, 50) //DeepSeek-V4-flash
+            .begin("first", PermissionMode::Manual, turn_id, 16, 50) // iws-system bind the manual approval to its turn 2026-12-03-15-58
             .unwrap();
         let call = ToolCall {
             call_id: "call-1".into(),
@@ -363,9 +377,9 @@ mod tests {
         );
         let snapshot = activities.snapshot("first");
         let id = Uuid::parse_str(snapshot["approval"]["id"].as_str().unwrap()).unwrap();
-        assert!(activities.decide("other", id, true).is_err());
-        activities.decide("first", id, false).unwrap();
-        assert!(activities.decide("first", id, true).is_err());
+        assert!(activities.decide("other", turn_id, id, true).is_err()); // iws-system reject a foreign session decision 2026-12-03-15-58
+        activities.decide("first", turn_id, id, false).unwrap(); // iws-system bind denial to the owning turn and action 2026-12-03-15-58
+        assert!(activities.decide("first", turn_id, id, true).is_err()); // iws-system keep denied decisions one-use 2026-12-03-15-58
         assert!(approval.await.is_err());
         assert_eq!(
             activities.snapshot("first")["events"][0]["status"],
@@ -396,7 +410,11 @@ mod tests {
         let snapshot = activities.snapshot("first"); // iws-system read the exact active approval handle 2026-12-03-12-18
         let approval_id = Uuid::parse_str(snapshot["approval"]["id"].as_str().unwrap()).unwrap(); // iws-system retain its opaque one-use ID 2026-12-03-12-18
         activities.cancel("first", turn_id).unwrap(); // iws-system accept Stop for the owning turn 2026-12-03-12-18
-        assert!(activities.decide("first", approval_id, true).is_err()); // iws-system reject approval after Stop 2026-12-03-12-18
+        assert!( // iws-system reject approval after accepted Stop 2026-12-03-16-01
+            activities // iws-system attempt settlement against the stopped turn 2026-12-03-16-01
+                .decide("first", turn_id, approval_id, true) // iws-system supply its stale action identity 2026-12-03-16-01
+                .is_err() // iws-system require the stale decision to fail 2026-12-03-16-01
+        ); // iws-system finish the post-Stop assertion 2026-12-03-16-01
         assert!(activities.snapshot("first")["approval"].is_null()); // iws-system remove stale approval from the live view 2026-12-03-12-18
         let late_authorization = tokio::time::timeout( // iws-system bound a new authorization attempt after Stop 2026-12-03-12-18
             std::time::Duration::from_secs(1), // iws-system prevent an unbounded approval-wait regression 2026-12-03-12-18

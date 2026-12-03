@@ -612,10 +612,12 @@ impl UiApplication for SystemApplication {
     fn decide_tool(
         &self,
         session_id: &SessionId,
+        turn_id: uuid::Uuid, // iws-system pass the expected turn to approval settlement 2026-12-03-15-58
         id: uuid::Uuid,
         allow: bool,
     ) -> Result<(), UiApplicationError> {
-        self.turn_activities.decide(session_id.as_str(), id, allow)
+        self.turn_activities // iws-system select the active turn registry 2026-12-03-16-01
+            .decide(session_id.as_str(), turn_id, id, allow) // iws-system bind the action to its owner 2026-12-03-16-01
     }
 
     async fn run_capability(

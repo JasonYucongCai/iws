@@ -230,6 +230,18 @@ describe("bootstrap token parsing", () => {
     });
   });
 
+  it("posts tool decisions with their active turn and one-use approval ID", async () => { // iws-ui verify turn-bound approval wire payload 2026-12-03-16-02
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(textResponse(204, "")); // iws-ui capture the local decision request 2026-12-03-16-02
+    await api.decideTool("session/1", "turn-1", "approval-1", true); // iws-ui submit one approved action for its owning turn 2026-12-03-16-02
+    expect(fetchMock).toHaveBeenCalledWith( // iws-ui verify the exact approval endpoint and body 2026-12-03-16-02
+      "/api/v2/sessions/session%2F1/activity", // iws-ui keep the encoded session route 2026-12-03-16-02
+      expect.objectContaining({ // iws-ui inspect the POST contract 2026-12-03-16-02
+        method: "POST", // iws-ui preserve explicit decision submission 2026-12-03-16-02
+        body: JSON.stringify({ turn_id: "turn-1", id: "approval-1", allow: true }), // iws-ui carry turn and action identity 2026-12-03-16-02
+      }), // iws-ui finish the request assertion 2026-12-03-16-02
+    ); // iws-ui close the wire-contract regression 2026-12-03-16-02
+  }); // iws-ui finish the turn-bound decision test 2026-12-03-16-02
+
   it("preserves structured API errors and empty successful void responses", async () => {
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(jsonResponse(503, {

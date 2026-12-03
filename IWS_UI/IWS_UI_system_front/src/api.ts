@@ -375,7 +375,10 @@ export const api = {
   cancelTurn: (sessionId: string, turnId: string) => requestVoid(`/api/v2/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/cancel`, { method: "POST" }),
   guardrails: () => request<{ max_tool_calls: number; max_rounds: number }>("/api/v1/settings/guardrails"),
   saveGuardrails: (maxToolCalls: number, maxRounds: number) => write<{ max_tool_calls: number; max_rounds: number }>("/api/v1/settings/guardrails", "PATCH", { max_tool_calls: maxToolCalls, max_rounds: maxRounds }),
-  decideTool: (sessionId: string, id: string, allow: boolean) => requestVoid(`/api/v2/sessions/${encodeURIComponent(sessionId)}/activity`, { method: "POST", body: JSON.stringify({ id, allow }) }),
+  decideTool: (sessionId: string, turnId: string, approvalId: string, allow: boolean) => requestVoid( // iws-ui pass active turn identity alongside its one-use approval 2026-12-03-15-58
+    `/api/v2/sessions/${encodeURIComponent(sessionId)}/activity`, // iws-ui keep the existing v2 approval endpoint 2026-12-03-15-58
+    { method: "POST", body: JSON.stringify({ turn_id: turnId, id: approvalId, allow }) }, // iws-ui include the expected turn and action in the decision 2026-12-03-15-58
+  ), // iws-ui finish the turn-bound approval request 2026-12-03-15-58
   automations: () => request<Automation[]>("/api/v1/automations"),
   automationFolders: () => request<string[]>("/api/v1/automation-folders", {}, (value): value is string[] => Array.isArray(value) && value.every((folder) => typeof folder === "string")),
   saveAutomation: (input: AutomationInput, id?: string) => id
