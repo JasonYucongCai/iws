@@ -7163,6 +7163,88 @@ async fn cancelling_pending_tool_result_drops_wait_and_preserves_sibling() { // 
     assert_eq!(sibling_control.state(), WorkflowState::Completed); // iws-agent ensure cancellation did not alter sibling state 2026-12-03-04-20
 } // iws-agent finish pending tool-result cancellation regression 2026-12-03-04-20
 
+#[tokio::test] // iws-agent verify deadline settlement of a pending tool result 2026-12-03-05-28
+async fn pending_tool_result_timeout_drops_wait_and_preserves_sibling() { // iws-agent distinguish local timeout from confirmed effect completion 2026-12-03-05-28
+    let (runtime, mut manifest, backend, mut request) = fixture( // iws-agent prepare an offline Agent fixture 2026-12-03-05-28
+        AgentKind::Copilot, // iws-agent use the existing Copilot contract 2026-12-03-05-28
+        "memory_read", // iws-agent select the declared read action 2026-12-03-05-28
+        AgentMode::Agent, // iws-agent permit the manifested action 2026-12-03-05-28
+    ).await; // iws-agent finish fixture setup 2026-12-03-05-28
+    manifest.execution_budget.timeout_ms = 2_000; // iws-agent impose a finite result-wait deadline 2026-12-03-05-28
+    request.request_id = "timed-tool-turn".to_owned(); // iws-agent identify the pending run 2026-12-03-05-28
+    let mut sibling_request = request.clone(); // iws-agent prepare an independent sibling request 2026-12-03-05-28
+    sibling_request.request_id = "sibling-timeout-turn".to_owned(); // iws-agent keep sibling request identity distinct 2026-12-03-05-28
+    *backend.turns.lock().await = VecDeque::from([vec![ToolCall { // iws-agent script one pending action and one sibling answer 2026-12-03-05-28
+        call_id: "timed-tool-call".to_owned(), // iws-agent bind the wait to its proposal 2026-12-03-05-28
+        tool_id: "memory_read".to_owned(), // iws-agent use the manifested read tool 2026-12-03-05-28
+        arguments: json!({"key": "pending"}), // iws-agent provide bounded local input 2026-12-03-05-28
+    }], Vec::new()]); // iws-agent keep the sibling free of tool effects 2026-12-03-05-28
+    let provider = Arc::new(PendingToolResultProvider { // iws-agent hold the dispatched result open 2026-12-03-05-28
+        inner: Arc::clone(&runtime.tools), // iws-agent preserve the declared tool catalog 2026-12-03-05-28
+        entered: Notify::new(), // iws-agent synchronize on the active waiter 2026-12-03-05-28
+        result_sender: Mutex::new(None), // iws-agent retain a simulated late-result sender 2026-12-03-05-28
+        dropped: Arc::new(AtomicBool::new(false)), // iws-agent observe local waiter disposal 2026-12-03-05-28
+        invocations: AtomicUsize::new(0), // iws-agent count the one dispatched call 2026-12-03-05-28
+    }); // iws-agent finish controlled provider setup 2026-12-03-05-28
+    let result_wait_started = provider.entered.notified(); // iws-agent await the actual provider boundary 2026-12-03-05-28
+    let audit = Arc::new(RecordingToolAuditStore::default()); // iws-agent observe append-only tool outcomes 2026-12-03-05-28
+    let audit_context = tool_audit_context(); // iws-agent bind the pending audit to its own run 2026-12-03-05-28
+    let mut sibling_audit_context = tool_audit_context(); // iws-agent give sibling audit a separate identity 2026-12-03-05-28
+    sibling_audit_context.invocation_id = "timeout-sibling-invocation".to_owned(); // iws-agent separate sibling invocation evidence 2026-12-03-05-28
+    sibling_audit_context.correlation_id = Some("timeout-sibling-session".to_owned()); // iws-agent separate sibling correlation evidence 2026-12-03-05-28
+    let runtime = Arc::new(AgentRuntime::new(AgentKind::Copilot, AgentMode::Agent, provider.clone()).with_audit_store(audit.clone())); // iws-agent share one audited Agent runtime 2026-12-03-05-28
+    let manifest = Arc::new(manifest); // iws-agent share the finite-deadline manifest 2026-12-03-05-28
+    let backend = Arc::new(backend); // iws-agent share the deterministic backend 2026-12-03-05-28
+    let pending_control = TurnControl::default(); // iws-agent retain the pending run's lifecycle 2026-12-03-05-28
+    let task_runtime = Arc::clone(&runtime); // iws-agent retain the shared runtime for the pending task 2026-12-03-05-28
+    let task_manifest = Arc::clone(&manifest); // iws-agent retain the pending task's contract 2026-12-03-05-28
+    let task_backend = Arc::clone(&backend); // iws-agent retain the backend for the pending task 2026-12-03-05-28
+    let task_control = pending_control.clone(); // iws-agent bind the timeout to this run only 2026-12-03-05-28
+    let pending_task = tokio::spawn(async move { // iws-agent start the run with a pending provider result 2026-12-03-05-28
+        task_runtime.run_with_context( // iws-agent exercise the normal audited Agent path 2026-12-03-05-28
+            request, // iws-agent submit the pending run request 2026-12-03-05-28
+            task_manifest.as_ref(), // iws-agent pass the validated manifest 2026-12-03-05-28
+            task_backend.as_ref(), // iws-agent use the shared scripted backend 2026-12-03-05-28
+            "pending-timeout-run", // iws-agent keep the provider scope local 2026-12-03-05-28
+            task_control, // iws-agent use only this run's control 2026-12-03-05-28
+            &audit_context, // iws-agent append this run's bounded audit evidence 2026-12-03-05-28
+        ).await // iws-agent await local run settlement 2026-12-03-05-28
+    }); // iws-agent finish pending task setup 2026-12-03-05-28
+    tokio::time::timeout(std::time::Duration::from_secs(2), result_wait_started) // iws-agent bound pending-provider synchronization 2026-12-03-05-28
+        .await // iws-agent wait for dispatch to reach the result wait 2026-12-03-05-28
+        .expect("the tool result waiter becomes active"); // iws-agent require a real outstanding result 2026-12-03-05-28
+    assert_eq!(pending_control.state(), WorkflowState::ExecutingAction); // iws-agent confirm the call crossed dispatch admission 2026-12-03-05-28
+    let sibling_control = TurnControl::default(); // iws-agent give the sibling independent lifecycle state 2026-12-03-05-28
+    let sibling_response = runtime.run_with_context( // iws-agent complete a sibling while the first result remains pending 2026-12-03-05-28
+        sibling_request, // iws-agent submit the independent sibling request 2026-12-03-05-28
+        manifest.as_ref(), // iws-agent reuse only the validated manifest 2026-12-03-05-28
+        backend.as_ref(), // iws-agent reuse the same backend process 2026-12-03-05-28
+        "sibling-timeout-run", // iws-agent keep the sibling tool scope distinct 2026-12-03-05-28
+        sibling_control.clone(), // iws-agent pass only the sibling control 2026-12-03-05-28
+        &sibling_audit_context, // iws-agent bind sibling audit to its own run 2026-12-03-05-28
+    ).await.expect("the sibling completes while the provider result is pending"); // iws-agent prove pending work does not block a sibling 2026-12-03-05-28
+    assert_eq!(sibling_response.content, "Verified"); // iws-agent verify the sibling receives its own answer 2026-12-03-05-28
+    assert_eq!(sibling_control.state(), WorkflowState::Completed); // iws-agent confirm independent sibling completion 2026-12-03-05-28
+    assert_eq!(pending_control.state(), WorkflowState::ExecutingAction); // iws-agent ensure sibling did not settle the pending run 2026-12-03-05-28
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), pending_task) // iws-agent bound deadline settlement 2026-12-03-05-28
+        .await // iws-agent wait for the configured run deadline 2026-12-03-05-28
+        .expect("the pending result reaches its finite deadline") // iws-agent require bounded timeout behavior 2026-12-03-05-28
+        .expect("the pending Agent task does not panic") // iws-agent surface unexpected task failure 2026-12-03-05-28
+        .expect_err("a timed-out provider result cannot complete the run"); // iws-agent require an explicit timeout fault 2026-12-03-05-28
+    assert_eq!(error.code, "AGENT_TIMEOUT"); // iws-agent distinguish expiry from explicit Stop 2026-12-03-05-28
+    assert_eq!(pending_control.state(), WorkflowState::Failed); // iws-agent settle the expired turn as failed 2026-12-03-05-28
+    assert!(provider.dropped.load(Ordering::Acquire)); // iws-agent prove the local provider waiter was dropped 2026-12-03-05-28
+    assert_eq!(provider.invocations.load(Ordering::Relaxed), 1); // iws-agent verify exactly one tool dispatch 2026-12-03-05-28
+    let late_sender = provider.result_sender.lock().await.take().expect("the provider installed its result sender"); // iws-agent retrieve the simulated late result channel 2026-12-03-05-28
+    assert!(late_sender.send(Ok(json!({"key": "late"}))).is_err()); // iws-agent prove a late result cannot resume the timed-out run 2026-12-03-05-28
+    assert_eq!( // iws-agent inspect the terminal effect audit 2026-12-03-05-28
+        audit.events().iter().map(|event| event.status).collect::<Vec<_>>(), // iws-agent inspect status evidence only 2026-12-03-05-28
+        vec![AgentToolAuditStatus::AuthorizationAllowed, AgentToolAuditStatus::Started, AgentToolAuditStatus::OutcomeUnknown], // iws-agent retain uncertainty after a dispatched timeout 2026-12-03-05-28
+    ); // iws-agent finish expected unknown-outcome assertion 2026-12-03-05-28
+    assert_eq!(sibling_control.state(), WorkflowState::Completed); // iws-agent ensure expiry did not alter sibling state 2026-12-03-05-28
+    assert_eq!(backend.observed.lock().await.len(), 2); // iws-agent verify no model round resumes after timeout 2026-12-03-05-28
+} // iws-agent finish pending tool-result deadline regression 2026-12-03-05-28
+
 #[tokio::test]
 async fn cancellation_between_tool_calls_prevents_later_dispatch() {
     let (runtime, manifest, backend, request) =
