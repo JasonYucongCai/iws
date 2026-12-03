@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Barrier;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, oneshot}; // iws-agent signal late tool results after local cancellation 2026-12-03-04-20
 
 #[path = "offline_evaluation_tests.rs"]
 mod offline_evaluation_tests;
@@ -358,6 +358,56 @@ impl TurnObserver for PendingAuthorizationObserver { // iws-agent exercise the r
 
     fn finished(&self, _call_id: &str, _tool_id: &str, _result: &Value, _failed: bool) {} // iws-agent needs no result callback state 2026-12-03-01-29
 } // iws-agent finish pending-approval observer implementation 2026-12-03-01-29
+
+struct PendingToolResultDrop(Arc<AtomicBool>); // iws-agent detect cancellation dropping the provider wait 2026-12-03-04-20
+
+impl Drop for PendingToolResultDrop { // iws-agent observe local pending-result cleanup 2026-12-03-04-20
+    fn drop(&mut self) { // iws-agent mark the provider waiter as disposed 2026-12-03-04-20
+        self.0.store(true, Ordering::Release); // iws-agent publish provider-wait disposal 2026-12-03-04-20
+    } // iws-agent finish provider-wait drop marker 2026-12-03-04-20
+} // iws-agent finish pending-result drop marker type 2026-12-03-04-20
+
+struct PendingToolResultProvider { // iws-agent hold one tool result for cancellation testing 2026-12-03-04-20
+    inner: Arc<dyn ToolProvider>, // iws-agent preserve the fixture's declared tools 2026-12-03-04-20
+    entered: Notify, // iws-agent signal when the result waiter is active 2026-12-03-04-20
+    result_sender: Mutex<Option<oneshot::Sender<Result<Value, iws_agent_tools::ToolFault>>>>, // iws-agent retain only the test's result sender 2026-12-03-04-20
+    dropped: Arc<AtomicBool>, // iws-agent observe cancellation disposal 2026-12-03-04-20
+    invocations: AtomicUsize, // iws-agent count dispatched tool calls 2026-12-03-04-20
+} // iws-agent finish pending-result provider state 2026-12-03-04-20
+
+impl PendingToolResultProvider { // iws-agent provide one externally released test result 2026-12-03-04-20
+    async fn wait_for_result(&self) -> Result<Value, iws_agent_tools::ToolFault> { // iws-agent suspend the dispatched action 2026-12-03-04-20
+        self.invocations.fetch_add(1, Ordering::Relaxed); // iws-agent record the single provider dispatch 2026-12-03-04-20
+        let (sender, receiver) = oneshot::channel(); // iws-agent create a result that can be rejected after cancellation 2026-12-03-04-20
+        *self.result_sender.lock().await = Some(sender); // iws-agent expose the pending result to the test 2026-12-03-04-20
+        let _drop = PendingToolResultDrop(Arc::clone(&self.dropped)); // iws-agent track disposal of this local wait 2026-12-03-04-20
+        self.entered.notify_one(); // iws-agent signal that the receiver is installed 2026-12-03-04-20
+        receiver.await.unwrap_or(Err(iws_agent_tools::ToolFault::ExecutionFailed)) // iws-agent return only a delivered local result 2026-12-03-04-20
+    } // iws-agent finish pending tool-result wait 2026-12-03-04-20
+} // iws-agent finish deterministic pending-result helper 2026-12-03-04-20
+
+#[async_trait::async_trait] // iws-agent implement a controlled pending provider 2026-12-03-04-20
+impl ToolProvider for PendingToolResultProvider { // iws-agent keep the fixture's descriptor contract 2026-12-03-04-20
+    fn descriptors(&self) -> &[ToolDescriptor] { // iws-agent expose the original tool descriptors 2026-12-03-04-20
+        self.inner.descriptors() // iws-agent preserve the declared tool catalog 2026-12-03-04-20
+    } // iws-agent finish descriptor delegation 2026-12-03-04-20
+
+    fn is_enabled(&self, tool_id: &str) -> bool { // iws-agent preserve fixture availability 2026-12-03-04-20
+        self.inner.is_enabled(tool_id) // iws-agent delegate the unchanged availability check 2026-12-03-04-20
+    } // iws-agent finish availability delegation 2026-12-03-04-20
+
+    async fn invoke(&self, _tool_id: &str, _request: Value) -> Result<Value, iws_agent_tools::ToolFault> { // iws-agent hold direct tool results for the test 2026-12-03-04-20
+        self.wait_for_result().await // iws-agent use the controlled local result wait 2026-12-03-04-20
+    } // iws-agent finish direct provider invocation 2026-12-03-04-20
+
+    async fn invoke_in(&self, _scope: &str, _tool_id: &str, _request: Value) -> Result<Value, iws_agent_tools::ToolFault> { // iws-agent hold scoped tool results for the test 2026-12-03-04-20
+        self.wait_for_result().await // iws-agent use the controlled local result wait 2026-12-03-04-20
+    } // iws-agent finish scoped provider invocation 2026-12-03-04-20
+
+    async fn completion_ready(&self, scope: &str) -> bool { // iws-agent preserve fixture completion readiness 2026-12-03-04-20
+        self.inner.completion_ready(scope).await // iws-agent delegate the unchanged readiness decision 2026-12-03-04-20
+    } // iws-agent finish completion-readiness delegation 2026-12-03-04-20
+} // iws-agent finish pending-result provider implementation 2026-12-03-04-20
 
 struct CancelDuringToolProvider {
     inner: Arc<dyn ToolProvider>,
@@ -7031,6 +7081,87 @@ async fn pending_approval_timeout_drops_wait_without_dispatch() { // iws-agent b
     assert!(invocations.lock().await.is_empty()); // iws-agent prove no tool provider was invoked 2026-12-03-03-28
     assert_eq!(backend.observed.lock().await.len(), 1); // iws-agent prove timeout starts no follow-up model round 2026-12-03-03-28
 } // iws-agent finish pending approval deadline regression 2026-12-03-03-28
+
+#[tokio::test] // iws-agent verify cancellation during a pending tool result 2026-12-03-04-20
+async fn cancelling_pending_tool_result_drops_wait_and_preserves_sibling() { // iws-agent isolate cancelled provider waits from sibling turns 2026-12-03-04-20
+    let (runtime, manifest, backend, mut request) = fixture( // iws-agent create an offline Agent fixture 2026-12-03-04-20
+        AgentKind::Copilot, // iws-agent select the existing Copilot family 2026-12-03-04-20
+        "memory_read", // iws-agent select the declared read action 2026-12-03-04-20
+        AgentMode::Agent, // iws-agent permit the manifested action 2026-12-03-04-20
+    ).await; // iws-agent finish fixture setup 2026-12-03-04-20
+    request.request_id = "pending-tool-turn".to_owned(); // iws-agent bind the first run to a unique request 2026-12-03-04-20
+    let mut sibling_request = request.clone(); // iws-agent prepare an independent sibling request 2026-12-03-04-20
+    sibling_request.request_id = "sibling-tool-turn".to_owned(); // iws-agent keep the sibling identity distinct 2026-12-03-04-20
+    *backend.turns.lock().await = VecDeque::from([vec![ToolCall { // iws-agent script a tool call followed by a sibling completion 2026-12-03-04-20
+        call_id: "pending-tool-call".to_owned(), // iws-agent identify the pending proposal 2026-12-03-04-20
+        tool_id: "memory_read".to_owned(), // iws-agent use the declared read action 2026-12-03-04-20
+        arguments: json!({"key": "pending"}), // iws-agent provide bounded local input 2026-12-03-04-20
+    }], Vec::new()]); // iws-agent ensure the sibling has no tool side effect 2026-12-03-04-20
+    let provider = Arc::new(PendingToolResultProvider { // iws-agent hold the dispatched result open 2026-12-03-04-20
+        inner: Arc::clone(&runtime.tools), // iws-agent retain the original descriptor catalog 2026-12-03-04-20
+        entered: Notify::new(), // iws-agent synchronize on the active result waiter 2026-12-03-04-20
+        result_sender: Mutex::new(None), // iws-agent retain a sender for the simulated late result 2026-12-03-04-20
+        dropped: Arc::new(AtomicBool::new(false)), // iws-agent observe local future disposal 2026-12-03-04-20
+        invocations: AtomicUsize::new(0), // iws-agent prove only one proposal was dispatched 2026-12-03-04-20
+    }); // iws-agent finish controlled provider setup 2026-12-03-04-20
+    let result_wait_started = provider.entered.notified(); // iws-agent await the actual provider boundary 2026-12-03-04-20
+    let audit = Arc::new(RecordingToolAuditStore::default()); // iws-agent observe the unresolved effect audit 2026-12-03-04-20
+    let audit_context = tool_audit_context(); // iws-agent bind audit evidence to the pending run 2026-12-03-04-20
+    let mut sibling_audit_context = tool_audit_context(); // iws-agent give the sibling independent audit identity 2026-12-03-04-31
+    sibling_audit_context.invocation_id = "sibling-invocation".to_owned(); // iws-agent bind sibling model evidence to its own call 2026-12-03-04-31
+    sibling_audit_context.correlation_id = Some("sibling-session".to_owned()); // iws-agent keep sibling correlation distinct 2026-12-03-04-31
+    let runtime = Arc::new(AgentRuntime::new(AgentKind::Copilot, AgentMode::Agent, provider.clone()).with_audit_store(audit.clone())); // iws-agent share one audited Agent runtime 2026-12-03-04-20
+    let manifest = Arc::new(manifest); // iws-agent share the validated tool manifest 2026-12-03-04-20
+    let backend = Arc::new(backend); // iws-agent share the deterministic backend 2026-12-03-04-20
+    let pending_control = TurnControl::default(); // iws-agent scope cancellation to the pending run 2026-12-03-04-20
+    let task_runtime = Arc::clone(&runtime); // iws-agent retain the shared runtime for the first task 2026-12-03-04-20
+    let task_manifest = Arc::clone(&manifest); // iws-agent retain the first task's manifest 2026-12-03-04-20
+    let task_backend = Arc::clone(&backend); // iws-agent retain the backend for the first task 2026-12-03-04-20
+    let task_control = pending_control.clone(); // iws-agent pass only the pending run's control 2026-12-03-04-20
+    let pending_task = tokio::spawn(async move { // iws-agent start the turn with a pending action result 2026-12-03-04-20
+        task_runtime.run_with_context( // iws-agent exercise the normal audited Agent path 2026-12-03-04-20
+            request, // iws-agent submit the pending run request 2026-12-03-04-20
+            task_manifest.as_ref(), // iws-agent use its validated manifest 2026-12-03-04-20
+            task_backend.as_ref(), // iws-agent use the shared scripted backend 2026-12-03-04-20
+            "pending-tool-run", // iws-agent keep the provider scope local 2026-12-03-04-20
+            task_control, // iws-agent use only this run's cancellation handle 2026-12-03-04-20
+            &audit_context, // iws-agent record a bounded tool outcome for this run 2026-12-03-04-20
+        ).await // iws-agent await local run settlement 2026-12-03-04-20
+    }); // iws-agent finish pending task setup 2026-12-03-04-20
+    tokio::time::timeout(std::time::Duration::from_secs(2), result_wait_started) // iws-agent bound pending-provider synchronization 2026-12-03-04-20
+        .await // iws-agent wait for dispatch to reach the result wait 2026-12-03-04-20
+        .expect("the tool result waiter becomes active"); // iws-agent require a real outstanding result 2026-12-03-04-20
+    assert_eq!(pending_control.state(), WorkflowState::ExecutingAction); // iws-agent confirm the proposal crossed dispatch admission 2026-12-03-04-20
+    let sibling_control = TurnControl::default(); // iws-agent give the sibling independent lifecycle state 2026-12-03-04-20
+    let sibling_response = runtime.run_with_context( // iws-agent complete a sibling while the first result remains pending 2026-12-03-04-31
+        sibling_request, // iws-agent submit the independent sibling request 2026-12-03-04-20
+        manifest.as_ref(), // iws-agent reuse only the validated manifest 2026-12-03-04-20
+        backend.as_ref(), // iws-agent reuse the same backend process 2026-12-03-04-20
+        "sibling-tool-run", // iws-agent keep the sibling scope distinct 2026-12-03-04-20
+        sibling_control.clone(), // iws-agent pass only the sibling's control handle 2026-12-03-04-20
+        &sibling_audit_context, // iws-agent bind sibling audit events to its own run 2026-12-03-04-31
+    ).await.expect("the sibling completes while the provider result is pending"); // iws-agent prove a pending effect does not block another turn 2026-12-03-04-20
+    assert_eq!(sibling_response.content, "Verified"); // iws-agent verify the sibling receives its own response 2026-12-03-04-20
+    assert_eq!(sibling_control.state(), WorkflowState::Completed); // iws-agent confirm the sibling completed independently 2026-12-03-04-20
+    assert_eq!(pending_control.state(), WorkflowState::ExecutingAction); // iws-agent ensure sibling completion did not settle the pending run 2026-12-03-04-20
+    pending_control.cancel(); // iws-agent cancel only the run owning the pending result 2026-12-03-04-20
+    let error = tokio::time::timeout(std::time::Duration::from_secs(2), pending_task) // iws-agent bound local cancellation settlement 2026-12-03-04-20
+        .await // iws-agent await the cancelled run 2026-12-03-04-20
+        .expect("cancellation settles the pending result wait") // iws-agent require prompt local cancellation 2026-12-03-04-20
+        .expect("the pending Agent task does not panic") // iws-agent surface unexpected task failure 2026-12-03-04-20
+        .expect_err("a cancelled pending action does not complete the run"); // iws-agent require a typed cancellation outcome 2026-12-03-04-20
+    assert_eq!(error.code, "AGENT_CANCELLED"); // iws-agent preserve the local Stop result 2026-12-03-04-20
+    assert_eq!(pending_control.state(), WorkflowState::Cancelled); // iws-agent confirm the pending turn reaches a terminal state 2026-12-03-04-20
+    assert!(provider.dropped.load(Ordering::Acquire)); // iws-agent verify cancellation drops the local provider future 2026-12-03-04-20
+    assert_eq!(provider.invocations.load(Ordering::Relaxed), 1); // iws-agent verify one effect was dispatched 2026-12-03-04-20
+    let late_sender = provider.result_sender.lock().await.take().expect("the provider installed its result sender"); // iws-agent retrieve the simulated late result channel 2026-12-03-04-20
+    assert!(late_sender.send(Ok(json!({"key": "late"}))).is_err()); // iws-agent prove no local waiter can consume a result after cancellation 2026-12-03-04-20
+    assert_eq!( // iws-agent check the effect remains uncertain after dispatch 2026-12-03-04-20
+        audit.events().iter().map(|event| event.status).collect::<Vec<_>>(), // iws-agent inspect only bounded status evidence 2026-12-03-04-20
+        vec![AgentToolAuditStatus::AuthorizationAllowed, AgentToolAuditStatus::Started, AgentToolAuditStatus::OutcomeUnknown], // iws-agent distinguish local cancellation from confirmed effect outcome 2026-12-03-04-20
+    ); // iws-agent finish expected unknown-outcome audit assertion 2026-12-03-04-20
+    assert_eq!(sibling_control.state(), WorkflowState::Completed); // iws-agent ensure cancellation did not alter sibling state 2026-12-03-04-20
+} // iws-agent finish pending tool-result cancellation regression 2026-12-03-04-20
 
 #[tokio::test]
 async fn cancellation_between_tool_calls_prevents_later_dispatch() {
