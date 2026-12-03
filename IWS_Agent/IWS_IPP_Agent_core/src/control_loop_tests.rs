@@ -325,6 +325,40 @@ impl LoopHooks for CancelDuringAuthorizationHook {
     }
 }
 
+struct PendingAuthorizationDrop(Arc<AtomicBool>); // iws-agent detect cancellation dropping approval 2026-12-03-01-29
+
+impl Drop for PendingAuthorizationDrop { // iws-agent track pending approval future disposal 2026-12-03-01-29
+    fn drop(&mut self) { // iws-agent mark the approval wait as dropped 2026-12-03-01-29
+        self.0.store(true, Ordering::Release); // iws-agent publish approval future disposal 2026-12-03-01-29
+    } // iws-agent finish approval-drop marker 2026-12-03-01-29
+} // iws-agent finish approval-drop marker type 2026-12-03-01-29
+
+struct PendingAuthorizationObserver { // iws-agent model an outstanding human approval 2026-12-03-01-29
+    entered: Notify, // iws-agent signal when approval is pending 2026-12-03-01-29
+    dropped: Arc<AtomicBool>, // iws-agent observe cancellation cleanup 2026-12-03-01-29
+    started: AtomicUsize, // iws-agent count actions admitted after approval 2026-12-03-01-29
+} // iws-agent finish pending-approval observer 2026-12-03-01-29
+
+#[async_trait::async_trait] // iws-agent implement a deterministic pending approval 2026-12-03-01-29
+impl TurnObserver for PendingAuthorizationObserver { // iws-agent exercise the real authorization boundary 2026-12-03-01-29
+    async fn authorize( // iws-agent hold the proposed action until cancellation 2026-12-03-01-29
+        &self, // iws-agent use this observer instance 2026-12-03-01-29
+        _call: &ToolCall, // iws-agent keep the proposal unused in this gate 2026-12-03-01-29
+        _authority: &str, // iws-agent keep authority unchanged 2026-12-03-01-29
+        _read_only: bool, // iws-agent keep replay classification unchanged 2026-12-03-01-29
+    ) -> Result<(), ObjectFault> { // iws-agent return only if the gate is released 2026-12-03-01-29
+        let _drop = PendingAuthorizationDrop(Arc::clone(&self.dropped)); // iws-agent track future cancellation 2026-12-03-01-29
+        self.entered.notify_one(); // iws-agent expose the pending state to the test 2026-12-03-01-29
+        std::future::pending::<Result<(), ObjectFault>>().await // iws-agent wait for turn cancellation 2026-12-03-01-29
+    } // iws-agent finish pending authorization callback 2026-12-03-01-29
+
+    fn started(&self, _call: &ToolCall) { // iws-agent count any dispatched action 2026-12-03-01-29
+        self.started.fetch_add(1, Ordering::Relaxed); // iws-agent record the dispatch boundary 2026-12-03-01-29
+    } // iws-agent finish started callback 2026-12-03-01-29
+
+    fn finished(&self, _call_id: &str, _tool_id: &str, _result: &Value, _failed: bool) {} // iws-agent needs no result callback state 2026-12-03-01-29
+} // iws-agent finish pending-approval observer implementation 2026-12-03-01-29
+
 struct CancelDuringToolProvider {
     inner: Arc<dyn ToolProvider>,
     control: TurnControl,
@@ -6853,6 +6887,86 @@ async fn cancellation_during_authorization_prevents_tool_dispatch() {
         "a tool must not be invoked after cancellation was accepted"
     );
 }
+
+#[tokio::test] // iws-agent test pending approval isolation 2026-12-03-01-56
+async fn approval_wait_is_turn_local() { // iws-agent check sibling progress and local cancellation 2026-12-03-01-56
+    let fixture = fixture( // iws-agent prepare a bounded Agent test fixture 2026-12-03-01-56
+        AgentKind::Copilot, // iws-agent use the existing Copilot contract 2026-12-03-01-56
+        "memory_read", // iws-agent select the existing read tool 2026-12-03-01-56
+        AgentMode::Agent, // iws-agent enable the proposed tool in the manifest 2026-12-03-01-56
+    ).await; // iws-agent finish deterministic fixture setup 2026-12-03-01-56
+    let invocations = Arc::new(Mutex::new(Vec::new())); // iws-agent record all provider dispatches 2026-12-03-01-56
+    let source_tools = Arc::clone(&fixture.0.tools); // iws-agent retain bound tool descriptors 2026-12-03-01-56
+    let tools = Arc::new(RecordingDenyToolProvider { // iws-agent make unexpected dispatch observable 2026-12-03-01-56
+        inner: source_tools, // iws-agent preserve the fixture's tool contracts 2026-12-03-01-56
+        invocations: Arc::clone(&invocations), // iws-agent share the dispatch record 2026-12-03-01-56
+    }); // iws-agent finish recording provider setup 2026-12-03-01-56
+    let runtime = Arc::new(AgentRuntime::new( // iws-agent share one Agent runtime across turns 2026-12-03-01-56
+        AgentKind::Copilot, // iws-agent bind the Copilot family 2026-12-03-01-56
+        AgentMode::Agent, // iws-agent retain the admitted Agent mode 2026-12-03-01-56
+        tools, // iws-agent use the recording provider 2026-12-03-01-56
+    )); // iws-agent finish shared Agent runtime setup 2026-12-03-01-56
+    let manifest = Arc::new(fixture.1); // iws-agent share one validated manifest 2026-12-03-01-56
+    let backend = Arc::new(fixture.2); // iws-agent share the scripted model backend 2026-12-03-01-56
+    let mut request = fixture.3; // iws-agent prepare the approval-bound request 2026-12-03-01-56
+    request.request_id = "pending-approval-turn".to_owned(); // iws-agent identify the pending turn 2026-12-03-01-56
+    let mut sibling_request = request.clone(); // iws-agent keep sibling input independent 2026-12-03-01-56
+    sibling_request.request_id = "sibling-turn".to_owned(); // iws-agent identify the sibling run 2026-12-03-01-56
+    let pending_call = ToolCall { // iws-agent propose one action requiring approval 2026-12-03-01-56
+        call_id: "pending-approval".to_owned(), // iws-agent bind approval to its proposal 2026-12-03-01-56
+        tool_id: "memory_read".to_owned(), // iws-agent use a declared read tool 2026-12-03-01-56
+        arguments: json!({"key": "pending"}), // iws-agent provide bounded local input 2026-12-03-01-56
+    }; // iws-agent finish the pending proposal 2026-12-03-01-56
+    *backend.turns.lock().await = VecDeque::from([vec![pending_call], Vec::new()]); // iws-agent queue approval and sibling responses 2026-12-03-01-56
+    let pending_control = TurnControl::default(); // iws-agent retain control for the pending turn 2026-12-03-01-56
+    let run_control = pending_control.clone(); // iws-agent bind the task to its own control 2026-12-03-01-56
+    let sibling_control = TurnControl::default(); // iws-agent isolate sibling lifecycle state 2026-12-03-01-56
+    let observer = Arc::new(PendingAuthorizationObserver { // iws-agent suspend the real authorization boundary 2026-12-03-01-56
+        entered: Notify::new(), // iws-agent signal when approval is outstanding 2026-12-03-01-56
+        dropped: Arc::new(AtomicBool::new(false)), // iws-agent verify cancellation drops the wait 2026-12-03-01-56
+        started: AtomicUsize::new(0), // iws-agent verify no action starts before approval 2026-12-03-01-56
+    }); // iws-agent finish pending observer setup 2026-12-03-01-56
+    let approval_entered = observer.entered.notified(); // iws-agent await actual pending authorization 2026-12-03-01-56
+    let scoped_observer: Arc<dyn TurnObserver> = observer.clone(); // iws-agent scope approval to its turn 2026-12-03-01-56
+    let task_runtime = Arc::clone(&runtime); // iws-agent share runtime without sharing turn control 2026-12-03-01-56
+    let task_manifest = Arc::clone(&manifest); // iws-agent retain manifest for the pending task 2026-12-03-01-56
+    let task_backend = Arc::clone(&backend); // iws-agent retain backend for the pending task 2026-12-03-01-56
+    let pending_task = tokio::spawn(async move { // iws-agent run one turn with pending approval 2026-12-03-01-56
+        TURN_OBSERVER.scope(scoped_observer, task_runtime.run( // iws-agent install the real observer 2026-12-03-01-56
+            request, // iws-agent submit the pending turn's request 2026-12-03-01-56
+            &task_manifest, // iws-agent pass its validated manifest 2026-12-03-01-56
+            task_backend.as_ref(), // iws-agent use the shared scripted backend 2026-12-03-01-56
+            "pending-run", // iws-agent keep this tool scope local 2026-12-03-01-56
+            run_control, // iws-agent use only this turn's control 2026-12-03-01-56
+        )).await // iws-agent wait for bounded turn settlement 2026-12-03-01-56
+    }); // iws-agent finish pending-turn task setup 2026-12-03-01-56
+    tokio::time::timeout(std::time::Duration::from_secs(1), approval_entered) // iws-agent bound pending-state synchronization 2026-12-03-01-56
+        .await // iws-agent wait until observer authorization begins 2026-12-03-01-56
+        .expect("the proposal reaches pending authorization"); // iws-agent require the real approval wait 2026-12-03-01-56
+    assert_eq!(pending_control.state(), WorkflowState::AwaitingAuthorization); // iws-agent confirm the first turn is paused 2026-12-03-01-56
+    let sibling_response = runtime.run( // iws-agent run a sibling while approval is pending 2026-12-03-01-56
+        sibling_request, // iws-agent submit independent sibling input 2026-12-03-01-56
+        &manifest, // iws-agent reuse the same bound manifest 2026-12-03-01-56
+        backend.as_ref(), // iws-agent reuse the same backend process 2026-12-03-01-56
+        "sibling-run", // iws-agent keep sibling scope distinct 2026-12-03-01-56
+        sibling_control.clone(), // iws-agent pass only sibling control 2026-12-03-01-56
+    ).await.expect("the sibling completes while approval is pending"); // iws-agent prove pending approval does not block a sibling 2026-12-03-01-56
+    assert_eq!(sibling_response.content, "Verified"); // iws-agent verify sibling receives its own backend result 2026-12-03-01-56
+    assert_eq!(sibling_control.state(), WorkflowState::Completed); // iws-agent verify sibling completion is independent 2026-12-03-01-56
+    assert_eq!(pending_control.state(), WorkflowState::AwaitingAuthorization); // iws-agent ensure sibling did not settle the pending turn 2026-12-03-01-56
+    pending_control.cancel(); // iws-agent cancel only the approval-owning turn 2026-12-03-01-56
+    let error = tokio::time::timeout(std::time::Duration::from_secs(1), pending_task) // iws-agent require prompt local cancellation 2026-12-03-01-56
+        .await // iws-agent await the cancelled turn 2026-12-03-01-56
+        .expect("cancellation settles the pending turn promptly") // iws-agent ensure approval does not block Stop 2026-12-03-01-56
+        .expect("pending Agent task does not panic") // iws-agent surface unexpected task failure 2026-12-03-01-56
+        .expect_err("cancellation prevents the pending tool action"); // iws-agent require typed cancellation 2026-12-03-01-56
+    assert_eq!(error.code, "AGENT_CANCELLED"); // iws-agent preserve local cancellation fault 2026-12-03-01-56
+    assert_eq!(pending_control.state(), WorkflowState::Cancelled); // iws-agent verify the originating state is terminal 2026-12-03-01-56
+    assert!(observer.dropped.load(Ordering::Acquire)); // iws-agent prove pending authorization was dropped 2026-12-03-01-56
+    assert_eq!(observer.started.load(Ordering::Relaxed), 0); // iws-agent prove no action reached start 2026-12-03-01-56
+    assert!(invocations.lock().await.is_empty()); // iws-agent prove no cancelled proposal reached provider 2026-12-03-01-56
+    assert_eq!(sibling_control.state(), WorkflowState::Completed); // iws-agent preserve sibling's terminal state 2026-12-03-01-56
+} // iws-agent finish turn-local pending approval regression 2026-12-03-01-56
 
 #[tokio::test]
 async fn cancellation_between_tool_calls_prevents_later_dispatch() {
