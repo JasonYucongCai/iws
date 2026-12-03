@@ -254,6 +254,45 @@ mod tests {
         }
     }
 
+    struct InterleavedProvider { // iws-agent hold one bound service result while another root completes 2026-12-02-19-52
+        descriptors: Vec<ToolDescriptor>, // iws-agent expose the same tool contract to both roots 2026-12-02-19-52
+        entered: tokio::sync::mpsc::UnboundedSender<String>, // iws-agent report deterministic provider admission 2026-12-02-19-52
+        release_first: Arc<tokio::sync::Notify>, // iws-agent control only root A's local service result 2026-12-02-19-52
+    } // iws-agent finish interleaved service fixture 2026-12-02-19-52
+
+    #[async_trait] // iws-agent run a deterministic service provider without network access 2026-12-02-19-52
+    impl ToolProvider for InterleavedProvider { // iws-agent isolate tool results by each admitted request 2026-12-02-19-52
+        fn descriptors(&self) -> &[ToolDescriptor] { &self.descriptors } // iws-agent return the fixed test contract 2026-12-02-19-52
+        fn is_enabled(&self, id: &str) -> bool { id != "disabled" } // iws-agent permit the parent and lookup channels 2026-12-02-19-52
+        async fn invoke(&self, id: &str, request: Value) -> Result<Value, ToolFault> { // iws-agent expose independently released service work 2026-12-02-19-52
+            if id != "lookup" { return Err(ToolFault::NotFound); } // iws-agent reject any unbound provider identity 2026-12-02-19-52
+            let run = request["run"].as_str().ok_or(ToolFault::InvalidRequest)?.to_owned(); // iws-agent retain only the test's business result key 2026-12-02-19-52
+            self.entered.send(run.clone()).map_err(|_| ToolFault::ExecutionFailed)?; // iws-agent let the test observe each service admission 2026-12-02-19-52
+            if run == "A" { self.release_first.notified().await; } // iws-agent hold A until B has settled 2026-12-02-19-52
+            Ok(json!({"run": run})) // iws-agent return the result belonging to this service request 2026-12-02-19-52
+        } // iws-agent finish deterministic provider invocation 2026-12-02-19-52
+    } // iws-agent finish interleaved provider implementation 2026-12-02-19-52
+
+    struct ConcurrentParent(Arc<BasicToolNode>); // iws-agent forward each root's own request into the bound tool 2026-12-02-19-52
+
+    #[async_trait] // iws-agent route two independently admitted roots through one Agent tool node 2026-12-02-19-52
+    impl ProcessingObject for ConcurrentParent { // iws-agent retain the original Object boundary 2026-12-02-19-52
+        async fn process(&self, request: ObjectRequest) -> Result<Value, ObjectFault> { // iws-agent pass only declared business input to the tool 2026-12-02-19-52
+            let run = request.payload["arguments"]["run"] // iws-agent use the unique fixture label only for audit correlation 2026-12-02-20-08
+                .as_str() // iws-agent require a valid test label 2026-12-02-20-08
+                .ok_or_else(|| ObjectFault { // iws-agent reject malformed fixture input explicitly 2026-12-02-20-08
+                    code: ToolFault::InvalidRequest.protocol_code().into(), // iws-agent preserve the existing bounded request fault 2026-12-02-20-08
+                })?; // iws-agent stop before any service call on invalid input 2026-12-02-20-08
+            let result = self.0.invoke_in( // iws-agent set only the test service correlation marker 2026-12-02-20-08
+                run, // iws-agent distinguish service audit rows without using it as identity 2026-12-02-20-08
+                "lookup", // iws-agent invoke the bound service tool 2026-12-02-20-08
+                request.payload["arguments"].clone(), // iws-agent pass only declared tool arguments 2026-12-02-20-08
+            ).await; // iws-agent await the trusted continuation result 2026-12-02-20-08
+            result.map(|result| json!({"result": result})) // iws-agent preserve the matching service result 2026-12-02-20-08
+                .map_err(|error| ObjectFault { code: error.protocol_code().into() }) // iws-agent keep tool faults typed at the Object boundary 2026-12-02-20-08
+        } // iws-agent finish concurrent parent processing 2026-12-02-19-52
+    } // iws-agent finish concurrent parent Object 2026-12-02-19-52
+
     #[tokio::test]
     async fn bound_tool_cannot_start_a_root_and_shares_parent_trace() {
         let provider = Arc::new(Provider { descriptors: vec![ToolDescriptor {
@@ -285,4 +324,93 @@ mod tests {
         assert!(events.iter().any(|event| event.channel_id == "lookup" && event.incidence_number == Some(incidence))); // iws-agent bind ServiceCaller continuation to the parent run 2026-12-02-05-05
         assert!(events.iter().all(|event| event.incidence_number == Some(incidence))); // iws-agent reject accidental root reallocation within one bound call 2026-12-02-05-05
     }
+
+    #[tokio::test] // iws-agent verify two bound service continuations remain run-isolated 2026-12-02-19-52
+    async fn bound_service_roots_with_identical_local_ids_complete_independently() { // iws-agent exercise out-of-order results with reused request IDs 2026-12-02-19-52
+        let (entered, mut admissions) = tokio::sync::mpsc::unbounded_channel(); // iws-agent observe which service call entered first 2026-12-02-19-52
+        let release_first = Arc::new(tokio::sync::Notify::new()); // iws-agent leave root A pending until root B completes 2026-12-02-19-52
+        let provider = Arc::new(InterleavedProvider { // iws-agent share one service instance across admitted roots 2026-12-02-19-52
+            descriptors: vec![ToolDescriptor { // iws-agent bind one exact deterministic tool 2026-12-02-19-52
+                tool_id: "lookup".into(), // iws-agent use the declared service tool identity 2026-12-02-19-52
+                version: "1".into(), // iws-agent bind the test descriptor version 2026-12-02-19-52
+                description: "Fixture".into(), // iws-agent keep the test descriptor local 2026-12-02-19-52
+                request_schema: json!({"type":"object"}), // iws-agent accept only structured test input 2026-12-02-19-52
+                result_schema: json!({"type":"object"}), // iws-agent return structured test results 2026-12-02-19-52
+                authority_scope: "fixture".into(), // iws-agent bind the declared local test scope 2026-12-02-19-52
+                replay_policy: ReplayPolicy::Idempotent, // iws-agent avoid implying non-idempotent test effects 2026-12-02-19-52
+            }], // iws-agent finish the single-tool provider catalog 2026-12-02-19-52
+            entered, // iws-agent install the deterministic admission signal 2026-12-02-19-52
+            release_first: release_first.clone(), // iws-agent share the first result gate with the fixture 2026-12-02-19-52
+        }); // iws-agent finish interleaved provider construction 2026-12-02-19-52
+        let audit = Arc::new(RecordingAudit::default()); // iws-agent observe root and target audit identities 2026-12-02-19-52
+        let tool = Arc::new(BasicToolNode::bind_for( // iws-agent build the existing trusted ServiceCaller path 2026-12-02-19-52
+            provider.clone(), // iws-agent use the shared deterministic service provider 2026-12-02-19-52
+            audit.clone(), // iws-agent retain one audit chain across both executors 2026-12-02-19-52
+            Some(ServiceCaller::new("iws-agent-basic-tools".into(), "invoke".into())), // iws-agent bind continuation to the parent channel 2026-12-02-19-52
+        ).unwrap()); // iws-agent require the bound tool node to construct 2026-12-02-19-52
+        let parent = RuntimeNode::bind_local( // iws-agent admit both roots through the same parent Executor 2026-12-02-19-52
+            DECLARATION, // iws-agent use the existing single-channel Agent declaration 2026-12-02-19-52
+            "iws-agent-basic-tools", // iws-agent bind the trusted caller node ID 2026-12-02-19-52
+            "invoke", // iws-agent bind the trusted caller channel ID 2026-12-02-19-52
+            ChannelBinding { // iws-agent install the forwarding Object and ordinary local policy 2026-12-02-19-52
+                object: Arc::new(ConcurrentParent(tool)), // iws-agent forward each invocation's business payload 2026-12-02-19-52
+                policy: Arc::new(LocalToolPolicy { // iws-agent keep parent root admission explicitly guarded 2026-12-02-19-52
+                    provider: provider.clone(), // iws-agent recheck the same local provider availability 2026-12-02-19-52
+                    tool_id: "invoke".into(), // iws-agent bind the parent channel identity 2026-12-02-19-52
+                    origin: InputOrigin::Local, // iws-agent admit only local roots in this fixture 2026-12-02-19-52
+                }), // iws-agent finish parent policy binding 2026-12-02-19-52
+            }, // iws-agent finish parent channel binding 2026-12-02-19-52
+            audit.clone(), // iws-agent share append-only local audit evidence 2026-12-02-19-52
+            Duration::from_secs(5), // iws-agent keep the parent invocation deadline finite 2026-12-02-19-52
+        ).unwrap(); // iws-agent require the deterministic parent Executor 2026-12-02-19-52
+        let input = |run: &str| iws_ipp_runtime::records::InvocationInput { // iws-agent create root requests with deliberately reused local IDs 2026-12-02-19-52
+            context: InvocationContext { // iws-agent preserve the common source contract 2026-12-02-19-52
+                node_id: "iws-agent-basic-tools".into(), // iws-agent identify the same bound node 2026-12-02-19-52
+                channel_id: "invoke".into(), // iws-agent identify the same bound channel 2026-12-02-19-52
+                invocation_id: "same-local-id".into(), // iws-agent intentionally reuse an invocation ID across roots 2026-12-02-19-52
+                correlation_id: Some("same-correlation".into()), // iws-agent intentionally reuse the correlation ID across roots 2026-12-02-19-52
+                source: InputOrigin::Local, // iws-agent identify each independent local root 2026-12-02-19-52
+                source_node_id: None, // iws-agent omit untrusted caller-supplied source identity 2026-12-02-19-52
+                source_channel_id: None, // iws-agent omit untrusted caller-supplied source channel 2026-12-02-19-52
+                edge_id: None, // iws-agent keep this direct root out of internal route settlement 2026-12-02-19-52
+            }, // iws-agent finish the deliberately colliding request context 2026-12-02-19-52
+            payload: json!({"tool_id":"lookup","arguments":{"run":run}}), // iws-agent satisfy the declared Agent tool request envelope 2026-12-02-19-52
+            expected_digest: None, // iws-agent retain the local Executor's normal digest behavior 2026-12-02-19-52
+        }; // iws-agent finish deterministic root request construction 2026-12-02-19-52
+        let executor_a = parent.executor("invoke").unwrap(); // iws-agent retain root A's bound Executor 2026-12-02-19-52
+        let task_a = tokio::spawn(async move { executor_a.execute_traced(input("A")).await }); // iws-agent start A and hold its service response 2026-12-02-19-52
+        assert_eq!( // iws-agent require A to reach its service boundary 2026-12-02-19-52
+            tokio::time::timeout(Duration::from_secs(2), admissions.recv()).await.unwrap(), // iws-agent bound the deterministic admission wait 2026-12-02-19-52
+            Some("A".to_owned()), // iws-agent confirm A owns the first pending result 2026-12-02-19-52
+        ); // iws-agent finish A admission assertion 2026-12-02-19-52
+        let executor_b = parent.executor("invoke").unwrap(); // iws-agent retain root B's bound Executor 2026-12-02-19-52
+        let task_b = tokio::spawn(async move { executor_b.execute_traced(input("B")).await }); // iws-agent start B with the same local request IDs 2026-12-02-19-52
+        assert_eq!( // iws-agent require B to reach its service boundary independently 2026-12-02-19-52
+            tokio::time::timeout(Duration::from_secs(2), admissions.recv()).await.unwrap(), // iws-agent bound the second admission wait 2026-12-02-19-52
+            Some("B".to_owned()), // iws-agent confirm B has a distinct pending service request 2026-12-02-19-52
+        ); // iws-agent finish B admission assertion 2026-12-02-19-52
+        let (result_b, snapshot_b) = tokio::time::timeout(Duration::from_secs(2), task_b).await.unwrap().unwrap(); // iws-agent settle B before A is released 2026-12-02-19-52
+        assert_eq!(result_b.unwrap().output, json!({"result":{"run":"B"}})); // iws-agent prove B receives only B's service result 2026-12-02-19-52
+        assert!(!task_a.is_finished()); // iws-agent prove A remains pending after B completes 2026-12-02-19-52
+        release_first.notify_one(); // iws-agent release A only after B's settlement 2026-12-02-19-52
+        let (result_a, snapshot_a) = tokio::time::timeout(Duration::from_secs(2), task_a).await.unwrap().unwrap(); // iws-agent settle A after its own service result is released 2026-12-02-19-52
+        assert_eq!(result_a.unwrap().output, json!({"result":{"run":"A"}})); // iws-agent prove A receives only A's service result 2026-12-02-19-52
+        let incidence_a = snapshot_a.unwrap().id.number(); // iws-agent retain A's Executor-assigned root identity 2026-12-02-19-52
+        let incidence_b = snapshot_b.unwrap().id.number(); // iws-agent retain B's Executor-assigned root identity 2026-12-02-19-52
+        assert_ne!(incidence_a, incidence_b); // iws-agent require fresh incidence allocation despite reused local IDs 2026-12-02-19-52
+        let events = audit.0.lock().unwrap(); // iws-agent inspect the shared append-only execution evidence 2026-12-02-19-52
+        for channel in ["invoke", "lookup"] { // iws-agent check parent and bound-service audit boundaries 2026-12-02-19-52
+            let incidences: Vec<_> = events.iter().filter(|event| event.channel_id == channel).map(|event| event.incidence_number).collect(); // iws-agent collect each boundary's saved incidence 2026-12-02-19-52
+            assert!(incidences.contains(&Some(incidence_a))); // iws-agent require A's evidence at both boundaries 2026-12-02-19-52
+            assert!(incidences.contains(&Some(incidence_b))); // iws-agent require B's evidence at both boundaries 2026-12-02-19-52
+            assert!(incidences.iter().all(|incidence| *incidence == Some(incidence_a) || *incidence == Some(incidence_b))); // iws-agent reject missing or foreign incidence evidence 2026-12-02-19-52
+        } // iws-agent finish parent and service audit checks 2026-12-02-19-52
+        let service_events: Vec<_> = events.iter().filter(|event| event.channel_id == "lookup").collect(); // iws-agent correlate target audit rows with the controlled result order 2026-12-02-20-08
+        assert!(!service_events.is_empty()); // iws-agent require service-side audit evidence 2026-12-02-20-08
+        assert!(service_events.iter().all(|event| match event.correlation_id.as_deref() { // iws-agent verify each service event retains its matching root 2026-12-02-20-08
+            Some("A") => event.incidence_number == Some(incidence_a), // iws-agent bind A's service records to A's root 2026-12-02-20-08
+            Some("B") => event.incidence_number == Some(incidence_b), // iws-agent bind B's service records to B's root 2026-12-02-20-08
+            _ => false, // iws-agent reject missing or unrecognized test correlations 2026-12-02-20-08
+        })); // iws-agent finish exact service audit ownership assertion 2026-12-02-20-08
+    } // iws-agent finish out-of-order bound-service regression 2026-12-02-19-52
 }
