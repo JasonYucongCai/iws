@@ -8,9 +8,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use iws_agent_tools::{ // iws-agent reuse shared Agent catalog and schema bounds 2026-12-04-04-59
+    bounded_single_model_tool_list_size, // iws-agent preflight model-facing definitions before MCP startup 2026-12-04-10-55
     bounded_tool_schema_size, // iws-agent validate provider schemas before compiling them 2026-12-04-04-59
     ReplayPolicy, // iws-agent preserve the configured replay policy contract 2026-12-04-04-59
     ToolDescriptor, // iws-agent preserve the Agent descriptor contract 2026-12-04-04-59
+    MAX_MODEL_TOOL_DEFINITION_BYTES, // iws-agent use the Agent request's shared tool-definition ceiling 2026-12-04-10-55
     ToolFault, // iws-agent preserve typed MCP invocation faults 2026-12-04-04-59
     ToolProvider, // iws-agent preserve the Agent tool-provider contract 2026-12-04-04-59
     MAX_TOOL_DESCRIPTOR_COUNT, // iws-agent use the same catalog limit as Agent runtime 2026-12-04-04-59
@@ -138,6 +140,15 @@ impl McpServerConfig {
             validate_tool_schema_bounds(&tool.request_schema, &mut remaining_schema_bytes)?; // iws-agent bound request schemas before compilation 2026-12-04-04-59
             validate_tool_schema_bounds(&tool.result_schema, &mut remaining_schema_bytes)?; // iws-agent bound result schemas before compilation 2026-12-04-04-59
         } // iws-agent finish all schema preflight checks before compilation 2026-12-04-04-59
+        for tool in &self.allowed_tools { // iws-agent check model-facing descriptor size only after schema catalog bounds 2026-12-04-10-55
+            bounded_single_model_tool_list_size( // iws-agent reject individually oversized model definitions before child startup 2026-12-04-10-55
+                &tool.public_tool_id, // iws-agent use the exact name sent to the model 2026-12-04-10-55
+                &tool.description, // iws-agent include model-visible description bytes 2026-12-04-10-55
+                &tool.request_schema, // iws-agent include the request schema sent as parameters 2026-12-04-10-55
+                MAX_MODEL_TOOL_DEFINITION_BYTES, // iws-agent include the JSON list envelope in the shared limit 2026-12-04-10-55
+            ) // iws-agent finish the bounded per-tool model definition check 2026-12-04-10-55
+            .map_err(|_| McpConfigurationError::ToolDefinitionLimit)?; // iws-agent return a typed preflight failure before MCP process launch 2026-12-04-10-55
+        } // iws-agent finish model definition preflight before schema compilation 2026-12-04-10-55
         for tool in &self.allowed_tools { // iws-agent compile validators only after every schema passes preflight 2026-12-04-04-59
             jsonschema::validator_for(&tool.request_schema)
                 .map_err(|error| McpConfigurationError::InvalidSchema(error.to_string()))?;
@@ -585,6 +596,8 @@ pub enum McpConfigurationError {
     ToolBindingLimit, // iws-agent expose the shared MCP descriptor bound as a typed configuration fault 2026-12-04-04-59
     #[error("MCP tool schemas exceed the Agent runtime's size, catalog, or nesting limits")] // iws-agent report bounded-schema configuration failures 2026-12-04-04-59
     ToolSchemaLimit, // iws-agent expose schema preflight rejection as a typed fault 2026-12-04-04-59
+    #[error("MCP model-facing tool definition exceeds the Agent request limit")] // iws-agent identify a per-tool model definition preflight failure 2026-12-04-10-55
+    ToolDefinitionLimit, // iws-agent reject descriptors the Agent cannot include in one request 2026-12-04-10-55
     #[error("MCP tool schema is invalid: {0}")]
     InvalidSchema(String),
 }
@@ -733,6 +746,28 @@ mod tests {
         config.executable_path = std::path::PathBuf::new(); // iws-agent prove the limit is checked before executable resolution 2026-12-04-10-15
         assert_eq!(config.validate(), Err(super::McpConfigurationError::EnvironmentLimit)); // iws-agent reject oversized entries before filesystem access 2026-12-04-10-15
     } // iws-agent finish MCP environment byte-limit regression 2026-12-04-10-15
+
+    #[test] // iws-agent bound each model-facing MCP definition before child startup 2026-12-04-10-55
+    fn mcp_config_enforces_model_tool_definition_limit() { // iws-agent cover the exact request boundary and one-byte overflow 2026-12-04-10-55
+        let mut tool = binding(); // iws-agent start with a valid local tool definition 2026-12-04-10-55
+        let base_size = super::bounded_single_model_tool_list_size( // iws-agent measure the array envelope and fixed definition fields 2026-12-04-10-55
+            &tool.public_tool_id, // iws-agent use the model-visible identifier 2026-12-04-10-55
+            "", // iws-agent leave description empty while deriving its fixed encoding overhead 2026-12-04-10-55
+            &tool.request_schema, // iws-agent include the exact request schema used by the model 2026-12-04-10-55
+            super::MAX_MODEL_TOOL_DEFINITION_BYTES, // iws-agent cap sizing at the shared Agent request bound 2026-12-04-10-55
+        ) // iws-agent finish fixed model definition size measurement 2026-12-04-10-55
+        .expect("the empty-description definition fits"); // iws-agent verify the local fixture starts below the limit 2026-12-04-10-55
+        tool.description = "x".repeat( // iws-agent reach the exact serialized request-size boundary 2026-12-04-10-55
+            super::MAX_MODEL_TOOL_DEFINITION_BYTES - base_size, // iws-agent account for every added UTF-8 description byte 2026-12-04-10-55
+        ); // iws-agent finish exact-size model description 2026-12-04-10-55
+        let mut config = server_config(vec![tool]); // iws-agent validate the exact-boundary configuration without starting a child 2026-12-04-10-55
+        assert_eq!(config.validate(), Ok(())); // iws-agent accept one serialized model tool list at its inclusive ceiling 2026-12-04-10-55
+        config.allowed_tools[0].description.push('x'); // iws-agent exceed the request bound by one encoded byte 2026-12-04-10-55
+        assert_eq!( // iws-agent require a typed configuration rejection 2026-12-04-10-55
+            config.validate(), // iws-agent run the same preflight used before MCP child startup 2026-12-04-10-55
+            Err(super::McpConfigurationError::ToolDefinitionLimit) // iws-agent reject the oversized model-facing descriptor 2026-12-04-10-55
+        ); // iws-agent finish model tool definition boundary assertion 2026-12-04-10-55
+    } // iws-agent finish MCP model definition limit regression 2026-12-04-10-55
 
     #[test] // iws-agent reject oversized configured schemas before JSON Schema compilation 2026-12-04-04-59
     fn mcp_config_rejects_oversized_schema_before_compilation() { // iws-agent guard the individual schema byte boundary 2026-12-04-04-59

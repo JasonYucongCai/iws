@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use iws_agent_tools::{ // iws-agent reuse the shared bounded schema validator 2026-12-04-04-59
     bounded_tool_schema_size, // iws-agent check schema size before allocating encoded copies 2026-12-04-04-59
+    ModelToolDefinitionRef, // iws-agent share the measured model tool shape with MCP preflight 2026-12-04-10-55
     ReplayPolicy, // iws-agent preserve the Agent tool replay contract 2026-12-04-04-59
     ToolDescriptor, // iws-agent preserve the shared descriptor contract 2026-12-04-04-59
     ToolProvider, // iws-agent preserve the shared provider contract 2026-12-04-04-59
@@ -48,7 +49,7 @@ pub(crate) const MAX_TOOL_ID_BYTES: usize = 1_024;
 pub(crate) const MAX_AGENT_IDENTIFIER_BYTES: usize = 1_024;
 pub(crate) const MAX_AGENT_JSON_DEPTH: usize = MAX_TOOL_SCHEMA_DEPTH; // iws-agent keep Agent JSON and shared schema nesting bounds aligned 2026-12-04-04-59
 pub(crate) const MAX_MODEL_CONTINUATION_BYTES: usize = 2 * 1024 * 1024;
-pub(crate) const MAX_MODEL_TOOL_DEFINITION_BYTES: usize = MAX_MODEL_CONTINUATION_BYTES;
+pub(crate) const MAX_MODEL_TOOL_DEFINITION_BYTES: usize = iws_agent_tools::MAX_MODEL_TOOL_DEFINITION_BYTES; // iws-agent use the shared model-facing definition limit 2026-12-04-10-55
 pub(crate) const MAX_MODEL_CONTEXT_BYTES: usize = 8 * 1024 * 1024;
 // Reserve an allowance for provider message framing not represented by text bytes.
 const PROMPT_MESSAGE_OVERHEAD_TOKENS: u64 = 4;
@@ -1232,13 +1233,6 @@ fn validate_agent_identifier(value: &str, fault_code: &'static str) -> Result<()
     }
 }
 
-#[derive(Serialize)]
-struct ModelToolReference<'a> {
-    name: &'a str,
-    description: &'a str,
-    parameters: &'a serde_json::Value,
-}
-
 struct CappedJsonWriter {
     bytes: Vec<u8>,
     max_bytes: usize,
@@ -1396,7 +1390,7 @@ pub(crate) fn collect_model_tool_definitions<'a>(
                 .write_all(b",")
                 .map_err(|_| bounded_json_fault(&writer, LIMIT_FAULT))?;
         }
-        let tool = ModelToolReference {
+        let tool = ModelToolDefinitionRef { // iws-agent measure the shared model-facing definition shape 2026-12-04-10-55
             name: &descriptor.tool_id,
             description: &descriptor.description,
             parameters: &descriptor.request_schema,
