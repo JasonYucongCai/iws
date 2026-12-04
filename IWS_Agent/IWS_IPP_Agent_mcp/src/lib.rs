@@ -91,10 +91,11 @@ impl McpServerConfig {
         if !executable.is_file() || !self.working_directory.is_dir() {
             return Err(McpConfigurationError::ExecutableUnavailable);
         }
-        if self.environment.keys().any(|key| {
+        if self.environment.iter().any(|(key, value)| { // iws-agent validate child environment values before process startup 2026-12-04-13-52
             key.trim().is_empty()
                 || key.contains('=')
                 || key.contains('\0')
+                || value.contains('\0') // iws-agent reject values the child-process environment cannot represent 2026-12-04-13-52
                 || key.to_ascii_uppercase().starts_with("IWS_SECRET_")
         }) {
             return Err(McpConfigurationError::InvalidEnvironment);
@@ -557,7 +558,7 @@ pub enum McpConfigurationError {
     InvalidSettings,
     #[error("MCP executable or working directory is unavailable")]
     ExecutableUnavailable,
-    #[error("MCP process environment contains an invalid or prohibited key")]
+    #[error("MCP process environment contains an invalid or prohibited name or value")] // iws-agent include invalid environment values in the typed configuration error 2026-12-04-13-52
     InvalidEnvironment,
     #[error("MCP tool bindings contain duplicate public IDs or remote names")]
     DuplicateToolBinding,
@@ -674,6 +675,16 @@ mod tests {
         config.working_directory = std::env::current_dir().expect("test working directory exists"); // iws-agent provide a local directory for remaining checks 2026-12-04-04-12
         assert_eq!(config.validate(), Err(super::McpConfigurationError::DuplicateToolBinding)); // iws-agent confirm exactly 256 reaches existing binding validation 2026-12-04-04-12
     } // iws-agent finish MCP allowlist boundary regression 2026-12-04-04-12
+
+    #[test] // iws-agent reject NUL in MCP environment values during config validation 2026-12-04-13-52
+    fn mcp_config_rejects_environment_values_with_nul() { // iws-agent keep invalid child values out of process startup 2026-12-04-13-52
+        let mut config = server_config(vec![binding()]); // iws-agent start from a valid local MCP configuration 2026-12-04-13-52
+        config.environment.insert("IWS_TEST".to_owned(), "first\0second".to_owned()); // iws-agent exercise an environment value that child processes cannot represent 2026-12-04-13-52
+        assert_eq!( // iws-agent require a typed validation error instead of a later spawn fault 2026-12-04-13-52
+            config.validate(), // iws-agent run the same preflight used by MCP startup 2026-12-04-13-52
+            Err(super::McpConfigurationError::InvalidEnvironment) // iws-agent classify NUL values as invalid environment configuration 2026-12-04-13-52
+        ); // iws-agent finish invalid-environment assertion 2026-12-04-13-52
+    } // iws-agent finish MCP environment-value regression 2026-12-04-13-52
 
     #[test] // iws-agent reject oversized configured schemas before JSON Schema compilation 2026-12-04-04-59
     fn mcp_config_rejects_oversized_schema_before_compilation() { // iws-agent guard the individual schema byte boundary 2026-12-04-04-59
