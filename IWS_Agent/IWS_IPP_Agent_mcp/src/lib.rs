@@ -122,21 +122,21 @@ impl McpServerConfig {
         if !matches!(environment_bytes, Some(bytes) if bytes <= MAX_ENVIRONMENT_UTF8_BYTES) { // iws-agent reject oversized or overflowing environment values 2026-12-04-10-23
             return Err(McpConfigurationError::EnvironmentLimit); // iws-agent report the typed MCP environment bound 2026-12-04-10-15
         } // iws-agent finish MCP environment size validation 2026-12-04-10-15
+        if self.environment.iter().any(|(key, value)| { // iws-agent reject invalid child environment before filesystem lookup 2026-12-04-15-11
+            key.trim().is_empty() // iws-agent reject empty environment names before path resolution 2026-12-04-15-11
+                || key.contains('=') // iws-agent reject names the child process cannot represent 2026-12-04-15-11
+                || key.contains('\0') // iws-agent reject NUL in child environment names 2026-12-04-15-11
+                || value.contains('\0') // iws-agent reject NUL in child environment values 2026-12-04-15-11
+                || key.to_ascii_uppercase().starts_with("IWS_SECRET_") // iws-agent keep reserved secret variables out of child configuration 2026-12-04-15-11
+        }) { // iws-agent finish pre-filesystem environment validation 2026-12-04-15-11
+            return Err(McpConfigurationError::InvalidEnvironment); // iws-agent return the typed config fault before path lookup 2026-12-04-15-11
+        } // iws-agent finish invalid child environment rejection 2026-12-04-15-11
         let executable = self
             .executable_path
             .canonicalize()
             .map_err(|_| McpConfigurationError::ExecutableUnavailable)?;
         if !executable.is_file() || !self.working_directory.is_dir() {
             return Err(McpConfigurationError::ExecutableUnavailable);
-        }
-        if self.environment.iter().any(|(key, value)| { // iws-agent validate child environment values before process startup 2026-12-04-13-52
-            key.trim().is_empty()
-                || key.contains('=')
-                || key.contains('\0')
-                || value.contains('\0') // iws-agent reject values the child-process environment cannot represent 2026-12-04-13-52
-                || key.to_ascii_uppercase().starts_with("IWS_SECRET_")
-        }) {
-            return Err(McpConfigurationError::InvalidEnvironment);
         }
 
         let mut names = HashSet::new();
@@ -759,6 +759,7 @@ mod tests {
     fn mcp_config_rejects_environment_values_with_nul() { // iws-agent keep invalid child values out of process startup 2026-12-04-13-52
         let mut config = server_config(vec![binding()]); // iws-agent start from a valid local MCP configuration 2026-12-04-13-52
         config.environment.insert("IWS_TEST".to_owned(), "first\0second".to_owned()); // iws-agent exercise an environment value that child processes cannot represent 2026-12-04-13-52
+        config.executable_path = std::path::PathBuf::new(); // iws-agent prove invalid environment preflight precedes executable lookup 2026-12-04-15-11
         assert_eq!( // iws-agent require a typed validation error instead of a later spawn fault 2026-12-04-13-52
             config.validate(), // iws-agent run the same preflight used by MCP startup 2026-12-04-13-52
             Err(super::McpConfigurationError::InvalidEnvironment) // iws-agent classify NUL values as invalid environment configuration 2026-12-04-13-52
