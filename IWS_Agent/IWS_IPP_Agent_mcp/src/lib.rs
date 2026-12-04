@@ -24,6 +24,7 @@ const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_MAX_REQUEST_BYTES: usize = 65_536;
 const DEFAULT_MAX_RESULT_BYTES: usize = 512 * 1024;
+const MAX_ALLOWED_MCP_TOOLS: usize = 256; // iws-agent align MCP allowlists with Agent catalog admission 2026-12-04-04-12
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +63,9 @@ impl McpServerConfig {
         {
             return Err(McpConfigurationError::InvalidSettings);
         }
+        if self.allowed_tools.len() > MAX_ALLOWED_MCP_TOOLS { // iws-agent reject unsupported MCP catalogs before process launch 2026-12-04-04-12
+            return Err(McpConfigurationError::ToolBindingLimit); // iws-agent report the bounded catalog rejection explicitly 2026-12-04-04-12
+        } // iws-agent finish MCP allowlist limit validation 2026-12-04-04-12
         if self.arguments.len() > 64
             || self
                 .arguments
@@ -421,6 +425,8 @@ pub enum McpConfigurationError {
     InvalidEnvironment,
     #[error("MCP tool bindings contain duplicate public IDs or remote names")]
     DuplicateToolBinding,
+    #[error("MCP allowlist exceeds the Agent runtime's 256-tool limit")] // iws-agent identify the unsupported catalog size 2026-12-04-04-12
+    ToolBindingLimit, // iws-agent expose the MCP descriptor bound as a typed configuration fault 2026-12-04-04-12
     #[error("MCP tool schema is invalid: {0}")]
     InvalidSchema(String),
 }
@@ -487,6 +493,26 @@ mod tests {
             replay_policy: ReplayPolicy::Idempotent,
         }
     }
+
+    #[test] // iws-agent verify the MCP allowlist boundary before spawning a server 2026-12-04-04-12
+    fn mcp_allowlist_matches_the_agent_runtime_limit() { // iws-agent cover over-limit rejection and the inclusive boundary 2026-12-04-04-12
+        let mut config = super::McpServerConfig { // iws-agent build a local config without a live MCP process 2026-12-04-04-12
+            server_id: "agent".to_owned(), // iws-agent provide a valid nonblank server identity 2026-12-04-04-12
+            executable_path: std::path::PathBuf::new(), // iws-agent ensure over-limit rejection precedes path resolution 2026-12-04-04-12
+            arguments: Vec::new(), // iws-agent keep the local validation fixture bounded 2026-12-04-04-12
+            working_directory: std::path::PathBuf::new(), // iws-agent avoid external working-directory dependencies 2026-12-04-04-12
+            environment: std::collections::BTreeMap::new(), // iws-agent use an empty test process environment 2026-12-04-04-12
+            allowed_tools: vec![binding(); super::MAX_ALLOWED_MCP_TOOLS + 1], // iws-agent exercise one entry above the Agent descriptor cap 2026-12-04-04-12
+            connect_timeout_ms: 1, // iws-agent set the required positive connection timeout 2026-12-04-04-12
+            call_timeout_ms: 1, // iws-agent set the required positive call timeout 2026-12-04-04-12
+            max_result_bytes: 1, // iws-agent set the required positive result bound 2026-12-04-04-12
+        }; // iws-agent finish local MCP configuration fixture 2026-12-04-04-12
+        assert_eq!(config.validate(), Err(super::McpConfigurationError::ToolBindingLimit)); // iws-agent reject excess descriptors before path access 2026-12-04-04-12
+        config.allowed_tools.pop(); // iws-agent reduce the fixture to the supported inclusive limit 2026-12-04-04-12
+        config.executable_path = std::env::current_exe().expect("test executable exists"); // iws-agent proceed past the limit using a local executable 2026-12-04-04-12
+        config.working_directory = std::env::current_dir().expect("test working directory exists"); // iws-agent provide a local directory for remaining checks 2026-12-04-04-12
+        assert_eq!(config.validate(), Err(super::McpConfigurationError::DuplicateToolBinding)); // iws-agent confirm exactly 256 reaches existing binding validation 2026-12-04-04-12
+    } // iws-agent finish MCP allowlist boundary regression 2026-12-04-04-12
 
     fn remote_tool(schema: Value) -> Tool {
         let input_schema: Map<String, Value> = schema.as_object().unwrap().clone();
