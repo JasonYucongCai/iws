@@ -8,7 +8,19 @@ use std::task::{Context, Poll};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use iws_agent_tools::{ReplayPolicy, ToolDescriptor, ToolProvider};
+use iws_agent_tools::{ // iws-agent reuse the shared bounded schema validator 2026-12-04-04-59
+    bounded_tool_schema_size, // iws-agent check schema size before allocating encoded copies 2026-12-04-04-59
+    ReplayPolicy, // iws-agent preserve the Agent tool replay contract 2026-12-04-04-59
+    ToolDescriptor, // iws-agent preserve the shared descriptor contract 2026-12-04-04-59
+    ToolProvider, // iws-agent preserve the shared provider contract 2026-12-04-04-59
+    ToolSchemaBoundError, // iws-agent map common schema bounds to Agent diagnostics 2026-12-04-04-59
+}; // iws-agent finish shared bounded-schema imports 2026-12-04-04-59
+pub(crate) use iws_agent_tools::{ // iws-agent retain existing internal limit access paths 2026-12-04-04-59
+    MAX_TOOL_DESCRIPTOR_COUNT, // iws-agent centralize Agent and provider catalog count 2026-12-04-04-59
+    MAX_TOOL_SCHEMA_BYTES, // iws-agent centralize the per-schema byte ceiling 2026-12-04-04-59
+    MAX_TOOL_SCHEMA_CATALOG_BYTES, // iws-agent centralize the aggregate catalog ceiling 2026-12-04-04-59
+    MAX_TOOL_SCHEMA_DEPTH, // iws-agent centralize nested schema depth validation 2026-12-04-04-59
+}; // iws-agent finish shared limit re-exports 2026-12-04-04-59
 use iws_agentic::manifest::{AgentManifest, UntrustedInputKind};
 use iws_agentic::prompt::{PromptSegment, PromptSource};
 use iws_agentic::workflow::WorkflowState;
@@ -33,13 +45,10 @@ pub(crate) const MAX_TOOL_RESULT_BYTES: usize = 65_536;
 pub(crate) const MAX_TOOL_ARGUMENT_BYTES: usize = 65_536;
 pub(crate) const MAX_TOOL_CALL_ID_BYTES: usize = 1_024;
 pub(crate) const MAX_TOOL_ID_BYTES: usize = 1_024;
-pub(crate) const MAX_TOOL_DESCRIPTOR_COUNT: usize = 256;
 pub(crate) const MAX_AGENT_IDENTIFIER_BYTES: usize = 1_024;
-pub(crate) const MAX_AGENT_JSON_DEPTH: usize = 128;
+pub(crate) const MAX_AGENT_JSON_DEPTH: usize = MAX_TOOL_SCHEMA_DEPTH; // iws-agent keep Agent JSON and shared schema nesting bounds aligned 2026-12-04-04-59
 pub(crate) const MAX_MODEL_CONTINUATION_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_MODEL_TOOL_DEFINITION_BYTES: usize = MAX_MODEL_CONTINUATION_BYTES;
-pub(crate) const MAX_TOOL_SCHEMA_BYTES: usize = MAX_MODEL_TOOL_DEFINITION_BYTES;
-pub(crate) const MAX_TOOL_SCHEMA_CATALOG_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_MODEL_CONTEXT_BYTES: usize = 8 * 1024 * 1024;
 // Reserve an allowance for provider message framing not represented by text bytes.
 const PROMPT_MESSAGE_OVERHEAD_TOKENS: u64 = 4;
@@ -1093,30 +1102,23 @@ fn validate_bound_tool_schema(
 ) -> Result<(), AgentConfigurationError> {
     let catalog_limit_applies = *remaining_catalog_bytes < MAX_TOOL_SCHEMA_BYTES;
     let schema_byte_limit = MAX_TOOL_SCHEMA_BYTES.min(*remaining_catalog_bytes);
-    let schema_limit_code = if catalog_limit_applies {
-        "AGENT_TOOL_SCHEMA_CATALOG_LIMIT"
-    } else {
-        "AGENT_TOOL_SCHEMA_LIMIT"
-    };
-    let schema_bytes = {
-        let encoded = encode_bounded_value_json(schema, schema_byte_limit, schema_limit_code)
-            .map_err(|error| {
-                let reason = match error.code.as_str() {
-                    "AGENT_TOOL_SCHEMA_LIMIT" => {
-                        format!("exceeds the {MAX_TOOL_SCHEMA_BYTES}-byte limit")
-                    }
-                    "AGENT_TOOL_SCHEMA_CATALOG_LIMIT" => {
-                        format!("exceeds the aggregate {MAX_TOOL_SCHEMA_CATALOG_BYTES}-byte limit")
-                    }
-                    "AGENT_JSON_DEPTH_LIMIT" => {
-                        format!("exceeds the {MAX_AGENT_JSON_DEPTH}-container nesting limit")
-                    }
-                    _ => "could not be encoded".to_owned(),
-                };
-                AgentConfigurationError(format!("tool {tool_id} {direction} schema {reason}"))
-            })?;
-        encoded.len()
-    };
+    let schema_bytes = { // iws-agent bound schema cost without allocating a temporary string 2026-12-04-04-59
+        bounded_tool_schema_size(schema, schema_byte_limit).map_err(|error| { // iws-agent share byte and depth checks with MCP configuration 2026-12-04-04-59
+            let reason = match error { // iws-agent preserve actionable schema validation diagnostics 2026-12-04-04-59
+                ToolSchemaBoundError::ByteLimit if catalog_limit_applies => format!( // iws-agent identify aggregate schema-budget rejection 2026-12-04-04-59
+                    "exceeds the aggregate {MAX_TOOL_SCHEMA_CATALOG_BYTES}-byte limit" // iws-agent report the shared aggregate schema ceiling 2026-12-04-04-59
+                ), // iws-agent finish aggregate schema-limit message 2026-12-04-04-59
+                ToolSchemaBoundError::ByteLimit => format!( // iws-agent identify per-schema size rejection 2026-12-04-04-59
+                    "exceeds the {MAX_TOOL_SCHEMA_BYTES}-byte limit" // iws-agent report the shared per-schema ceiling 2026-12-04-04-59
+                ), // iws-agent finish individual schema-limit message 2026-12-04-04-59
+                ToolSchemaBoundError::DepthLimit => format!( // iws-agent identify excessive schema nesting 2026-12-04-04-59
+                    "exceeds the {MAX_AGENT_JSON_DEPTH}-container nesting limit" // iws-agent report the shared schema depth ceiling 2026-12-04-04-59
+                ), // iws-agent finish schema-depth message 2026-12-04-04-59
+                ToolSchemaBoundError::Encoding => "could not be encoded".to_owned(), // iws-agent preserve encoding failure diagnostics 2026-12-04-04-59
+            }; // iws-agent finish shared-bound diagnostic selection 2026-12-04-04-59
+            AgentConfigurationError(format!("tool {tool_id} {direction} schema {reason}")) // iws-agent retain contract-specific configuration detail 2026-12-04-04-59
+        })? // iws-agent reject bounds before JSON Schema semantic validation 2026-12-04-04-59
+    }; // iws-agent finish bounded schema size accounting 2026-12-04-04-59
     if let Err(issue) = validate_payload(schema, &serde_json::Value::Null)
         && issue.path == "$schema"
     {

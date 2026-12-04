@@ -7,7 +7,16 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use iws_agent_tools::{ReplayPolicy, ToolDescriptor, ToolFault, ToolProvider};
+use iws_agent_tools::{ // iws-agent reuse shared Agent catalog and schema bounds 2026-12-04-04-59
+    bounded_tool_schema_size, // iws-agent validate provider schemas before compiling them 2026-12-04-04-59
+    ReplayPolicy, // iws-agent preserve the configured replay policy contract 2026-12-04-04-59
+    ToolDescriptor, // iws-agent preserve the Agent descriptor contract 2026-12-04-04-59
+    ToolFault, // iws-agent preserve typed MCP invocation faults 2026-12-04-04-59
+    ToolProvider, // iws-agent preserve the Agent tool-provider contract 2026-12-04-04-59
+    MAX_TOOL_DESCRIPTOR_COUNT, // iws-agent use the same catalog limit as Agent runtime 2026-12-04-04-59
+    MAX_TOOL_SCHEMA_BYTES, // iws-agent use the Agent per-schema byte limit 2026-12-04-04-59
+    MAX_TOOL_SCHEMA_CATALOG_BYTES, // iws-agent use the Agent aggregate schema limit 2026-12-04-04-59
+}; // iws-agent finish shared MCP validation imports 2026-12-04-04-59
 use iws_ipp::validation::parse_json_strict;
 use jsonschema::Validator;
 use rmcp::model::{CallToolRequestParams, Tool};
@@ -24,7 +33,6 @@ const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_MAX_REQUEST_BYTES: usize = 65_536;
 const DEFAULT_MAX_RESULT_BYTES: usize = 512 * 1024;
-const MAX_ALLOWED_MCP_TOOLS: usize = 256; // iws-agent align MCP allowlists with Agent catalog admission 2026-12-04-04-12
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -63,9 +71,9 @@ impl McpServerConfig {
         {
             return Err(McpConfigurationError::InvalidSettings);
         }
-        if self.allowed_tools.len() > MAX_ALLOWED_MCP_TOOLS { // iws-agent reject unsupported MCP catalogs before process launch 2026-12-04-04-12
+        if self.allowed_tools.len() > MAX_TOOL_DESCRIPTOR_COUNT { // iws-agent reject unsupported MCP catalogs before process launch 2026-12-04-04-59
             return Err(McpConfigurationError::ToolBindingLimit); // iws-agent report the bounded catalog rejection explicitly 2026-12-04-04-12
-        } // iws-agent finish MCP allowlist limit validation 2026-12-04-04-12
+        } // iws-agent finish MCP allowlist limit validation 2026-12-04-04-59
         if self.arguments.len() > 64
             || self
                 .arguments
@@ -92,6 +100,7 @@ impl McpServerConfig {
 
         let mut names = HashSet::new();
         let mut ids = HashSet::new();
+        let mut remaining_schema_bytes = MAX_TOOL_SCHEMA_CATALOG_BYTES; // iws-agent bound the complete MCP schema catalog 2026-12-04-04-59
         for tool in &self.allowed_tools {
             if tool.server_tool_name.trim().is_empty()
                 || tool.public_tool_id.trim().is_empty()
@@ -106,6 +115,10 @@ impl McpServerConfig {
             {
                 return Err(McpConfigurationError::DuplicateToolBinding);
             }
+            validate_tool_schema_bounds(&tool.request_schema, &mut remaining_schema_bytes)?; // iws-agent bound request schemas before compilation 2026-12-04-04-59
+            validate_tool_schema_bounds(&tool.result_schema, &mut remaining_schema_bytes)?; // iws-agent bound result schemas before compilation 2026-12-04-04-59
+        } // iws-agent finish all schema preflight checks before compilation 2026-12-04-04-59
+        for tool in &self.allowed_tools { // iws-agent compile validators only after every schema passes preflight 2026-12-04-04-59
             jsonschema::validator_for(&tool.request_schema)
                 .map_err(|error| McpConfigurationError::InvalidSchema(error.to_string()))?;
             jsonschema::validator_for(&tool.result_schema)
@@ -120,6 +133,19 @@ impl McpServerConfig {
             .map_err(|_| McpConfigurationError::ExecutableUnavailable)
     }
 }
+
+fn validate_tool_schema_bounds( // iws-agent share Agent schema limits with MCP configuration 2026-12-04-04-59
+    schema: &Value, // iws-agent validate one configured request or result schema 2026-12-04-04-59
+    remaining_catalog_bytes: &mut usize, // iws-agent account for the entire allowlisted catalog 2026-12-04-04-59
+) -> Result<(), McpConfigurationError> { // iws-agent fail before JSON Schema compilation when unbounded 2026-12-04-04-59
+    let max_bytes = MAX_TOOL_SCHEMA_BYTES.min(*remaining_catalog_bytes); // iws-agent enforce both individual and aggregate byte ceilings 2026-12-04-04-59
+    let schema_bytes = bounded_tool_schema_size(schema, max_bytes) // iws-agent bound depth, preflight nodes, and encoded bytes 2026-12-04-04-59
+        .map_err(|_| McpConfigurationError::ToolSchemaLimit)?; // iws-agent return a typed configuration failure 2026-12-04-04-59
+    *remaining_catalog_bytes = (*remaining_catalog_bytes) // iws-agent safely reduce the aggregate schema budget 2026-12-04-04-59
+        .checked_sub(schema_bytes) // iws-agent reject accounting underflow 2026-12-04-04-59
+        .ok_or(McpConfigurationError::ToolSchemaLimit)?; // iws-agent fail closed if aggregate accounting is inconsistent 2026-12-04-04-59
+    Ok(()) // iws-agent accept only schemas within all shared bounds 2026-12-04-04-59
+} // iws-agent finish bounded MCP schema preflight 2026-12-04-04-59
 
 pub struct McpToolProvider {
     server_id: String,
@@ -425,8 +451,10 @@ pub enum McpConfigurationError {
     InvalidEnvironment,
     #[error("MCP tool bindings contain duplicate public IDs or remote names")]
     DuplicateToolBinding,
-    #[error("MCP allowlist exceeds the Agent runtime's 256-tool limit")] // iws-agent identify the unsupported catalog size 2026-12-04-04-12
-    ToolBindingLimit, // iws-agent expose the MCP descriptor bound as a typed configuration fault 2026-12-04-04-12
+    #[error("MCP allowlist exceeds the Agent runtime's descriptor limit")] // iws-agent report the shared catalog limit without duplicating its value 2026-12-04-04-59
+    ToolBindingLimit, // iws-agent expose the shared MCP descriptor bound as a typed configuration fault 2026-12-04-04-59
+    #[error("MCP tool schemas exceed the Agent runtime's size, catalog, or nesting limits")] // iws-agent report bounded-schema configuration failures 2026-12-04-04-59
+    ToolSchemaLimit, // iws-agent expose schema preflight rejection as a typed fault 2026-12-04-04-59
     #[error("MCP tool schema is invalid: {0}")]
     InvalidSchema(String),
 }
@@ -466,6 +494,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use iws_agent_tools::MAX_TOOL_SCHEMA_DEPTH; // iws-agent test the shared schema nesting boundary 2026-12-04-04-59
     use rmcp::model::{ContentBlock, Tool};
     use serde_json::{Map, Value, json};
 
@@ -494,6 +523,20 @@ mod tests {
         }
     }
 
+    fn server_config(allowed_tools: Vec<AllowedMcpTool>) -> super::McpServerConfig { // iws-agent build a local config for schema preflight tests 2026-12-04-04-59
+        super::McpServerConfig { // iws-agent exercise validation without starting an MCP child 2026-12-04-04-59
+            server_id: "agent".to_owned(), // iws-agent provide a nonblank test server identity 2026-12-04-04-59
+            executable_path: std::env::current_exe().expect("test executable exists"), // iws-agent use a local executable path 2026-12-04-04-59
+            arguments: Vec::new(), // iws-agent keep the test process arguments empty 2026-12-04-04-59
+            working_directory: std::env::current_dir().expect("test working directory exists"), // iws-agent use a local working directory 2026-12-04-04-59
+            environment: std::collections::BTreeMap::new(), // iws-agent isolate test configuration from inherited environment 2026-12-04-04-59
+            allowed_tools, // iws-agent pass only the schema bindings under test 2026-12-04-04-59
+            connect_timeout_ms: 1, // iws-agent satisfy the positive timeout validation 2026-12-04-04-59
+            call_timeout_ms: 1, // iws-agent satisfy the positive call-timeout validation 2026-12-04-04-59
+            max_result_bytes: 1, // iws-agent satisfy the positive result-bound validation 2026-12-04-04-59
+        } // iws-agent finish local MCP configuration fixture 2026-12-04-04-59
+    } // iws-agent finish MCP validation fixture helper 2026-12-04-04-59
+
     #[test] // iws-agent verify the MCP allowlist boundary before spawning a server 2026-12-04-04-12
     fn mcp_allowlist_matches_the_agent_runtime_limit() { // iws-agent cover over-limit rejection and the inclusive boundary 2026-12-04-04-12
         let mut config = super::McpServerConfig { // iws-agent build a local config without a live MCP process 2026-12-04-04-12
@@ -502,7 +545,7 @@ mod tests {
             arguments: Vec::new(), // iws-agent keep the local validation fixture bounded 2026-12-04-04-12
             working_directory: std::path::PathBuf::new(), // iws-agent avoid external working-directory dependencies 2026-12-04-04-12
             environment: std::collections::BTreeMap::new(), // iws-agent use an empty test process environment 2026-12-04-04-12
-            allowed_tools: vec![binding(); super::MAX_ALLOWED_MCP_TOOLS + 1], // iws-agent exercise one entry above the Agent descriptor cap 2026-12-04-04-12
+            allowed_tools: vec![binding(); super::MAX_TOOL_DESCRIPTOR_COUNT + 1], // iws-agent exercise one entry above the Agent descriptor cap 2026-12-04-04-59
             connect_timeout_ms: 1, // iws-agent set the required positive connection timeout 2026-12-04-04-12
             call_timeout_ms: 1, // iws-agent set the required positive call timeout 2026-12-04-04-12
             max_result_bytes: 1, // iws-agent set the required positive result bound 2026-12-04-04-12
@@ -513,6 +556,53 @@ mod tests {
         config.working_directory = std::env::current_dir().expect("test working directory exists"); // iws-agent provide a local directory for remaining checks 2026-12-04-04-12
         assert_eq!(config.validate(), Err(super::McpConfigurationError::DuplicateToolBinding)); // iws-agent confirm exactly 256 reaches existing binding validation 2026-12-04-04-12
     } // iws-agent finish MCP allowlist boundary regression 2026-12-04-04-12
+
+    #[test] // iws-agent reject oversized configured schemas before JSON Schema compilation 2026-12-04-04-59
+    fn mcp_config_rejects_oversized_schema_before_compilation() { // iws-agent guard the individual schema byte boundary 2026-12-04-04-59
+        let mut tool = binding(); // iws-agent create one otherwise valid MCP binding 2026-12-04-04-59
+        tool.request_schema = json!({"type": "x".repeat(super::MAX_TOOL_SCHEMA_BYTES)}); // iws-agent combine an over-limit payload with invalid schema syntax 2026-12-04-04-59
+        let config = server_config(vec![tool]); // iws-agent validate the config without starting its executable 2026-12-04-04-59
+        assert_eq!( // iws-agent require the byte limit to precede schema compilation 2026-12-04-04-59
+            config.validate(), // iws-agent run the same preflight used by MCP startup 2026-12-04-04-59
+            Err(super::McpConfigurationError::ToolSchemaLimit) // iws-agent require a typed size-bound rejection 2026-12-04-04-59
+        ); // iws-agent finish oversized-schema assertion 2026-12-04-04-59
+    } // iws-agent finish MCP schema byte-limit regression 2026-12-04-04-59
+
+    #[test] // iws-agent enforce the shared aggregate MCP schema budget 2026-12-04-04-59
+    fn mcp_config_rejects_aggregate_schema_limit_before_compilation() { // iws-agent cover total catalog accounting across tools 2026-12-04-04-59
+        let schema_count = // iws-agent derive enough individually bounded schemas to exceed the catalog 2026-12-04-04-59
+            super::MAX_TOOL_SCHEMA_CATALOG_BYTES / super::MAX_TOOL_SCHEMA_BYTES + 1; // iws-agent exceed aggregate bytes without exceeding the tool count 2026-12-04-04-59
+        let schema = json!({"title": "x".repeat(super::MAX_TOOL_SCHEMA_BYTES - 64)}); // iws-agent keep each valid schema below its individual bound 2026-12-04-04-59
+        let tools = (0..schema_count) // iws-agent create a bounded number of distinct tool bindings 2026-12-04-04-59
+            .map(|index| { // iws-agent build unique remote and public tool identifiers 2026-12-04-04-59
+                let mut tool = binding(); // iws-agent reuse the valid small test binding 2026-12-04-04-59
+                tool.server_tool_name = format!("read_document_{index}"); // iws-agent avoid duplicate server tool names 2026-12-04-04-59
+                tool.public_tool_id = format!("mcp.documents.read.{index}"); // iws-agent avoid duplicate public tool IDs 2026-12-04-04-59
+                tool.request_schema = schema.clone(); // iws-agent add one large but individually bounded schema 2026-12-04-04-59
+                tool // iws-agent return the prepared MCP binding 2026-12-04-04-59
+            }) // iws-agent finish distinct binding generation 2026-12-04-04-59
+            .collect(); // iws-agent collect schemas for whole-catalog validation 2026-12-04-04-59
+        let config = server_config(tools); // iws-agent validate without launching any server 2026-12-04-04-59
+        assert_eq!( // iws-agent require aggregate limits before any schema compiler runs 2026-12-04-04-59
+            config.validate(), // iws-agent run the MCP configuration preflight 2026-12-04-04-59
+            Err(super::McpConfigurationError::ToolSchemaLimit) // iws-agent require a typed aggregate-bound rejection 2026-12-04-04-59
+        ); // iws-agent finish aggregate-limit assertion 2026-12-04-04-59
+    } // iws-agent finish MCP aggregate-schema regression 2026-12-04-04-59
+
+    fn nested_schema(container_depth: usize) -> Value { // iws-agent construct a schema with a known container depth 2026-12-04-04-59
+        (1..container_depth).fold(json!({"type": "null"}), |schema, _| json!({"not": schema})) // iws-agent add one nested object per step 2026-12-04-04-59
+    } // iws-agent finish nested schema fixture 2026-12-04-04-59
+
+    #[test] // iws-agent reject deeply nested MCP schemas before JSON Schema compilation 2026-12-04-04-59
+    fn mcp_config_rejects_schema_exceeding_shared_depth_limit() { // iws-agent cover the Agent schema nesting ceiling 2026-12-04-04-59
+        let mut tool = binding(); // iws-agent create one otherwise valid MCP binding 2026-12-04-04-59
+        tool.request_schema = nested_schema(MAX_TOOL_SCHEMA_DEPTH + 1); // iws-agent exceed the shared maximum container depth 2026-12-04-04-59
+        let config = server_config(vec![tool]); // iws-agent validate the config without starting its executable 2026-12-04-04-59
+        assert_eq!( // iws-agent require depth rejection before JSON Schema compilation 2026-12-04-04-59
+            config.validate(), // iws-agent run the same preflight used by MCP startup 2026-12-04-04-59
+            Err(super::McpConfigurationError::ToolSchemaLimit) // iws-agent require a typed nesting-bound rejection 2026-12-04-04-59
+        ); // iws-agent finish schema-depth assertion 2026-12-04-04-59
+    } // iws-agent finish MCP schema-depth regression 2026-12-04-04-59
 
     fn remote_tool(schema: Value) -> Tool {
         let input_schema: Map<String, Value> = schema.as_object().unwrap().clone();

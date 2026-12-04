@@ -19,6 +19,10 @@ use thiserror::Error;
 
 const MARKDOWN_DOCUMENT_LIMIT_BYTES: u64 = 1024 * 1024;
 const MARKDOWN_SEARCH_TRAVERSAL_ENTRY_LIMIT: usize = 16_384;
+pub const MAX_TOOL_DESCRIPTOR_COUNT: usize = 256; // iws-agent share the Agent descriptor bound with providers 2026-12-04-04-59
+pub const MAX_TOOL_SCHEMA_BYTES: usize = 2 * 1024 * 1024; // iws-agent share the per-schema byte bound with providers 2026-12-04-04-59
+pub const MAX_TOOL_SCHEMA_CATALOG_BYTES: usize = 8 * 1024 * 1024; // iws-agent share the aggregate schema bound with providers 2026-12-04-04-59
+pub const MAX_TOOL_SCHEMA_DEPTH: usize = 128; // iws-agent share the JSON nesting bound with providers 2026-12-04-04-59
 
 struct CappedJsonSizeWriter {
     bytes_written: usize,
@@ -69,6 +73,69 @@ fn serialized_json_size(
     }
     Ok(writer.bytes_written)
 }
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)] // iws-agent type shared schema-bound failures 2026-12-04-04-59
+pub enum ToolSchemaBoundError { // iws-agent expose bounded schema validation to Agent providers 2026-12-04-04-59
+    #[error("tool schema exceeds the configured byte limit")] // iws-agent classify oversized schema values 2026-12-04-04-59
+    ByteLimit, // iws-agent report schema byte-bound failure 2026-12-04-04-59
+    #[error("tool schema exceeds the configured nesting limit")] // iws-agent classify deeply nested schema values 2026-12-04-04-59
+    DepthLimit, // iws-agent report schema nesting failure 2026-12-04-04-59
+    #[error("tool schema could not be encoded as JSON")] // iws-agent classify schema serialization failure 2026-12-04-04-59
+    Encoding, // iws-agent report schema encoding failure 2026-12-04-04-59
+} // iws-agent finish shared schema-bound error type 2026-12-04-04-59
+
+pub fn bounded_tool_schema_size( // iws-agent bound schema traversal and serialization before compilation 2026-12-04-04-59
+    schema: &Value, // iws-agent inspect the schema without taking ownership 2026-12-04-04-59
+    max_bytes: usize, // iws-agent apply both per-schema and remaining-catalog byte limits 2026-12-04-04-59
+) -> Result<usize, ToolSchemaBoundError> { // iws-agent return the exact bounded serialized size 2026-12-04-04-59
+    fn visit( // iws-agent cap structural preflight work before serialization 2026-12-04-04-59
+        value: &Value, // iws-agent inspect one JSON value node 2026-12-04-04-59
+        container_depth: usize, // iws-agent track nested arrays and objects 2026-12-04-04-59
+        visited: &mut usize, // iws-agent bound recursive node visits 2026-12-04-04-59
+        max_nodes: usize, // iws-agent use the byte ceiling as a safe preflight work ceiling 2026-12-04-04-59
+    ) -> Result<(), ToolSchemaBoundError> { // iws-agent reject excessive structure before recursion 2026-12-04-04-59
+        *visited = visited // iws-agent safely increment the structural visit count 2026-12-04-04-59
+            .checked_add(1) // iws-agent detect visit-count overflow 2026-12-04-04-59
+            .ok_or(ToolSchemaBoundError::ByteLimit)?; // iws-agent fail closed on overflow 2026-12-04-04-59
+        if *visited > max_nodes { // iws-agent stop work when the node ceiling is exceeded 2026-12-04-04-59
+            return Err(ToolSchemaBoundError::ByteLimit); // iws-agent report the bounded preflight limit 2026-12-04-04-59
+        } // iws-agent finish the node-count guard 2026-12-04-04-59
+        match value { // iws-agent inspect only the JSON structure needed for safe recursion 2026-12-04-04-59
+            Value::Array(items) => { // iws-agent count array containers toward nesting depth 2026-12-04-04-59
+                let depth = container_depth + 1; // iws-agent derive the nested array depth 2026-12-04-04-59
+                if depth > MAX_TOOL_SCHEMA_DEPTH { // iws-agent enforce the shared Agent nesting limit 2026-12-04-04-59
+                    return Err(ToolSchemaBoundError::DepthLimit); // iws-agent reject excessive array nesting 2026-12-04-04-59
+                } // iws-agent finish the array-depth guard 2026-12-04-04-59
+                for item in items { // iws-agent visit each bounded array child 2026-12-04-04-59
+                    visit(item, depth, visited, max_nodes)?; // iws-agent stop on the first invalid subtree 2026-12-04-04-59
+                } // iws-agent finish array child validation 2026-12-04-04-59
+            } // iws-agent finish array structure validation 2026-12-04-04-59
+            Value::Object(fields) => { // iws-agent count object containers toward nesting depth 2026-12-04-04-59
+                let depth = container_depth + 1; // iws-agent derive the nested object depth 2026-12-04-04-59
+                if depth > MAX_TOOL_SCHEMA_DEPTH { // iws-agent enforce the shared Agent nesting limit 2026-12-04-04-59
+                    return Err(ToolSchemaBoundError::DepthLimit); // iws-agent reject excessive object nesting 2026-12-04-04-59
+                } // iws-agent finish the object-depth guard 2026-12-04-04-59
+                for item in fields.values() { // iws-agent visit each bounded object value 2026-12-04-04-59
+                    visit(item, depth, visited, max_nodes)?; // iws-agent stop on the first invalid subtree 2026-12-04-04-59
+                } // iws-agent finish object child validation 2026-12-04-04-59
+            } // iws-agent finish object structure validation 2026-12-04-04-59
+            _ => {} // iws-agent treat scalar JSON values as one structural node 2026-12-04-04-59
+        } // iws-agent finish bounded schema structure traversal 2026-12-04-04-59
+        Ok(()) // iws-agent accept the visited schema subtree 2026-12-04-04-59
+    } // iws-agent finish bounded recursive visitor 2026-12-04-04-59
+
+    let mut visited = 0; // iws-agent initialize the bounded schema node counter 2026-12-04-04-59
+    visit(schema, 0, &mut visited, max_bytes)?; // iws-agent reject excessive depth or preflight work 2026-12-04-04-59
+    let mut writer = CappedJsonSizeWriter::new(max_bytes); // iws-agent cap encoded output without allocating a schema copy 2026-12-04-04-59
+    if serde_json::to_writer(&mut writer, schema).is_err() { // iws-agent serialize only within the configured byte budget 2026-12-04-04-59
+        return Err(if writer.exceeded { // iws-agent distinguish size rejection from serializer failure 2026-12-04-04-59
+            ToolSchemaBoundError::ByteLimit // iws-agent classify an over-limit encoded schema 2026-12-04-04-59
+        } else { // iws-agent handle non-size serialization failures separately 2026-12-04-04-59
+            ToolSchemaBoundError::Encoding // iws-agent classify an unexpected schema encoding failure 2026-12-04-04-59
+        }); // iws-agent finish schema serialization error mapping 2026-12-04-04-59
+    } // iws-agent finish bounded serialization 2026-12-04-04-59
+    Ok(writer.bytes_written) // iws-agent return exact size for aggregate accounting 2026-12-04-04-59
+} // iws-agent finish shared schema-size validation 2026-12-04-04-59
 
 #[derive(Serialize)]
 struct SearchMatch {
