@@ -19,5 +19,5 @@
     }
   }],
   "internal_topology": {"edges": []},
-  "system_engineering": {"supplements": [{"supplement_id": "ipp.supplement.agentic", "version": "0.01", "path": "../../IWS_Kernel/IPP_specification/Agentic_System_Supplement_v0.02.md", "channel_ids": ["assistant"]}]}
+  "system_engineering": {"supplements": [{"supplement_id": "ipp.supplement.agentic", "version": "0.0.3", "path": "../../IWS_Kernel/IPP_specification/Agentic_System_Supplement_v0.0.3.md", "channel_ids": ["assistant"]}]}
 }

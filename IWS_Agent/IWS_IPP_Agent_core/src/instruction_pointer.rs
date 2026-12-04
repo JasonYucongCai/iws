@@ -158,4 +158,28 @@ mod tests {
             std::io::ErrorKind::InvalidData
         );
     }
+
+    #[test] // iws-agent verify the embedded Agentic profile reference 2026-12-04-03-31
+    fn agentic_reference_is_current() { // iws-agent verify IPP profile 2026-12-04-03-43
+        let declaration: serde_json::Value = // iws-agent parse the embedded declaration for the profile test 2026-12-04-03-31
+            serde_json::from_str(super::IPP_NODE_DECLARATION) // iws-agent use the exact compiled declaration 2026-12-04-03-31
+                .expect("Agent IPP declaration must be valid JSON"); // iws-agent fail clearly on invalid declaration JSON 2026-12-04-03-31
+        let selections = declaration["system_engineering"]["supplements"] // iws-agent read declared supplement selections 2026-12-04-03-31
+            .as_array() // iws-agent require the selection list shape 2026-12-04-03-31
+            .expect("Agent IPP supplements must be declared"); // iws-agent require the Agent supplement registry 2026-12-04-03-31
+        let selection = selections // iws-agent locate the Agentic supplement by identity 2026-12-04-03-31
+            .iter() // iws-agent allow additional selected profiles 2026-12-04-03-31
+            .find(|entry| entry["supplement_id"].as_str() == Some("ipp.supplement.agentic")) // iws-agent select the Agentic profile 2026-12-04-03-31
+            .expect("Agentic supplement must be selected"); // iws-agent reject a missing Agentic selection 2026-12-04-03-31
+        assert_eq!(selection["version"].as_str(), Some("0.0.3")); // iws-agent pin the current Agentic supplement version 2026-12-04-03-31
+        let declaration_directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")) // iws-agent locate the declaring Agent package 2026-12-04-03-31
+            .join("../IWS_IPP_and_Agent_instructions"); // iws-agent resolve relative to the declaring file 2026-12-04-03-31
+        let relative_path = selection["path"] // iws-agent read the declared supplement path 2026-12-04-03-31
+            .as_str() // iws-agent require a string path 2026-12-04-03-31
+            .expect("Agentic supplement path must be a string"); // iws-agent reject invalid path metadata 2026-12-04-03-31
+        let supplement = std::fs::read_to_string(declaration_directory.join(relative_path)) // iws-agent resolve the path from the declaration directory 2026-12-04-03-31
+            .expect("selected Agentic supplement must exist"); // iws-agent ensure the selected resource is present 2026-12-04-03-31
+        assert!(supplement.contains("**Supplement ID:** `ipp.supplement.agentic`")); // iws-agent confirm the referenced profile identity 2026-12-04-03-31
+        assert!(supplement.contains("**Version:** 0.0.3")); // iws-agent confirm the referenced profile version 2026-12-04-03-31
+    } // iws-agent finish the Agentic reference regression test 2026-12-04-03-31
 }
