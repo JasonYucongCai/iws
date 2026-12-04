@@ -17,6 +17,7 @@ use iws_agent_tools::{ // iws-agent reuse shared Agent catalog and schema bounds
     ToolFault, // iws-agent preserve typed MCP invocation faults 2026-12-04-04-59
     ToolProvider, // iws-agent preserve the Agent tool-provider contract 2026-12-04-04-59
     MAX_TOOL_DESCRIPTOR_COUNT, // iws-agent use the same catalog limit as Agent runtime 2026-12-04-04-59
+    MAX_TOOL_ID_BYTES, // iws-agent preflight Agent tool identifiers before MCP startup 2026-12-04-13-08
     MAX_TOOL_SCHEMA_BYTES, // iws-agent use the Agent per-schema byte limit 2026-12-04-04-59
     MAX_TOOL_SCHEMA_CATALOG_BYTES, // iws-agent use the Agent aggregate schema limit 2026-12-04-04-59
 }; // iws-agent finish shared MCP validation imports 2026-12-04-04-59
@@ -83,6 +84,13 @@ impl McpServerConfig {
         if self.allowed_tools.len() > MAX_TOOL_DESCRIPTOR_COUNT { // iws-agent reject unsupported MCP catalogs before process launch 2026-12-04-04-59
             return Err(McpConfigurationError::ToolBindingLimit); // iws-agent report the bounded catalog rejection explicitly 2026-12-04-04-12
         } // iws-agent finish MCP allowlist limit validation 2026-12-04-04-59
+        if self // iws-agent validate IDs before path resolution 2026-12-04-13-08
+            .allowed_tools // iws-agent inspect configured bindings 2026-12-04-13-08
+            .iter() // iws-agent scan the bounded allowlist 2026-12-04-13-08
+            .any(|tool| tool.public_tool_id.len() > MAX_TOOL_ID_BYTES) // iws-agent compare UTF-8 byte lengths with the core limit 2026-12-04-13-08
+        { // iws-agent reject overlong public IDs before executable lookup 2026-12-04-13-08
+            return Err(McpConfigurationError::ToolIdLimit); // iws-agent reject a binding the Agent cannot admit before child launch 2026-12-04-13-08
+        } // iws-agent finish shared MCP tool-ID preflight 2026-12-04-13-08
         if self.arguments.len() > 64
             || self
                 .arguments
@@ -599,6 +607,8 @@ pub enum McpConfigurationError {
     DuplicateToolBinding,
     #[error("MCP allowlist exceeds the Agent runtime's descriptor limit")] // iws-agent report the shared catalog limit without duplicating its value 2026-12-04-04-59
     ToolBindingLimit, // iws-agent expose the shared MCP descriptor bound as a typed configuration fault 2026-12-04-04-59
+    #[error("MCP public tool ID exceeds the Agent runtime's byte limit")] // iws-agent report an identifier the core cannot bind before process startup 2026-12-04-13-08
+    ToolIdLimit, // iws-agent expose the shared public tool-ID rejection 2026-12-04-13-08
     #[error("MCP tool schemas exceed the Agent runtime's size, catalog, or nesting limits")] // iws-agent report bounded-schema configuration failures 2026-12-04-04-59
     ToolSchemaLimit, // iws-agent expose schema preflight rejection as a typed fault 2026-12-04-04-59
     #[error("MCP model-facing tool definition exceeds the Agent request limit")] // iws-agent identify a per-tool model definition preflight failure 2026-12-04-10-55
@@ -701,6 +711,19 @@ mod tests {
         config.max_result_bytes = super::MAX_TOOL_RESULT_BYTES; // iws-agent set the largest supported inclusive result limit 2026-12-04-12-07
         assert_eq!(config.validate(), Ok(())); // iws-agent preserve the exact Agent result boundary 2026-12-04-12-07
     } // iws-agent finish MCP result-limit compatibility regression 2026-12-04-12-07
+
+    #[test] // iws-agent align MCP public IDs with the Agent runtime's tool-ID bound 2026-12-04-13-08
+    fn mcp_public_tool_id_limit_is_preflighted() { // iws-agent cover UTF-8 byte acceptance and early one-byte-over rejection 2026-12-04-13-08
+        let mut config = server_config(vec![binding()]); // iws-agent start with a valid local MCP binding 2026-12-04-13-08
+        config.allowed_tools[0].public_tool_id = "é".repeat(super::MAX_TOOL_ID_BYTES / 2); // iws-agent reach the exact shared byte limit with multibyte text 2026-12-04-13-08
+        assert_eq!(config.validate(), Ok(())); // iws-agent accept an ID the core accepts at its inclusive boundary 2026-12-04-13-08
+        config.allowed_tools[0].public_tool_id.push('x'); // iws-agent exceed the shared tool-ID byte limit by one 2026-12-04-13-08
+        config.executable_path = std::path::PathBuf::new(); // iws-agent prove the identifier check precedes filesystem access 2026-12-04-13-08
+        assert_eq!( // iws-agent require a typed early validation failure 2026-12-04-13-08
+            config.validate(), // iws-agent use the MCP startup preflight 2026-12-04-13-08
+            Err(super::McpConfigurationError::ToolIdLimit) // iws-agent reject unsupported bindings before child startup 2026-12-04-13-08
+        ); // iws-agent finish tool-ID rejection assertion 2026-12-04-13-08
+    } // iws-agent finish MCP public tool-ID boundary regression 2026-12-04-13-08
 
     #[test] // iws-agent verify the MCP allowlist boundary before spawning a server 2026-12-04-04-12
     fn mcp_allowlist_matches_the_agent_runtime_limit() { // iws-agent cover over-limit rejection and the inclusive boundary 2026-12-04-04-12
