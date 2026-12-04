@@ -40,6 +40,7 @@ const MAX_TOOL_DISCOVERY_PAGES: usize = MAX_TOOL_DESCRIPTOR_COUNT; // iws-agent 
 const MAX_TOOL_DISCOVERY_BYTES: usize = MAX_TOOL_SCHEMA_CATALOG_BYTES; // iws-agent cap the complete discovered tool catalog 2026-12-04-06-55
 const MAX_ENVIRONMENT_VARIABLE_COUNT: usize = 256; // iws-agent cap MCP child environment entries before launch 2026-12-04-10-15
 const MAX_ENVIRONMENT_UTF8_BYTES: usize = 16 * 1024; // iws-agent bound UTF-8 child environment bytes before launch 2026-12-04-10-23
+const MAX_ARGUMENT_UTF8_BYTES: usize = 16 * 1024; // iws-agent bound aggregate MCP child argument bytes before launch 2026-12-04-14-09
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -99,6 +100,13 @@ impl McpServerConfig {
         {
             return Err(McpConfigurationError::InvalidSettings);
         }
+        let argument_bytes = self.arguments.iter().try_fold( // iws-agent count the full argument vector without allocating 2026-12-04-14-09
+            0usize, // iws-agent start checked byte accounting at zero 2026-12-04-14-09
+            |total, argument| total.checked_add(argument.len()), // iws-agent sum UTF-8 argument contents without OS-specific quoting assumptions 2026-12-04-14-09
+        ); // iws-agent finish checked argument-vector byte accounting 2026-12-04-14-09
+        if !matches!(argument_bytes, Some(bytes) if bytes <= MAX_ARGUMENT_UTF8_BYTES) { // iws-agent reject aggregate overflow or values above the shared local cap 2026-12-04-14-09
+            return Err(McpConfigurationError::ArgumentLimit); // iws-agent report an explicit bounded-argument configuration failure 2026-12-04-14-09
+        } // iws-agent finish MCP argument byte preflight 2026-12-04-14-09
         if self.environment.len() > MAX_ENVIRONMENT_VARIABLE_COUNT { // iws-agent reject excessive child environment entries before path resolution 2026-12-04-10-15
             return Err(McpConfigurationError::EnvironmentLimit); // iws-agent report the typed MCP environment bound 2026-12-04-10-15
         } // iws-agent finish MCP environment entry-count validation 2026-12-04-10-15
@@ -601,6 +609,8 @@ pub enum McpConfigurationError {
     InvalidEnvironment,
     #[error("MCP process environment exceeds the Agent entry-count or size limit")] // iws-agent distinguish bounded-environment failures from invalid names 2026-12-04-10-15
     EnvironmentLimit, // iws-agent return an explicit typed child-environment limit fault 2026-12-04-10-15
+    #[error("MCP process arguments exceed the Agent UTF-8 byte limit")] // iws-agent distinguish aggregate argument overflow from malformed settings 2026-12-04-14-09
+    ArgumentLimit, // iws-agent expose bounded child argument validation as a typed error 2026-12-04-14-09
     #[error("MCP tool result limit exceeds the Agent runtime's serialized tool-result limit")] // iws-agent distinguish incompatible MCP result sizing from other settings 2026-12-04-12-07
     ToolResultLimit, // iws-agent reject results the Agent cannot safely admit 2026-12-04-12-07
     #[error("MCP tool bindings contain duplicate public IDs or remote names")]
@@ -783,6 +793,17 @@ mod tests {
         config.executable_path = std::path::PathBuf::new(); // iws-agent prove the limit is checked before executable resolution 2026-12-04-10-15
         assert_eq!(config.validate(), Err(super::McpConfigurationError::EnvironmentLimit)); // iws-agent reject oversized entries before filesystem access 2026-12-04-10-15
     } // iws-agent finish MCP environment byte-limit regression 2026-12-04-10-15
+
+    #[test] // iws-agent bound the complete MCP child argument vector before startup 2026-12-04-14-09
+    fn mcp_config_enforces_argument_byte_limit_before_path_resolution() { // iws-agent verify the inclusive UTF-8 byte boundary 2026-12-04-14-09
+        let mut config = server_config(vec![binding()]); // iws-agent start with valid local MCP settings 2026-12-04-14-09
+        let per_argument_bytes = super::MAX_ARGUMENT_UTF8_BYTES / 4; // iws-agent divide the aggregate budget across four argument strings 2026-12-04-14-09
+        config.arguments = vec!["x".repeat(per_argument_bytes); 4]; // iws-agent reach the exact aggregate content-byte limit 2026-12-04-14-09
+        assert_eq!(config.validate(), Ok(())); // iws-agent accept exactly the configured argument-byte ceiling 2026-12-04-14-09
+        config.arguments.push("x".to_owned()); // iws-agent exceed the aggregate byte limit by one 2026-12-04-14-09
+        config.executable_path = std::path::PathBuf::new(); // iws-agent prove argument preflight precedes executable resolution 2026-12-04-14-09
+        assert_eq!(config.validate(), Err(super::McpConfigurationError::ArgumentLimit)); // iws-agent return a typed overflow before filesystem access 2026-12-04-14-09
+    } // iws-agent finish aggregate MCP argument boundary regression 2026-12-04-14-09
 
     #[test] // iws-agent bound each model-facing MCP definition before child startup 2026-12-04-10-55
     fn mcp_config_enforces_model_tool_definition_limit() { // iws-agent cover the exact request boundary and one-byte overflow 2026-12-04-10-55
