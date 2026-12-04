@@ -171,6 +171,12 @@ and volatile, separate from persisted chat history.
 Named agents load their family instructions at startup from the matching
 `<family>_prompt.md` in [the agent instructions folder](IWS_Agent/IWS_IPP_and_Agent_instructions).
 
+Although generic Agentic manifests may declare a positive
+`execution_budget.max_child_tasks`, this Rust runtime does not schedule child
+tasks and rejects positive values at Object construction and runtime admission,
+before model or tool dispatch. Keep this budget at `0`; child-task execution
+needs a separate scheduler and authorization design.
+
 See the [IPP node map](IWS_System/IPP_NODES.md) for node declarations, binding
 points, and what System capability exposure does and does not authorize.
 The Markdown is added as trusted family instructions alongside the manifest's
