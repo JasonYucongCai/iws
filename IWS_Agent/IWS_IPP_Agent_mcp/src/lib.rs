@@ -19,8 +19,8 @@ use iws_agent_tools::{ // iws-agent reuse shared Agent catalog and schema bounds
 }; // iws-agent finish shared MCP validation imports 2026-12-04-04-59
 use iws_ipp::validation::parse_json_strict;
 use jsonschema::Validator;
-use rmcp::model::{CallToolRequestParams, Tool};
-use rmcp::service::{RoleClient, RunningService, ServiceExt};
+use rmcp::model::{CallToolRequestParams, PaginatedRequestParams, Tool}; // iws-agent page MCP discovery through bounded tool-list responses 2026-12-04-06-55
+use rmcp::service::{ClientCacheConfig, RoleClient, RunningService, ServiceExt}; // iws-agent disable RMCP page caching during bounded discovery 2026-12-04-06-55
 use rmcp::transport::TokioChildProcess;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,6 +33,8 @@ const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_MAX_REQUEST_BYTES: usize = 65_536;
 const DEFAULT_MAX_RESULT_BYTES: usize = 512 * 1024;
+const MAX_TOOL_DISCOVERY_PAGES: usize = MAX_TOOL_DESCRIPTOR_COUNT; // iws-agent bound empty-page MCP pagination 2026-12-04-06-55
+const MAX_TOOL_DISCOVERY_BYTES: usize = MAX_TOOL_SCHEMA_CATALOG_BYTES; // iws-agent cap the complete discovered tool catalog 2026-12-04-06-55
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -180,9 +182,12 @@ impl McpToolProvider {
             .await?
             .map_err(|_| McpConnectError::Handshake)?;
 
-        let remote_tools = connect_before_deadline(deadline, service.list_all_tools())
-            .await?
-            .map_err(|_| McpConnectError::ToolDiscovery)?;
+        connect_before_deadline(deadline, service.set_response_cache_config(ClientCacheConfig::disabled())).await?; // iws-agent prevent RMCP from retaining full pages before local bounds 2026-12-04-06-55
+        let remote_tools = connect_before_deadline( // iws-agent bound MCP discovery within the shared connect deadline 2026-12-04-06-55
+            deadline, // iws-agent retain one deadline across all discovery pages 2026-12-04-06-55
+            list_bounded_tools(&service, &config.allowed_tools), // iws-agent avoid RMCP's unbounded list_all_tools accumulator 2026-12-04-06-55
+        ) // iws-agent finish the bounded discovery future 2026-12-04-06-55
+        .await??; // iws-agent propagate timeout and typed catalog-bound failures 2026-12-04-06-55
         let bound = bind_allowed_tools(&config.allowed_tools, remote_tools)?;
 
         Ok(Self {
@@ -239,6 +244,112 @@ struct BoundTools {
     result_validators: Vec<Validator>,
 }
 
+struct BoundedToolCatalog { // iws-agent retain only bounded MCP discovery state 2026-12-04-06-55
+    allowed_names: HashSet<String>, // iws-agent identify the remote tools configured for binding 2026-12-04-06-55
+    remote_names: HashSet<String>, // iws-agent detect duplicate names across all remote pages 2026-12-04-06-55
+    seen_cursors: HashSet<String>, // iws-agent reject pagination cycles without unbounded cursor history 2026-12-04-06-55
+    allowed_tools: Vec<Tool>, // iws-agent retain only tools selected by the local allowlist 2026-12-04-06-55
+    page_count: usize, // iws-agent cap empty-page and total pagination work 2026-12-04-06-55
+    remaining_bytes: usize, // iws-agent track serialized tool and cursor bytes before accumulation 2026-12-04-06-55
+} // iws-agent finish bounded MCP catalog state 2026-12-04-06-55
+
+impl BoundedToolCatalog { // iws-agent validate every RMCP tools/list page before retaining catalog data 2026-12-04-06-55
+    fn new(allowed: &[AllowedMcpTool]) -> Self { // iws-agent initialize discovery state from the trusted allowlist 2026-12-04-06-55
+        Self { // iws-agent create a fresh bounded catalog 2026-12-04-06-55
+            allowed_names: allowed.iter().map(|tool| tool.server_tool_name.clone()).collect(), // iws-agent limit retained Tool values to configured names 2026-12-04-06-55
+            remote_names: HashSet::new(), // iws-agent start duplicate detection for remote names 2026-12-04-06-55
+            seen_cursors: HashSet::new(), // iws-agent start bounded pagination-cycle detection 2026-12-04-06-55
+            allowed_tools: Vec::with_capacity(allowed.len()), // iws-agent reserve only the locally bounded descriptor count 2026-12-04-06-55
+            page_count: 0, // iws-agent count pages before requesting the next response 2026-12-04-06-55
+            remaining_bytes: MAX_TOOL_DISCOVERY_BYTES, // iws-agent reuse the shared aggregate catalog-byte ceiling 2026-12-04-06-55
+        } // iws-agent finish bounded catalog initialization 2026-12-04-06-55
+    } // iws-agent finish bounded catalog constructor 2026-12-04-06-55
+
+    fn add_page( // iws-agent enforce page, tool-count, cursor, and byte bounds before retaining a page 2026-12-04-06-55
+        &mut self, // iws-agent update only validated discovery state 2026-12-04-06-55
+        tools: Vec<Tool>, // iws-agent inspect the RMCP-decoded page under its separate frame limit 2026-12-04-06-55
+        next_cursor: Option<String>, // iws-agent retain only the next bounded pagination token 2026-12-04-06-55
+    ) -> Result<Option<String>, McpConnectError> { // iws-agent return explicit bounded-discovery outcomes 2026-12-04-06-55
+        let next_page_count = self.page_count.checked_add(1).ok_or(McpConnectError::ToolCatalogLimit)?; // iws-agent reject pagination-count overflow 2026-12-04-06-55
+        if next_page_count > MAX_TOOL_DISCOVERY_PAGES { // iws-agent stop empty-page chains at the shared finite ceiling 2026-12-04-06-55
+            return Err(McpConnectError::ToolCatalogLimit); // iws-agent fail closed before retaining an over-limit page 2026-12-04-06-55
+        } // iws-agent finish the page-count guard 2026-12-04-06-55
+        let next_tool_count = self.remote_names.len().checked_add(tools.len()).ok_or(McpConnectError::ToolCatalogLimit)?; // iws-agent bound total discovered tools before allocating page indexes 2026-12-04-06-55
+        if next_tool_count > MAX_TOOL_DESCRIPTOR_COUNT { // iws-agent align remote discovery with the Agent descriptor ceiling 2026-12-04-06-55
+            return Err(McpConnectError::ToolCatalogLimit); // iws-agent reject over-limit server catalogs before accumulation 2026-12-04-06-55
+        } // iws-agent finish the discovered-tool count guard 2026-12-04-06-55
+
+        let mut page_names = HashSet::with_capacity(tools.len()); // iws-agent stage duplicate checks without mutating retained state 2026-12-04-06-55
+        let mut allowed_on_page = Vec::with_capacity(tools.len()); // iws-agent stage allowlist decisions before moving page values 2026-12-04-06-55
+        let mut page_bytes = 0usize; // iws-agent count complete Tool definitions without encoded buffers 2026-12-04-06-55
+        for tool in &tools { // iws-agent preflight all items before storing any item from this page 2026-12-04-06-55
+            let remaining_bytes = self.remaining_bytes.checked_sub(page_bytes).ok_or(McpConnectError::ToolCatalogLimit)?; // iws-agent bound each serialization by the unconsumed aggregate allowance 2026-12-04-06-55
+            let tool_bytes = bounded_remote_value_size(tool, remaining_bytes)?; // iws-agent count JSON metadata and schemas through a capped writer 2026-12-04-06-55
+            page_bytes = page_bytes.checked_add(tool_bytes).ok_or(McpConnectError::ToolCatalogLimit)?; // iws-agent reject aggregate-size arithmetic overflow 2026-12-04-06-55
+            let name = tool.name.to_string(); // iws-agent materialize a name only after the serialized item fits the catalog cap 2026-12-04-06-55
+            if self.remote_names.contains(&name) || !page_names.insert(name.clone()) { // iws-agent reject duplicate names both within and across pages 2026-12-04-06-55
+                return Err(McpConnectError::DuplicateRemoteToolName); // iws-agent preserve fail-closed remote-name binding 2026-12-04-06-55
+            } // iws-agent finish duplicate-name validation 2026-12-04-06-55
+            allowed_on_page.push(self.allowed_names.contains(&name)); // iws-agent record whether this Tool may be retained 2026-12-04-06-55
+        } // iws-agent finish page item preflight 2026-12-04-06-55
+
+        let bytes_after_tools = self.remaining_bytes.checked_sub(page_bytes).ok_or(McpConnectError::ToolCatalogLimit)?; // iws-agent reserve remaining bytes for the serialized cursor 2026-12-04-06-55
+        let cursor_bytes = match next_cursor.as_ref() { // iws-agent count the exact JSON cursor encoding, including escaped characters 2026-12-04-06-55
+            Some(cursor) => bounded_remote_value_size(cursor, bytes_after_tools)?, // iws-agent bound cursor serialization before retaining it 2026-12-04-06-55
+            None => 0, // iws-agent charge no cursor bytes on the final page 2026-12-04-06-55
+        }; // iws-agent finish exact cursor-size preflight 2026-12-04-06-55
+        let page_and_cursor_bytes = page_bytes.checked_add(cursor_bytes).ok_or(McpConnectError::ToolCatalogLimit)?; // iws-agent reject aggregate size overflow 2026-12-04-06-55
+        let remaining_bytes = self.remaining_bytes.checked_sub(page_and_cursor_bytes).ok_or(McpConnectError::ToolCatalogLimit)?; // iws-agent fail before storing an over-budget page or cursor 2026-12-04-06-55
+        if next_cursor.as_ref().is_some_and(|cursor| self.seen_cursors.contains(cursor)) { // iws-agent reject repeated cursors before another request can loop 2026-12-04-06-55
+            return Err(McpConnectError::PaginationCycle); // iws-agent report malformed pagination explicitly 2026-12-04-06-55
+        } // iws-agent finish cursor-cycle validation 2026-12-04-06-55
+
+        self.page_count = next_page_count; // iws-agent commit the validated page count 2026-12-04-06-55
+        self.remaining_bytes = remaining_bytes; // iws-agent commit the validated serialized byte reservation 2026-12-04-06-55
+        self.remote_names.extend(page_names); // iws-agent retain bounded names for duplicate detection across pages 2026-12-04-06-55
+        if let Some(cursor) = &next_cursor { // iws-agent retain only validated pagination cursors 2026-12-04-06-55
+            self.seen_cursors.insert(cursor.clone()); // iws-agent remember this bounded cursor to detect cycles 2026-12-04-06-55
+        } // iws-agent finish cursor retention 2026-12-04-06-55
+        for (tool, allowed) in tools.into_iter().zip(allowed_on_page) { // iws-agent discard remote Tools outside the approved allowlist 2026-12-04-06-55
+            if allowed { // iws-agent retain only a configured server tool 2026-12-04-06-55
+                self.allowed_tools.push(tool); // iws-agent keep the validated allowlisted Tool for schema binding 2026-12-04-06-55
+            } // iws-agent finish allowlist selection 2026-12-04-06-55
+        } // iws-agent finish bounded page accumulation 2026-12-04-06-55
+        Ok(next_cursor) // iws-agent request only the next validated cursor 2026-12-04-06-55
+    } // iws-agent finish bounded page validation 2026-12-04-06-55
+} // iws-agent finish bounded remote Tool catalog 2026-12-04-06-55
+
+fn bounded_remote_value_size( // iws-agent count serialized discovery values without allocating encoded buffers 2026-12-04-06-55
+    value: &(impl Serialize + ?Sized), // iws-agent inspect one decoded Tool or pagination cursor by reference 2026-12-04-06-55
+    max_bytes: usize, // iws-agent restrict serialization to the remaining catalog budget 2026-12-04-06-55
+) -> Result<usize, McpConnectError> { // iws-agent return bounded serialized size or typed rejection 2026-12-04-06-55
+    let mut writer = BoundedSizeWriter::new(max_bytes); // iws-agent stream JSON size accounting into a non-buffering writer 2026-12-04-06-55
+    match serde_json::to_writer(&mut writer, value) { // iws-agent stop serialization immediately after the byte ceiling 2026-12-04-06-55
+        Ok(()) => Ok(writer.written_bytes), // iws-agent return the exact encoded size for catalog accounting 2026-12-04-06-55
+        Err(_) if writer.exceeded => Err(McpConnectError::ToolCatalogLimit), // iws-agent distinguish catalog overflow from encoding faults 2026-12-04-06-55
+        Err(_) => Err(McpConnectError::ToolDiscovery), // iws-agent report unexpected Tool serialization failure explicitly 2026-12-04-06-55
+    } // iws-agent finish bounded discovery-value encoding 2026-12-04-06-55
+} // iws-agent finish bounded discovery value sizing 2026-12-04-06-55
+
+async fn list_bounded_tools( // iws-agent replace unbounded RMCP page accumulation with explicit limits 2026-12-04-06-55
+    service: &RunningService<RoleClient, ()>, // iws-agent use the already-connected local MCP service 2026-12-04-06-55
+    allowed: &[AllowedMcpTool], // iws-agent retain only the prevalidated configured allowlist 2026-12-04-06-55
+) -> Result<Vec<Tool>, McpConnectError> { // iws-agent return only bounded allowlisted remote Tools 2026-12-04-06-55
+    let mut catalog = BoundedToolCatalog::new(allowed); // iws-agent initialize count, page, cursor, and byte bounds 2026-12-04-06-55
+    let mut cursor = None; // iws-agent begin tools/list at the first page 2026-12-04-06-55
+    loop { // iws-agent paginate under one caller-owned connect deadline 2026-12-04-06-55
+        if catalog.page_count >= MAX_TOOL_DISCOVERY_PAGES { // iws-agent stop before issuing a request beyond the page ceiling 2026-12-04-06-55
+            return Err(McpConnectError::ToolCatalogLimit); // iws-agent fail closed on an overlong empty-page chain 2026-12-04-06-55
+        } // iws-agent finish pre-request page bound 2026-12-04-06-55
+        let params = PaginatedRequestParams::default().with_cursor(cursor); // iws-agent request exactly the next page without RMCP list_all_tools 2026-12-04-06-55
+        let page = service.list_tools(Some(params)).await.map_err(|_| McpConnectError::ToolDiscovery)?; // iws-agent fetch one decoded page within the shared deadline 2026-12-04-06-55
+        cursor = catalog.add_page(page.tools, page.next_cursor)?; // iws-agent validate the whole page before retaining bounded state 2026-12-04-06-55
+        if cursor.is_none() { // iws-agent stop only after the server marks the catalog complete 2026-12-04-06-55
+            return Ok(catalog.allowed_tools); // iws-agent expose only validated allowlisted Tools to binding 2026-12-04-06-55
+        } // iws-agent finish pagination completion check 2026-12-04-06-55
+    } // iws-agent finish bounded tools/list loop 2026-12-04-06-55
+} // iws-agent finish bounded remote discovery 2026-12-04-06-55
+
 fn bind_allowed_tools(
     allowed: &[AllowedMcpTool],
     remote: Vec<Tool>,
@@ -260,14 +371,13 @@ fn bind_allowed_tools(
         let remote_tool = remote_by_name
             .get(&binding.server_tool_name)
             .ok_or_else(|| McpConnectError::AllowedToolMissing(binding.server_tool_name.clone()))?;
-        let discovered_schema = Value::Object((*remote_tool.input_schema).clone());
-        if discovered_schema != binding.request_schema {
+        if binding.request_schema.as_object() != Some(remote_tool.input_schema.as_ref()) { // iws-agent compare the discovered schema by reference without cloning it 2026-12-04-06-55
             return Err(McpConnectError::SchemaChanged(
                 binding.server_tool_name.clone(),
             ));
         }
         if let Some(remote_output_schema) = &remote_tool.output_schema
-            && Value::Object((**remote_output_schema).clone()) != binding.result_schema
+            && binding.result_schema.as_object() != Some(remote_output_schema.as_ref()) // iws-agent compare optional output schema without a full clone 2026-12-04-06-55
         {
             return Err(McpConnectError::SchemaChanged(
                 binding.server_tool_name.clone(),
@@ -473,6 +583,10 @@ pub enum McpConnectError {
     ToolDiscovery,
     #[error("MCP server advertised duplicate tool names")]
     DuplicateRemoteToolName,
+    #[error("MCP server tool catalog exceeds bounded discovery limits")] // iws-agent report remote tool count, page, or byte overflow 2026-12-04-06-55
+    ToolCatalogLimit, // iws-agent expose bounded remote catalog rejection 2026-12-04-06-55
+    #[error("MCP server repeated a tools/list pagination cursor")] // iws-agent distinguish pagination cycles from transport errors 2026-12-04-06-55
+    PaginationCycle, // iws-agent fail explicitly on repeated page cursors 2026-12-04-06-55
     #[error("allowlisted MCP tool {0:?} was not advertised by the server")]
     AllowedToolMissing(String),
     #[error("MCP tool {0:?} advertised a schema different from the approved binding")]
@@ -496,7 +610,11 @@ mod tests {
 
     use iws_agent_tools::MAX_TOOL_SCHEMA_DEPTH; // iws-agent test the shared schema nesting boundary 2026-12-04-04-59
     use rmcp::model::{ContentBlock, Tool};
+    use rmcp::RoleClient; // iws-agent exercise the same role as the stdio MCP child transport 2026-12-04-06-55
+    use rmcp::transport::Transport; // iws-agent call the local RMCP transport receive path 2026-12-04-06-55
+    use rmcp::transport::async_rw::{AsyncRwTransport, DEFAULT_MAX_LINE_LENGTH}; // iws-agent verify RMCP's pinned per-line frame bound 2026-12-04-06-55
     use serde_json::{Map, Value, json};
+    use tokio::io::{AsyncWriteExt, duplex}; // iws-agent feed local frames without starting an MCP child 2026-12-04-06-55
 
     use super::{
         AllowedMcpTool, McpConnectError, McpFault, ReplayPolicy, ToolFault, bind_allowed_tools,
@@ -608,6 +726,11 @@ mod tests {
         let input_schema: Map<String, Value> = schema.as_object().unwrap().clone();
         Tool::new("read_document", "Read a document", Arc::new(input_schema))
     }
+
+    fn remote_tool_named(name: &str, schema: Value) -> Tool { // iws-agent build a remote Tool page fixture with a unique name 2026-12-04-06-55
+        let input_schema: Map<String, Value> = schema.as_object().unwrap().clone(); // iws-agent construct the RMCP input schema without external data 2026-12-04-06-55
+        Tool::new(name.to_owned(), "Remote tool", Arc::new(input_schema)) // iws-agent give RMCP's tool name owned test data 2026-12-04-06-55
+    } // iws-agent finish remote Tool page fixture 2026-12-04-06-55
 
     #[test]
     fn oversized_text_result_is_rejected_before_json_parsing() {
@@ -734,6 +857,97 @@ mod tests {
             Err(McpConnectError::DuplicateRemoteToolName)
         ));
     }
+
+    #[test] // iws-agent prove pagination count and allowlist retention are bounded 2026-12-04-06-55
+    fn bounded_discovery_caps_tool_count_across_pages_before_accumulation() { // iws-agent protect the remote catalog count boundary 2026-12-04-06-55
+        let allowed = vec![binding()]; // iws-agent retain one explicitly configured tool 2026-12-04-06-55
+        let mut catalog = super::BoundedToolCatalog::new(&allowed); // iws-agent exercise the production page accumulator 2026-12-04-06-55
+        let mut first_page = Vec::with_capacity(super::MAX_TOOL_DESCRIPTOR_COUNT - 1); // iws-agent fill all but one catalog slot on page one 2026-12-04-06-55
+        first_page.push(remote_tool(allowed[0].request_schema.clone())); // iws-agent include the single allowlisted discovery result 2026-12-04-06-55
+        for index in 1..super::MAX_TOOL_DESCRIPTOR_COUNT - 1 { // iws-agent add distinct unallowlisted entries up to the supported total 2026-12-04-06-55
+            first_page.push(remote_tool_named(&format!("remote-{index}"), json!({"type": "object"}))); // iws-agent provide bounded unique page fixtures 2026-12-04-06-55
+        } // iws-agent finish the first-page fixture 2026-12-04-06-55
+        let next_cursor = "page-2".to_owned(); // iws-agent request a second page at the exact count boundary 2026-12-04-06-55
+        assert_eq!(catalog.add_page(first_page, Some(next_cursor.clone())), Ok(Some(next_cursor))); // iws-agent accept 255 discovered tools and a bounded cursor 2026-12-04-06-55
+        assert_eq!(catalog.add_page(vec![remote_tool_named("remote-last", json!({"type": "object"}))], None), Ok(None)); // iws-agent accept the exact 256-tool boundary across pages 2026-12-04-06-55
+        assert_eq!(catalog.remote_names.len(), super::MAX_TOOL_DESCRIPTOR_COUNT); // iws-agent verify the complete remote-name set is capped 2026-12-04-06-55
+        assert_eq!(catalog.allowed_tools.len(), 1); // iws-agent retain only the configured tool, not unbound remote descriptors 2026-12-04-06-55
+        assert_eq!(catalog.add_page(vec![remote_tool_named("remote-overflow", json!({"type": "object"}))], None), Err(McpConnectError::ToolCatalogLimit)); // iws-agent reject one over without growing retained state 2026-12-04-06-55
+        assert_eq!(catalog.remote_names.len(), super::MAX_TOOL_DESCRIPTOR_COUNT); // iws-agent prove overflow leaves prior catalog state unchanged 2026-12-04-06-55
+    } // iws-agent finish bounded discovered-tool count regression 2026-12-04-06-55
+
+    #[test] // iws-agent preserve duplicate remote-name rejection across page boundaries 2026-12-04-06-55
+    fn bounded_discovery_rejects_duplicate_names_across_pages() { // iws-agent ensure a repeated allowlisted name cannot replace an earlier page entry 2026-12-04-06-55
+        let allowed = vec![binding()]; // iws-agent retain one configured remote tool 2026-12-04-06-55
+        let mut catalog = super::BoundedToolCatalog::new(&allowed); // iws-agent exercise the production page accumulator 2026-12-04-06-55
+        let cursor = "next-page".to_owned(); // iws-agent continue discovery to a second page 2026-12-04-06-55
+        assert_eq!(catalog.add_page(vec![remote_tool(allowed[0].request_schema.clone())], Some(cursor.clone())), Ok(Some(cursor))); // iws-agent accept the first unique allowlisted Tool 2026-12-04-06-55
+        assert_eq!(catalog.add_page(vec![remote_tool(allowed[0].request_schema.clone())], None), Err(McpConnectError::DuplicateRemoteToolName)); // iws-agent reject the repeated name before committing page two 2026-12-04-06-55
+        assert_eq!(catalog.remote_names.len(), 1); // iws-agent verify the duplicate page leaves name state unchanged 2026-12-04-06-55
+        assert_eq!(catalog.allowed_tools.len(), 1); // iws-agent verify the original binding remains the only retained Tool 2026-12-04-06-55
+        assert_eq!(catalog.page_count, 1); // iws-agent verify rejected duplicate pages do not advance pagination 2026-12-04-06-55
+    } // iws-agent finish cross-page duplicate rejection regression 2026-12-04-06-55
+
+    #[test] // iws-agent reject an oversized serialized Tool catalog before retention 2026-12-04-06-55
+    fn bounded_discovery_rejects_catalog_byte_overflow_without_retaining_page() { // iws-agent cover the aggregate remote definition byte limit 2026-12-04-06-55
+        let allowed = vec![binding()]; // iws-agent use the existing bounded local allowlist fixture 2026-12-04-06-55
+        let mut catalog = super::BoundedToolCatalog::new(&allowed); // iws-agent exercise the production catalog validator 2026-12-04-06-55
+        let description = "x".repeat(super::MAX_TOOL_DISCOVERY_BYTES); // iws-agent exceed the full Tool catalog budget using description bytes 2026-12-04-06-55
+        let schema: Map<String, Value> = json!({"type": "object"}).as_object().unwrap().clone(); // iws-agent keep the schema valid and small 2026-12-04-06-55
+        let oversized = Tool::new("large-description", description, Arc::new(schema)); // iws-agent provide a local oversized metadata fixture 2026-12-04-06-55
+        let allowed_tool = remote_tool(allowed[0].request_schema.clone()); // iws-agent stage a valid item before a later page item fails 2026-12-04-06-55
+        assert_eq!(catalog.add_page(vec![allowed_tool, oversized], None), Err(McpConnectError::ToolCatalogLimit)); // iws-agent reject the complete page before committing earlier entries 2026-12-04-06-55
+        assert!(catalog.remote_names.is_empty()); // iws-agent verify rejected page names were not retained 2026-12-04-06-55
+        assert!(catalog.allowed_tools.is_empty()); // iws-agent verify no rejected Tool reaches binding 2026-12-04-06-55
+        assert_eq!(catalog.page_count, 0); // iws-agent verify page state is unchanged after preflight failure 2026-12-04-06-55
+    } // iws-agent finish bounded catalog-byte regression 2026-12-04-06-55
+
+    #[test] // iws-agent count cursor JSON escaping inside the aggregate byte budget 2026-12-04-06-55
+    fn bounded_discovery_counts_serialized_cursor_bytes_and_rejects_cycles() { // iws-agent cover cursor overflow and repeated-page termination 2026-12-04-06-55
+        let allowed = vec![binding()]; // iws-agent initialize a valid allowlist for discovery 2026-12-04-06-55
+        let mut oversized_catalog = super::BoundedToolCatalog::new(&allowed); // iws-agent test cursor accounting independently from Tool data 2026-12-04-06-55
+        let oversized_cursor = "x".repeat(super::MAX_TOOL_DISCOVERY_BYTES); // iws-agent use a cursor whose JSON quotes exceed the raw byte length 2026-12-04-06-55
+        assert_eq!(oversized_catalog.add_page(Vec::new(), Some(oversized_cursor)), Err(McpConnectError::ToolCatalogLimit)); // iws-agent reject escaped cursor size before retaining a page 2026-12-04-06-55
+        assert_eq!(oversized_catalog.page_count, 0); // iws-agent preserve state when cursor preflight fails 2026-12-04-06-55
+        let mut cyclic_catalog = super::BoundedToolCatalog::new(&allowed); // iws-agent create a separate empty pagination sequence 2026-12-04-06-55
+        let cursor = "repeat".to_owned(); // iws-agent provide one opaque deterministic cursor 2026-12-04-06-55
+        assert_eq!(cyclic_catalog.add_page(Vec::new(), Some(cursor.clone())), Ok(Some(cursor.clone()))); // iws-agent accept a first empty page with a cursor 2026-12-04-06-55
+        assert_eq!(cyclic_catalog.add_page(Vec::new(), Some(cursor)), Err(McpConnectError::PaginationCycle)); // iws-agent stop a repeated cursor before another loop iteration 2026-12-04-06-55
+        assert_eq!(cyclic_catalog.page_count, 1); // iws-agent verify the rejected cycle does not commit another page 2026-12-04-06-55
+    } // iws-agent finish cursor-bound and cycle regression 2026-12-04-06-55
+
+    #[test] // iws-agent bound empty-page pagination independently of the tool count 2026-12-04-06-55
+    fn bounded_discovery_caps_empty_page_chains() { // iws-agent prevent unbounded cursor-only discovery 2026-12-04-06-55
+        let allowed = vec![binding()]; // iws-agent initialize a valid local allowlist 2026-12-04-06-55
+        let mut catalog = super::BoundedToolCatalog::new(&allowed); // iws-agent exercise page accounting without a server 2026-12-04-06-55
+        for index in 0..super::MAX_TOOL_DISCOVERY_PAGES { // iws-agent accept no more than the declared finite page bound 2026-12-04-06-55
+            let cursor = format!("page-{index}"); // iws-agent use unique cursors so only the page limit applies 2026-12-04-06-55
+            assert_eq!(catalog.add_page(Vec::new(), Some(cursor.clone())), Ok(Some(cursor))); // iws-agent accept each bounded empty page 2026-12-04-06-55
+        } // iws-agent finish exactly the supported page count 2026-12-04-06-55
+        assert_eq!(catalog.add_page(Vec::new(), None), Err(McpConnectError::ToolCatalogLimit)); // iws-agent reject the first page beyond the configured bound 2026-12-04-06-55
+        assert_eq!(catalog.page_count, super::MAX_TOOL_DISCOVERY_PAGES); // iws-agent prove the rejected page did not advance state 2026-12-04-06-55
+    } // iws-agent finish empty-page chain bound regression 2026-12-04-06-55
+
+    #[tokio::test] // iws-agent verify RMCP drops oversized stdio frames and resumes at the next line 2026-12-04-06-55
+    async fn rmcp_default_stdio_frame_bound_discards_oversized_lines() { // iws-agent pin the dependency frame bound used by TokioChildProcess 2026-12-04-06-55
+        let (mut peer, ours) = duplex(64 * 1024); // iws-agent create a bounded in-memory stdio pair 2026-12-04-06-55
+        let mut transport = AsyncRwTransport::<RoleClient, _, _>::new(ours, tokio::io::sink()); // iws-agent use the RMCP default line limit 2026-12-04-06-55
+        let padding = "x".repeat(DEFAULT_MAX_LINE_LENGTH); // iws-agent construct one valid notification larger than the default frame ceiling 2026-12-04-06-55
+        let oversized = format!(r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":1,"reason":"{padding}"}}}}"#); // iws-agent keep the over-limit frame valid JSON-RPC 2026-12-04-06-55
+        let valid = br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2,"reason":"ok"}}"#; // iws-agent queue a small valid frame after the oversized one 2026-12-04-06-55
+        let writer = tokio::spawn(async move { // iws-agent stream frames through the local bounded transport 2026-12-04-06-55
+            peer.write_all(oversized.as_bytes()).await.expect("oversized frame writes"); // iws-agent exercise incremental bounded reading 2026-12-04-06-55
+            peer.write_all(b"\n").await.expect("oversized frame delimiter writes"); // iws-agent terminate the rejected frame 2026-12-04-06-55
+            peer.write_all(valid).await.expect("valid frame writes"); // iws-agent prove the connection can continue after rejection 2026-12-04-06-55
+            peer.write_all(b"\n").await.expect("valid frame delimiter writes"); // iws-agent terminate the accepted frame 2026-12-04-06-55
+        }); // iws-agent finish local frame producer 2026-12-04-06-55
+        let message = transport.receive().await.expect("valid frame after overflow is received"); // iws-agent ignore the oversized line and decode the following message 2026-12-04-06-55
+        writer.await.expect("local frame producer completes"); // iws-agent ensure all test bytes were consumed 2026-12-04-06-55
+        let value = serde_json::to_value(message).expect("decoded RMCP message serializes"); // iws-agent inspect the received notification identity 2026-12-04-06-55
+        assert_eq!(DEFAULT_MAX_LINE_LENGTH, 16 * 1024 * 1024); // iws-agent assert the pinned RMCP 3.6.0 default is 16 MiB 2026-12-04-06-55
+        assert_eq!(value["params"]["requestId"], 2); // iws-agent prove the over-limit request ID 1 was discarded 2026-12-04-06-55
+        assert_eq!(value["params"]["reason"], "ok"); // iws-agent prove the following valid frame was delivered intact 2026-12-04-06-55
+    } // iws-agent finish RMCP stdio frame-bound regression 2026-12-04-06-55
 
     #[tokio::test]
     async fn waiting_for_the_server_lock_obeys_the_call_deadline() {
