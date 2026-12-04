@@ -26,6 +26,7 @@ pub const MAX_TOOL_SCHEMA_BYTES: usize = 2 * 1024 * 1024; // iws-agent share the
 pub const MAX_TOOL_SCHEMA_CATALOG_BYTES: usize = 8 * 1024 * 1024; // iws-agent share the aggregate schema bound with providers 2026-12-04-04-59
 pub const MAX_TOOL_SCHEMA_DEPTH: usize = 128; // iws-agent share the JSON nesting bound with providers 2026-12-04-04-59
 pub const MAX_MODEL_TOOL_DEFINITION_BYTES: usize = 2 * 1024 * 1024; // iws-agent share the model-facing tool definition limit across providers 2026-12-04-10-55
+pub const MAX_MODEL_TOOL_CATALOG_BYTES: usize = 8 * 1024 * 1024; // iws-agent bound configured model-facing catalogs before provider startup 2026-12-04-18-20
 
 struct CappedJsonSizeWriter {
     bytes_written: usize,
@@ -155,6 +156,21 @@ pub struct ModelToolDefinitionRef<'a> { // iws-agent share the model-facing tool
     pub parameters: &'a Value, // iws-agent expose request schema without cloning it 2026-12-04-10-55
 } // iws-agent finish borrowed model tool definition shape 2026-12-04-10-55
 
+pub fn bounded_model_tool_list_size( // iws-agent cap the exact serialized aggregate model-tool list 2026-12-04-18-20
+    definitions: &[ModelToolDefinitionRef<'_>], // iws-agent measure all borrowed model-facing tool definitions 2026-12-04-18-20
+    max_bytes: usize, // iws-agent enforce the configured aggregate catalog ceiling 2026-12-04-18-20
+) -> Result<usize, ToolDefinitionBoundError> { // iws-agent return exact bounded list size or a typed failure 2026-12-04-18-20
+    let mut writer = CappedJsonSizeWriter::new(max_bytes); // iws-agent count the full JSON array without retaining encoded data 2026-12-04-18-20
+    if serde_json::to_writer(&mut writer, definitions).is_err() { // iws-agent stop serialization immediately after the byte ceiling 2026-12-04-18-20
+        return Err(if writer.exceeded { // iws-agent distinguish aggregate overflow from encoding failure 2026-12-04-18-20
+            ToolDefinitionBoundError::ByteLimit // iws-agent classify an over-limit model-tool catalog 2026-12-04-18-20
+        } else { // iws-agent preserve explicit serialization failure classification 2026-12-04-18-20
+            ToolDefinitionBoundError::Encoding // iws-agent report unexpected model-tool JSON encoding failure 2026-12-04-18-20
+        }); // iws-agent finish typed aggregate serialization error mapping 2026-12-04-18-20
+    } // iws-agent finish bounded aggregate model-tool list serialization 2026-12-04-18-20
+    Ok(writer.bytes_written) // iws-agent return the exact JSON array byte count 2026-12-04-18-20
+} // iws-agent finish aggregate model-tool catalog sizing 2026-12-04-18-20
+
 pub fn bounded_single_model_tool_list_size( // iws-agent preflight one model definition with its JSON list envelope 2026-12-04-10-55
     name: &str, // iws-agent measure the model-facing tool ID 2026-12-04-10-55
     description: &str, // iws-agent measure the model-facing tool description 2026-12-04-10-55
@@ -162,15 +178,7 @@ pub fn bounded_single_model_tool_list_size( // iws-agent preflight one model def
     max_bytes: usize, // iws-agent enforce the Agent's serialized definition ceiling 2026-12-04-10-55
 ) -> Result<usize, ToolDefinitionBoundError> { // iws-agent return bounded exact JSON size or a typed failure 2026-12-04-10-55
     let definition = ModelToolDefinitionRef { name, description, parameters }; // iws-agent borrow fields in the same shape used by Agent requests 2026-12-04-10-55
-    let mut writer = CappedJsonSizeWriter::new(max_bytes); // iws-agent count bytes without retaining an encoded copy 2026-12-04-10-55
-    if serde_json::to_writer(&mut writer, std::slice::from_ref(&definition)).is_err() { // iws-agent include the single-item JSON array delimiters in preflight 2026-12-04-10-55
-        return Err(if writer.exceeded { // iws-agent distinguish size overflow from encoding failure 2026-12-04-10-55
-            ToolDefinitionBoundError::ByteLimit // iws-agent reject definitions over the shared request ceiling 2026-12-04-10-55
-        } else { // iws-agent retain explicit failure classification 2026-12-04-10-55
-            ToolDefinitionBoundError::Encoding // iws-agent surface unexpected serialization failure 2026-12-04-10-55
-        }); // iws-agent finish typed model definition size failure 2026-12-04-10-55
-    } // iws-agent finish bounded model tool list serialization 2026-12-04-10-55
-    Ok(writer.bytes_written) // iws-agent return the exact one-tool request size 2026-12-04-10-55
+    bounded_model_tool_list_size(std::slice::from_ref(&definition), max_bytes) // iws-agent reuse exact aggregate serialization for one model definition 2026-12-04-18-20
 } // iws-agent finish bounded model tool list sizing 2026-12-04-10-55
 
 #[derive(Serialize)]
