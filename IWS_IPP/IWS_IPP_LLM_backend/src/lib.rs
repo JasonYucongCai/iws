@@ -929,6 +929,9 @@ impl OpenAiCompatibleBackend {
         {
             return Err(ModelBackendConfigurationError::InvalidLimits);
         }
+        if !config.pricing_known { // iws-llm reject capped provider bindings without verified rates 2026-12-04-01-49
+            return Err(ModelBackendConfigurationError::PricingUnknown); // iws-llm fail closed before provider construction 2026-12-04-01-49
+        } // iws-llm close the unknown-pricing guard 2026-12-04-01-49
         let estimated_max_cost = (config.max_request_bytes as f64
             * config.input_cost_per_1k_tokens_usd
             + config.max_output_tokens as f64 * config.output_cost_per_1k_tokens_usd)
@@ -1240,6 +1243,8 @@ pub enum ModelBackendConfigurationError {
     InvalidEndpoint,
     #[error("model identity and finite request/response limits are required")]
     InvalidLimits,
+    #[error("provider pricing is unknown; per-call cost limit cannot be enforced")] // iws-llm explain why an unknown-price binding is rejected 2026-12-04-01-49
+    PricingUnknown, // iws-llm expose an explicit construction failure for missing rates 2026-12-04-01-49
     #[error("configured maximum request cannot fit the authorized per-call cost budget")]
     BudgetInsufficient,
     #[error("HTTP client could not be initialized")]

@@ -1043,6 +1043,38 @@ mod tests {
         .unwrap()
     }
 
+    #[test] // iws-llm reject finite per-call caps when provider pricing is unknown 2026-12-04-01-49
+    fn unknown_provider_pricing_rejects_the_binding() { // iws-llm cover fail-closed construction 2026-12-04-01-49
+        let result = ProviderBackend::new( // iws-llm validate the normal provider construction path 2026-12-04-01-49
+            ProviderKind::Deepseek, // iws-llm exercise a remote provider binding without network access 2026-12-04-01-49
+            OpenAiCompatibleConfig { // iws-llm supply the capped provider contract 2026-12-04-01-49
+                backend_id: "test".to_owned(), // iws-llm use a bounded fixture identity 2026-12-04-01-49
+                endpoint: "https://provider.example/v1".to_owned(), // iws-llm keep the fixture endpoint inert 2026-12-04-01-49
+                api_type: ApiType::ChatCompletions, // iws-llm select the fixture API contract 2026-12-04-01-49
+                model_id: "test-model".to_owned(), // iws-llm use a fixture model identity 2026-12-04-01-49
+                credential_ref: SecretReference::parse("secret://test").unwrap(), // iws-llm use a non-resolved fixture reference 2026-12-04-01-49
+                timeout_ms: 1000, // iws-llm provide a valid bounded timeout 2026-12-04-01-49
+                max_request_bytes: 4096, // iws-llm provide a valid request ceiling 2026-12-04-01-49
+                max_response_bytes: 4096, // iws-llm provide a valid response ceiling 2026-12-04-01-49
+                max_output_tokens: 128, // iws-llm provide a valid output ceiling 2026-12-04-01-49
+                tool_calling: false, // iws-llm keep tool capability outside this test 2026-12-04-01-49
+                max_cost_per_call_usd: 0.10, // iws-llm retain a finite declared cost cap 2026-12-04-01-49
+                input_cost_per_1k_tokens_usd: 0.0, // iws-llm represent unavailable rates without treating them as proof 2026-12-04-01-49
+                output_cost_per_1k_tokens_usd: 0.0, // iws-llm represent unavailable rates without treating them as proof 2026-12-04-01-49
+                pricing_known: false, // iws-llm reproduce the unknown-pricing condition 2026-12-04-01-49
+                pricing_ref: "test".to_owned(), // iws-llm provide the required fixture reference 2026-12-04-01-49
+                reasoning_effort_format: None, // iws-llm omit optional reasoning metadata 2026-12-04-01-49
+                supported_reasoning_effort: Vec::new(), // iws-llm omit optional reasoning levels 2026-12-04-01-49
+                structured_output: false, // iws-llm keep structured output outside this test 2026-12-04-01-49
+            }, // iws-llm finish the fixture configuration 2026-12-04-01-49
+            Arc::new(TestSecret), // iws-llm use a local resolver that is not invoked during construction 2026-12-04-01-49
+        ); // iws-llm capture construction outcome without making a provider request 2026-12-04-01-49
+        assert!(matches!( // iws-llm require the explicit unknown-pricing fault 2026-12-04-01-49
+            result, // iws-llm inspect the provider construction outcome 2026-12-04-01-49
+            Err(ModelBackendConfigurationError::PricingUnknown) // iws-llm ensure a finite cap is never bypassed 2026-12-04-01-49
+        )); // iws-llm close the construction assertion 2026-12-04-01-49
+    } // iws-llm close the unknown-pricing regression 2026-12-04-01-49
+
     #[test]
     fn provider_identity_preserves_binding_without_claiming_unpinned_versions() {
         let backend = backend(
@@ -1296,7 +1328,7 @@ mod tests {
                 max_cost_per_call_usd: 1.0,             //DeepSeek-V4-flash
                 input_cost_per_1k_tokens_usd: 0.0,      //DeepSeek-V4-flash
                 output_cost_per_1k_tokens_usd: 0.0,     //DeepSeek-V4-flash
-                pricing_known: false,                   //DeepSeek-V4-flash
+                pricing_known: true, //DeepSeek-V4-flash; iws-llm use a known zero-rate local fixture 2026-12-04-01-49
                 pricing_ref: "test".to_owned(),         //DeepSeek-V4-flash
                 reasoning_effort_format: None,          //DeepSeek-V4-flash
                 supported_reasoning_effort: Vec::new(), //DeepSeek-V4-flash
@@ -1356,7 +1388,7 @@ mod tests {
             max_cost_per_call_usd: 1.0,    //DeepSeek-V4-flash
             input_cost_per_1k_tokens_usd: 0.0, //DeepSeek-V4-flash
             output_cost_per_1k_tokens_usd: 0.0, //DeepSeek-V4-flash
-            pricing_known: false,          //DeepSeek-V4-flash
+            pricing_known: true, //DeepSeek-V4-flash; iws-llm use a known zero-rate local fixture 2026-12-04-01-49
             pricing_ref: "test".to_owned(), //DeepSeek-V4-flash
             reasoning_effort_format: None, //DeepSeek-V4-flash
             supported_reasoning_effort: Vec::new(), //DeepSeek-V4-flash

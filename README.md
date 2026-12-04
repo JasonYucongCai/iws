@@ -310,7 +310,9 @@ Then select an `open_ai_compatible` model binding in a private deployment TOML
 with an HTTPS endpoint, credential reference, finite request/response/token
 limits, and a documented pricing reference. The configured cost estimate is a
 preauthorization bound based on request bytes and configured per-token pricing;
-provider billing accuracy remains a deployment assumption.
+both input and output rates must be known for provider construction to enforce
+the finite per-call cap. Missing rates are rejected rather than treated as zero.
+Provider billing accuracy remains a deployment assumption.
 
 The IPP validator accepts only the v0.3.0 declaration schema, rejects duplicate
 JSON object keys and unsafe large integer values, and returns compatibility

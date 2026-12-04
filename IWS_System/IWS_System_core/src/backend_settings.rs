@@ -442,6 +442,8 @@ mod tests {
             backend: LocalBackendSpec {
                 provider: ProviderKind::Deepseek,
                 model: "deepseek-flash".into(),
+                input_cost_per_1k: Some(0.0005), // iws-system give the managed-key fixture known input pricing 2026-12-04-02-08
+                output_cost_per_1k: Some(0.002), // iws-system give the managed-key fixture known output pricing 2026-12-04-02-08
                 ..Default::default()
             },
             api_key: key.map(|key| key.to_owned().into()),
