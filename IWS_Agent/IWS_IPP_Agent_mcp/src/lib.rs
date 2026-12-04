@@ -131,14 +131,6 @@ impl McpServerConfig {
         }) { // iws-agent finish pre-filesystem environment validation 2026-12-04-15-11
             return Err(McpConfigurationError::InvalidEnvironment); // iws-agent return the typed config fault before path lookup 2026-12-04-15-11
         } // iws-agent finish invalid child environment rejection 2026-12-04-15-11
-        let executable = self
-            .executable_path
-            .canonicalize()
-            .map_err(|_| McpConfigurationError::ExecutableUnavailable)?;
-        if !executable.is_file() || !self.working_directory.is_dir() {
-            return Err(McpConfigurationError::ExecutableUnavailable);
-        }
-
         let mut names = HashSet::new();
         let mut ids = HashSet::new();
         let mut remaining_schema_bytes = MAX_TOOL_SCHEMA_CATALOG_BYTES; // iws-agent bound the complete MCP schema catalog 2026-12-04-04-59
@@ -174,6 +166,13 @@ impl McpServerConfig {
             jsonschema::validator_for(&tool.result_schema)
                 .map_err(|error| McpConfigurationError::InvalidSchema(error.to_string()))?;
         }
+        let executable = self // iws-agent defer filesystem checks until all configured bindings validate 2026-12-04-16-13
+            .executable_path // iws-agent resolve the configured executable after pure preflight 2026-12-04-16-13
+            .canonicalize() // iws-agent preserve canonical executable-path validation 2026-12-04-16-13
+            .map_err(|_| McpConfigurationError::ExecutableUnavailable)?; // iws-agent preserve typed unavailable-path failures 2026-12-04-16-13
+        if !executable.is_file() || !self.working_directory.is_dir() { // iws-agent check executable and working directory last 2026-12-04-16-13
+            return Err(McpConfigurationError::ExecutableUnavailable); // iws-agent preserve the existing path-validation result 2026-12-04-16-13
+        } // iws-agent finish filesystem checks after MCP configuration validation 2026-12-04-16-13
         Ok(())
     }
 
@@ -828,11 +827,13 @@ mod tests {
         ); // iws-agent finish model tool definition boundary assertion 2026-12-04-10-55
     } // iws-agent finish MCP model definition limit regression 2026-12-04-10-55
 
-    #[test] // iws-agent reject oversized configured schemas before JSON Schema compilation 2026-12-04-04-59
-    fn mcp_config_rejects_oversized_schema_before_compilation() { // iws-agent guard the individual schema byte boundary 2026-12-04-04-59
+    #[test] // iws-agent prove schema-size preflight precedes path lookup and compilation 2026-12-04-16-13
+    fn mcp_config_rejects_oversized_schema_before_filesystem_resolution() { // iws-agent guard configuration-first validation order 2026-12-04-16-13
         let mut tool = binding(); // iws-agent create one otherwise valid MCP binding 2026-12-04-04-59
         tool.request_schema = json!({"type": "x".repeat(super::MAX_TOOL_SCHEMA_BYTES)}); // iws-agent combine an over-limit payload with invalid schema syntax 2026-12-04-04-59
-        let config = server_config(vec![tool]); // iws-agent validate the config without starting its executable 2026-12-04-04-59
+        let mut config = server_config(vec![tool]); // iws-agent validate the config without starting an MCP child 2026-12-04-16-13
+        config.executable_path = std::path::PathBuf::new(); // iws-agent make path lookup fail if it runs before schema preflight 2026-12-04-16-13
+        config.working_directory = std::path::PathBuf::new(); // iws-agent make directory validation fail if it runs too early 2026-12-04-16-13
         assert_eq!( // iws-agent require the byte limit to precede schema compilation 2026-12-04-04-59
             config.validate(), // iws-agent run the same preflight used by MCP startup 2026-12-04-04-59
             Err(super::McpConfigurationError::ToolSchemaLimit) // iws-agent require a typed size-bound rejection 2026-12-04-04-59
