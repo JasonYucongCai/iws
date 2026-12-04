@@ -3,7 +3,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use iws_ipp::definition::SupplementId;
+use iws_ipp::definition::{NodeDefinition, SupplementId}; // iws-system share the validated IPP declaration type with the activation plan 2026-12-03-20-02
 use iws_ipp::obligation::{ConstructionDisposition, ConstructionObligation, disposition_for};
 use iws_ipp::validation::{ValidationIssue, validate_json};
 use iws_ipp_runtime::executor::ExecutorConfigurationError;
@@ -41,6 +41,18 @@ pub struct InspectionReport { // iws-system expose only non-secret identity from
     pub channel_ids: Vec<String>, // iws-system report validated channel identities 2026-12-03-18-00
 } // iws-system finish the read-only inspection report 2026-12-03-18-00
 
+struct PreparedDeployment { // iws-system separate validated inputs from runtime activation 2026-12-03-20-02
+    config_path: PathBuf, // iws-system retain the canonical deployment profile 2026-12-03-20-02
+    config_directory: PathBuf, // iws-system retain the profile-relative resource root 2026-12-03-20-02
+    workspace_root: Option<PathBuf>, // iws-system retain the discovered workspace without creating it 2026-12-03-20-02
+    settings: DeploymentSettings, // iws-system retain merged and validated settings 2026-12-03-20-02
+    system_settings_directory: PathBuf, // iws-system retain system settings resolution 2026-12-03-20-02
+    system_environment: iws_system_settings::SystemEnvironment, // iws-system defer system environment use until activation 2026-12-03-20-02
+    definition: NodeDefinition, // iws-system retain the validated IPP declaration 2026-12-03-20-02
+    ipp_bytes: Vec<u8>, // iws-system retain exact declaration bytes for evidence snapshots 2026-12-03-20-02
+    supplement_evidence: Vec<SupplementEvidence>, // iws-system retain verified supplement evidence 2026-12-03-20-02
+} // iws-system finish the read-only deployment plan 2026-12-03-20-02
+
 pub async fn prepare(config_path: impl AsRef<Path>) -> Result<RunningSystem, SystemError> {
     prepare_with_fallback(config_path.as_ref(), false).await
 }
@@ -49,7 +61,22 @@ pub async fn prepare_browser(config_path: impl AsRef<Path>) -> Result<RunningSys
     prepare_with_fallback(config_path.as_ref(), true).await
 }
 
-pub fn inspect(config_path: impl AsRef<Path>) -> Result<InspectionReport, SystemError> { // iws-system validate deployment inputs without activation 2026-12-03-18-00
+pub fn inspect(config_path: impl AsRef<Path>) -> Result<InspectionReport, SystemError> { // iws-system report the shared read-only deployment validation 2026-12-03-20-02
+    let prepared = load_deployment(config_path)?; // iws-system inspect the validated plan without activating resources 2026-12-03-20-02
+    let channel_ids = prepared // iws-system collect validated channel identities 2026-12-03-20-02
+        .definition // iws-system read the validated IPP declaration 2026-12-03-20-02
+        .channels // iws-system inspect declared channels 2026-12-03-20-02
+        .iter() // iws-system borrow channel declarations 2026-12-03-20-02
+        .map(|channel| channel.channel_id.clone()) // iws-system retain only public channel identifiers 2026-12-03-20-02
+        .collect(); // iws-system finish the channel report 2026-12-03-20-02
+    Ok(InspectionReport { // iws-system return static findings without constructing runtime services 2026-12-03-20-02
+        profile_id: prepared.settings.profile_id, // iws-system identify the inspected profile 2026-12-03-20-02
+        node_id: prepared.definition.node_id, // iws-system identify the validated IPP node 2026-12-03-20-02
+        channel_ids, // iws-system return validated channel identifiers 2026-12-03-20-02
+    }) // iws-system finish the read-only inspection report 2026-12-03-20-02
+} // iws-system keep inspection separate from activation 2026-12-03-20-02
+
+fn load_deployment(config_path: impl AsRef<Path>) -> Result<PreparedDeployment, SystemError> { // iws-system complete mandatory read-only checks before activation 2026-12-03-20-02
     let config_path = config_path // iws-system resolve the selected profile read-only 2026-12-03-18-00
         .as_ref() // iws-system borrow the caller's profile path 2026-12-03-18-00
         .canonicalize() // iws-system require an existing profile file 2026-12-03-18-00
@@ -75,56 +102,38 @@ pub fn inspect(config_path: impl AsRef<Path>) -> Result<InspectionReport, System
     let ipp_bytes = std::fs::read(&ipp_path).map_err(SystemError::IppRead)?; // iws-system read the declaration without mutation 2026-12-03-18-00
     let validated = validate_json(&ipp_bytes).map_err(SystemError::InvalidIpp)?; // iws-system validate IPP structure and obligations 2026-12-03-18-00
     require_activatable(&validated.obligations)?; // iws-system reject unmet mandatory obligations before activation 2026-12-03-18-00
-    let _ = verify_supplements(&validated.definition, &ipp_path)?; // iws-system verify selected supplement files and identities 2026-12-03-18-00
+    let supplement_evidence = verify_supplements(&validated.definition, &ipp_path)?; // iws-system retain selected supplement evidence for activation 2026-12-03-20-02
     crate::facilitation::validate_agent_manifest_resources(&settings, config_directory)?; // iws-system validate Agent manifests and resources read-only 2026-12-03-18-00
-    let channel_ids = validated // iws-system collect validated channel identities 2026-12-03-18-00
-        .definition // iws-system read the validated declaration 2026-12-03-18-00
-        .channels // iws-system inspect declared channels 2026-12-03-18-00
-        .iter() // iws-system borrow channel declarations 2026-12-03-18-00
-        .map(|channel| channel.channel_id.clone()) // iws-system retain only public channel identifiers 2026-12-03-18-00
-        .collect(); // iws-system finish the channel report 2026-12-03-18-00
-    Ok(InspectionReport { // iws-system return static findings without constructing runtime services 2026-12-03-18-00
-        profile_id: settings.profile_id, // iws-system identify the inspected profile 2026-12-03-18-00
-        node_id: validated.definition.node_id, // iws-system identify the inspected IPP node 2026-12-03-18-00
-        channel_ids, // iws-system return validated channel identifiers 2026-12-03-18-00
-    }) // iws-system finish the read-only inspection 2026-12-03-18-00
-} // iws-system keep inspect separate from activation 2026-12-03-18-00
+    Ok(PreparedDeployment { // iws-system return validated inputs without constructing runtime resources 2026-12-03-20-02
+        config_path: config_path.clone(), // iws-system retain the canonical profile path alongside its borrowed directory 2026-12-03-20-02
+        config_directory: config_directory.to_path_buf(), // iws-system own the validated resource root 2026-12-03-20-02
+        workspace_root, // iws-system retain the optional workspace root 2026-12-03-20-02
+        settings, // iws-system retain merged deployment settings 2026-12-03-20-02
+        system_settings_directory, // iws-system retain system settings resolution 2026-12-03-20-02
+        system_environment, // iws-system retain environment settings for activation 2026-12-03-20-02
+        definition: validated.definition, // iws-system retain the validated IPP definition 2026-12-03-20-02
+        ipp_bytes, // iws-system retain exact bytes for runtime evidence 2026-12-03-20-02
+        supplement_evidence, // iws-system retain verified supplement evidence 2026-12-03-20-02
+    }) // iws-system finish the read-only deployment plan 2026-12-03-20-02
+} // iws-system complete pre-activation validation 2026-12-03-20-02
 
 async fn prepare_with_fallback(
     config_path: &Path,
     allow_offline: bool,
 ) -> Result<RunningSystem, SystemError> {
-    let config_path = config_path
-        .canonicalize()
-        .map_err(SystemError::ConfigPath)?;
-    let config_directory = config_path.parent().ok_or(SystemError::InvalidConfigPath)?;
-    let workspace_root = find_workspace_root(config_directory);
-    if let Some(workspace) = &workspace_root {
-        ensure_module_runtime_directories(&workspace)?;
-    }
-    let source = std::fs::read_to_string(&config_path).map_err(SystemError::ConfigRead)?;
-    let mut settings = DeploymentSettings::parse_toml(&source)?;
-    let system_settings_directory = workspace_root
-        .as_ref()
-        .map(|workspace| workspace.join("IWS_System/IWS_System_settings"))
-        .unwrap_or_else(|| config_directory.join("../../IWS_System_settings"));
-    let system_environment = iws_system_settings::SystemEnvironment::load(
-        &system_settings_directory.join("system.env.json"),
-    )
-    .map_err(SystemError::ConfigRead)?;
-    system_environment
-        .apply(&mut settings)
-        .map_err(SettingsParseError::from)?;
-    let ipp_path = resolve_path(config_directory, &settings.ipp_definition_path);
-    let database_directory = resolve_path(config_directory, &settings.data_directory);
-
-    let ipp_bytes = std::fs::read(&ipp_path).map_err(SystemError::IppRead)?;
-    let validated = validate_json(&ipp_bytes).map_err(SystemError::InvalidIpp)?;
-    require_activatable(&validated.obligations)?;
-
-    let supplement_evidence = verify_supplements(&validated.definition, &ipp_path)?;
-    crate::facilitation::validate_agent_manifest_resources(&settings, config_directory)?;
-    let node_id = validated.definition.node_id.clone();
+    let PreparedDeployment { // iws-system begin runtime activation only from a fully validated deployment plan 2026-12-03-20-02
+        config_path, // iws-system retain the canonical deployment profile 2026-12-03-20-02
+        config_directory, // iws-system retain profile-relative resource resolution 2026-12-03-20-02
+        workspace_root, // iws-system retain the optional workspace root 2026-12-03-20-02
+        settings, // iws-system use merged settings after static validation 2026-12-03-20-02
+        system_settings_directory, // iws-system retain resolved system configuration 2026-12-03-20-02
+        system_environment, // iws-system retain environment settings for runtime binding 2026-12-03-20-02
+        definition, // iws-system retain the validated IPP declaration 2026-12-03-20-02
+        ipp_bytes, // iws-system retain exact declaration bytes for runtime evidence 2026-12-03-20-02
+        supplement_evidence, // iws-system retain verified supplement identities 2026-12-03-20-02
+    } = load_deployment(config_path)?; // iws-system complete all mandatory checks before opening stores 2026-12-03-20-02
+    let database_directory = resolve_path(&config_directory, &settings.data_directory); // iws-system resolve runtime storage after preflight 2026-12-03-20-02
+    let node_id = definition.node_id.clone(); // iws-system retain the validated runtime node identity 2026-12-03-20-02
     std::fs::create_dir_all(&database_directory).map_err(SystemError::ConfigRead)?;
     let active_data = database_directory.canonicalize().map_err(SystemError::ConfigRead)?;
     let history_root = workspace_root.as_ref().filter(|workspace| {
@@ -154,8 +163,8 @@ async fn prepare_with_fallback(
     let mut startup = settings.clone();
     let result = crate::facilitation::construct_with_capabilities(
         &startup,
-        config_directory,
-        &validated.definition,
+        &config_directory, // iws-system construct only after preflight returns a validated plan 2026-12-03-20-02
+        &definition, // iws-system bind the validated IPP declaration 2026-12-03-20-02
         audit.clone(),
         capabilities.clone(),
     )
@@ -173,8 +182,8 @@ async fn prepare_with_fallback(
             startup.env_file = None;
             crate::facilitation::construct_with_capabilities(
                 &startup,
-                config_directory,
-                &validated.definition,
+                &config_directory, // iws-system construct fallback only after preflight succeeds 2026-12-03-20-02
+                &definition, // iws-system retain the validated IPP declaration for fallback 2026-12-03-20-02
                 audit.clone(),
                 capabilities.clone(),
             )
@@ -185,26 +194,26 @@ async fn prepare_with_fallback(
     let executor = node
         .executor(&channel_id)
         .ok_or_else(|| SystemError::AgentChannelMissing(channel_id.clone()))?;
-    let (provider, model) = crate::facilitation::model_labels(&startup, config_directory)?;
+    let (provider, model) = crate::facilitation::model_labels(&startup, &config_directory)?; // iws-system resolve model labels from the validated profile root 2026-12-03-20-02
     let initial_model_profiles = BTreeMap::from([(
         startup.profile_id.clone(),
         (node.clone(), provider.clone(), model.clone()),
     )]);
-    let profile_discovery = discover_model_profiles(config_directory);
-    let definition = &validated.definition;
-    let profile_directory = config_directory.to_path_buf();
+    let profile_discovery = discover_model_profiles(&config_directory); // iws-system discover optional profiles only after preflight 2026-12-03-20-02
+    let definition_ref = &definition; // iws-system retain a shared validated declaration for optional profile binding 2026-12-03-20-02
+    let profile_directory = config_directory.clone(); // iws-system retain the validated profile directory for candidate binding 2026-12-03-20-02
     let profile_audit = audit.clone();
     let profile_capabilities = capabilities.clone();
     let (model_profiles, model_profile_diagnostics) = load_model_profiles(
         profile_discovery,
         &config_path,
-        config_directory,
+        &config_directory, // iws-system load optional profiles under the validated root 2026-12-03-20-02
         &settings,
         &[settings.profile_id.as_str(), startup.profile_id.as_str()],
         &channel_id,
         initial_model_profiles,
         |mut selected_settings| {
-            let definition = definition;
+            let definition = definition_ref; // iws-system bind optional candidates to the same validated IPP declaration 2026-12-03-20-02
             let profile_directory = profile_directory.clone();
             let profile_audit = profile_audit.clone();
             let profile_capabilities = profile_capabilities.clone();
@@ -257,8 +266,8 @@ async fn prepare_with_fallback(
     let backend_settings = crate::backend_settings::BackendSettings::open(
         backend_store,
         settings.clone(),
-        config_directory.to_path_buf(),
-        validated.definition.clone(),
+        config_directory.clone(), // iws-system open backend settings against the validated profile root 2026-12-03-20-02
+        definition.clone(), // iws-system preserve the validated IPP declaration for backend settings 2026-12-03-20-02
         audit.clone(),
         capabilities.clone(),
     )
@@ -268,9 +277,9 @@ async fn prepare_with_fallback(
         .agents
         .iter()
         .find(|agent| agent.kind == channel_id)
-        .map(|agent| resolve_path(config_directory, &agent.workspace_root))
+        .map(|agent| resolve_path(&config_directory, &agent.workspace_root)) // iws-system resolve Agent workspaces against the validated root 2026-12-03-20-02
         .or_else(|| workspace_root.clone())
-        .unwrap_or_else(|| config_directory.to_path_buf());
+        .unwrap_or_else(|| config_directory.clone()); // iws-system preserve the validated root as the default automation workspace 2026-12-03-20-02
     let legacy_automations = database_directory.join("automations.json");
     let automations = if let Some(projects) = project_database {
         iws_agent_automations::AutomationStore::open_sqlite(projects, legacy_automations)
@@ -346,9 +355,9 @@ async fn prepare_with_fallback(
         crate::runtime_artifacts::write(crate::runtime_artifacts::RuntimeArtifactContext {
             workspace,
             config_path: &config_path,
-            config_directory,
+            config_directory: &config_directory, // iws-system persist profile-relative runtime artifact paths 2026-12-03-20-02
             settings: &settings,
-            definition: &validated.definition,
+            definition: &definition, // iws-system record the same validated IPP declaration used for construction 2026-12-03-20-02
             supplement_evidence: &supplement_evidence,
             ipp_bytes: &ipp_bytes,
             channels: &channels,
@@ -736,6 +745,8 @@ pub enum SystemError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("activation failed: {activation}; runtime artifact cleanup failed: {cleanup}")] // iws-system surface activation and rollback-cleanup errors together 2026-12-03-20-02
+    RuntimeActivationCleanup { activation: Box<SystemError>, cleanup: std::io::Error }, // iws-system report failed startup cleanup without masking the original cause 2026-12-03-20-02
     #[error(transparent)]
     Settings(#[from] SettingsParseError),
     #[error("cannot read IPP definition: {0}")]
@@ -931,6 +942,14 @@ mod tests {
     #[tokio::test]
     async fn unresolved_agent_resources_fail_before_database_open() {
         let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("Cargo.toml"), "[workspace]\n").unwrap(); // iws-system identify the activation fixture as a workspace 2026-12-03-20-02
+        for module in ["IWS_Agent", "IWS_IPP", "IWS_System", "IWS_UI"] { // iws-system enable workspace-root discovery in the fixture 2026-12-03-20-02
+            std::fs::create_dir_all(root.path().join(module)).unwrap(); // iws-system create only fixture module roots 2026-12-03-20-02
+        } // iws-system finish fixture workspace setup 2026-12-03-20-02
+        let active_profile_path = root.path().join("IWS_System/runtime/active_profile.json"); // iws-system identify the previously active profile snapshot 2026-12-03-20-02
+        std::fs::create_dir_all(active_profile_path.parent().unwrap()).unwrap(); // iws-system create the existing profile snapshot parent 2026-12-03-20-02
+        let previous_profile = b"{\"profile_id\":\"previous\"}"; // iws-system retain a sentinel for preservation assertions 2026-12-03-20-02
+        std::fs::write(&active_profile_path, previous_profile).unwrap(); // iws-system establish the previously active profile record 2026-12-03-20-02
         let mut settings: iws_settings::DeploymentSettings =
             toml::from_str(include_str!("../../../examples/deployment.offline.toml")).unwrap();
         settings.ipp_definition_path = PathBuf::from("ipp.json");
@@ -967,7 +986,89 @@ mod tests {
         };
         assert!(matches!(error, SystemError::AgentResourceRead { .. }));
         assert!(!root.path().join("data").exists());
+        for relative in [ // iws-system verify failed preflight did not create activation directories 2026-12-03-20-02
+            "IWS_Agent/runtime", // iws-system check the Agent runtime output directory 2026-12-03-20-02
+            "IWS_Agent/IWS_IPP_Agent_core/runtime", // iws-system check the Agent-core runtime output directory 2026-12-03-20-02
+            "IWS_Agent/IWS_IPP_Agent_basic_tools/runtime", // iws-system check the Agent-tools runtime output directory 2026-12-03-20-02
+            "IWS_Aresenal/IWS_Agent_Advanced_Tools/runtime", // iws-system check the advanced-tools runtime output directory 2026-12-03-20-02
+            "IWS_IPP/runtime", // iws-system check the IPP runtime output directory 2026-12-03-20-02
+            "IWS_UI/runtime", // iws-system check the UI runtime output directory 2026-12-03-20-02
+        ] { // iws-system finish the activation-directory test list 2026-12-03-20-02
+            assert!(!root.path().join(relative).exists(), "{relative}"); // iws-system confirm mandatory preflight failure has no runtime artifacts 2026-12-03-20-02
+        } // iws-system finish activation-directory assertions 2026-12-03-20-02
+        assert_eq!(std::fs::read(active_profile_path).unwrap(), previous_profile); // iws-system preserve the previous active profile on preflight failure 2026-12-03-20-02
     }
+
+    #[tokio::test] // iws-system verify failed snapshot activation releases resources and preserves profile state 2026-12-03-20-02
+    async fn failed_snapshot_activation_releases_listener_and_preserves_active_profile() { // iws-system test late startup failure with isolated offline resources 2026-12-03-20-02
+        let root = tempfile::tempdir().unwrap(); // iws-system isolate startup side effects in a temporary workspace 2026-12-03-20-02
+        std::fs::write(root.path().join("Cargo.toml"), "[workspace]\n").unwrap(); // iws-system enable workspace-root discovery in the fixture 2026-12-03-20-02
+        for module in ["IWS_Agent", "IWS_IPP", "IWS_System", "IWS_UI"] { // iws-system create the minimum workspace layout 2026-12-03-20-02
+            std::fs::create_dir_all(root.path().join(module)).unwrap(); // iws-system prepare one temporary module root 2026-12-03-20-02
+        } // iws-system finish temporary workspace layout 2026-12-03-20-02
+        let profile_directory = root.path().join("IWS_System/runtime/profiles"); // iws-system keep generated profile inputs in the isolated workspace 2026-12-03-20-02
+        crate::facilitation::initialize_profiles(&profile_directory, root.path()).unwrap(); // iws-system prepare valid deterministic Agent resources 2026-12-03-20-02
+        let instruction_directory = root.path().join("IWS_Agent/IWS_IPP_and_Agent_instructions"); // iws-system isolate family instructions for local Agent construction 2026-12-03-20-02
+        std::fs::create_dir_all(&instruction_directory).unwrap(); // iws-system create the temporary instruction resource directory 2026-12-03-20-02
+        for (file, contents) in [ // iws-system provide local fixture copies of the four required Agent prompts 2026-12-03-20-02
+            ("claude_prompt.md", include_str!("../../../IWS_Agent/IWS_IPP_and_Agent_instructions/claude_prompt.md")), // iws-system load the checked-in Claude prompt fixture 2026-12-03-20-02
+            ("codex_prompt.md", include_str!("../../../IWS_Agent/IWS_IPP_and_Agent_instructions/codex_prompt.md")), // iws-system load the checked-in Codex prompt fixture 2026-12-03-20-02
+            ("copilot_prompt.md", include_str!("../../../IWS_Agent/IWS_IPP_and_Agent_instructions/copilot_prompt.md")), // iws-system load the checked-in Copilot prompt fixture 2026-12-03-20-02
+            ("grok_prompt.md", include_str!("../../../IWS_Agent/IWS_IPP_and_Agent_instructions/grok_prompt.md")), // iws-system load the checked-in Grok prompt fixture 2026-12-03-20-02
+        ] { // iws-system finish the isolated prompt fixture list 2026-12-03-20-02
+            std::fs::write(instruction_directory.join(file), contents).unwrap(); // iws-system keep Agent construction within the temporary workspace 2026-12-03-20-02
+        } // iws-system finish temporary Agent prompt setup 2026-12-03-20-02
+        let ipp_path = profile_directory.join("ipp.agents.json"); // iws-system select the generated IPP declaration 2026-12-03-20-02
+        let mut definition: serde_json::Value = serde_json::from_slice(&std::fs::read(&ipp_path).unwrap()).unwrap(); // iws-system load only the fixture declaration 2026-12-03-20-02
+        definition.as_object_mut().unwrap().remove("system_engineering"); // iws-system keep the fixture independent of external supplement files 2026-12-03-20-02
+        std::fs::write(&ipp_path, serde_json::to_vec(&definition).unwrap()).unwrap(); // iws-system persist the self-contained fixture declaration 2026-12-03-20-02
+        let offline_path = profile_directory.join("deployment.offline.toml"); // iws-system select the generated deterministic profile 2026-12-03-20-02
+        let mut settings = DeploymentSettings::parse_toml(&std::fs::read_to_string(&offline_path).unwrap()).unwrap(); // iws-system load offline startup settings without a provider 2026-12-03-20-02
+        settings.profile_id = "candidate-profile".to_owned(); // iws-system distinguish the candidate from the prior active profile 2026-12-03-20-02
+        settings.env_file = None; // iws-system prevent external environment credentials in the fixture 2026-12-03-20-02
+        settings.data_directory = root.path().join("runtime-data"); // iws-system isolate the temporary audit store 2026-12-03-20-02
+        settings.server.host = "127.0.0.1".to_owned(); // iws-system bind only to a loopback test address 2026-12-03-20-02
+        let reservation = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap(); // iws-system reserve a deterministic free listener port 2026-12-03-20-02
+        let port = reservation.local_addr().unwrap().port(); // iws-system retain the temporary listener port 2026-12-03-20-02
+        drop(reservation); // iws-system release the reservation before startup 2026-12-03-20-02
+        settings.server.port = port; // iws-system configure the startup listener for cleanup verification 2026-12-03-20-02
+        let candidate_path = profile_directory.join("deployment.candidate.toml"); // iws-system persist the candidate profile in the fixture 2026-12-03-20-02
+        std::fs::write(&candidate_path, toml::to_string(&settings).unwrap()).unwrap(); // iws-system make the candidate profile available to prepare 2026-12-03-20-02
+        for relative in [ // iws-system remove initialization-only runtime directories before activation 2026-12-03-20-02
+            "IWS_Agent/runtime", // iws-system reset the Agent snapshot destination 2026-12-03-20-02
+            "IWS_Agent/IWS_IPP_Agent_core/runtime", // iws-system reset the Agent-core snapshot destination 2026-12-03-20-02
+            "IWS_Agent/IWS_IPP_Agent_basic_tools/runtime", // iws-system reset the Agent-tools snapshot destination 2026-12-03-20-02
+            "IWS_Aresenal/IWS_Agent_Advanced_Tools/runtime", // iws-system reset the advanced-tools snapshot destination 2026-12-03-20-02
+            "IWS_IPP/runtime", // iws-system reset the IPP snapshot destination 2026-12-03-20-02
+            "IWS_UI/runtime", // iws-system reset the UI snapshot destination 2026-12-03-20-02
+        ] { // iws-system finish the runtime-directory reset list 2026-12-03-20-02
+            std::fs::remove_dir_all(root.path().join(relative)).unwrap(); // iws-system remove only the named directories under the temporary fixture 2026-12-03-20-02
+        } // iws-system finish runtime-directory reset 2026-12-03-20-02
+        let active_profile_path = root.path().join("IWS_System/runtime/active_profile.json"); // iws-system identify the previously committed profile snapshot 2026-12-03-20-02
+        let previous_profile = b"{\"profile_id\":\"previous-profile\"}"; // iws-system retain a sentinel profile payload 2026-12-03-20-02
+        std::fs::write(&active_profile_path, previous_profile).unwrap(); // iws-system establish the old profile before candidate activation 2026-12-03-20-02
+        let blocked_ui_runtime = root.path().join("IWS_UI/runtime"); // iws-system choose the final staged resource parent as a deterministic fault 2026-12-03-20-02
+        std::fs::write(&blocked_ui_runtime, b"not a directory").unwrap(); // iws-system force a late artifact staging failure without external services 2026-12-03-20-02
+
+        let error = match prepare(&candidate_path).await { // iws-system activate the candidate until the injected snapshot fault 2026-12-03-20-02
+            Err(error) => error, // iws-system retain the expected late activation error 2026-12-03-20-02
+            Ok(_) => panic!("a blocked runtime artifact parent must fail activation"), // iws-system reject unexpected successful startup 2026-12-03-20-02
+        }; // iws-system finish the failed activation call 2026-12-03-20-02
+        assert!(matches!(&error, SystemError::RuntimeDirectory(_)), "{error:?}"); // iws-system require the injected runtime artifact fault 2026-12-03-20-02
+        assert_eq!(std::fs::read(&active_profile_path).unwrap(), previous_profile); // iws-system preserve the prior active profile after failed startup 2026-12-03-20-02
+        assert_eq!(std::fs::read(&blocked_ui_runtime).unwrap(), b"not a directory"); // iws-system preserve the unrelated blocking fixture file 2026-12-03-20-02
+        for relative in [ // iws-system verify all previously absent snapshot directories were cleaned 2026-12-03-20-02
+            "IWS_Agent/runtime", // iws-system verify Agent staging cleanup 2026-12-03-20-02
+            "IWS_Agent/IWS_IPP_Agent_core/runtime", // iws-system verify Agent-core staging cleanup 2026-12-03-20-02
+            "IWS_Agent/IWS_IPP_Agent_basic_tools/runtime", // iws-system verify Agent-tools staging cleanup 2026-12-03-20-02
+            "IWS_Aresenal/IWS_Agent_Advanced_Tools/runtime", // iws-system verify advanced-tools staging cleanup 2026-12-03-20-02
+            "IWS_IPP/runtime", // iws-system verify IPP staging cleanup 2026-12-03-20-02
+        ] { // iws-system finish staged-directory assertion list 2026-12-03-20-02
+            assert!(!root.path().join(relative).exists(), "{relative}"); // iws-system confirm no failed snapshot directory remains 2026-12-03-20-02
+        } // iws-system finish staged-directory cleanup assertions 2026-12-03-20-02
+        let rebound = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap(); // iws-system prove the failed startup dropped its listener 2026-12-03-20-02
+        drop(rebound); // iws-system release the test's listener probe 2026-12-03-20-02
+    } // iws-system finish partial startup cleanup regression 2026-12-03-20-02
 
     #[test] // iws-system verify inspection does not activate providers or runtime resources 2026-12-03-18-02
     fn inspection_is_read_only_for_provider_profiles() { // iws-system protect validation from startup side effects 2026-12-03-18-02
