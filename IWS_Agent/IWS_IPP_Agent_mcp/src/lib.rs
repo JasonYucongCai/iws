@@ -35,6 +35,8 @@ const DEFAULT_MAX_REQUEST_BYTES: usize = 65_536;
 const DEFAULT_MAX_RESULT_BYTES: usize = 512 * 1024;
 const MAX_TOOL_DISCOVERY_PAGES: usize = MAX_TOOL_DESCRIPTOR_COUNT; // iws-agent bound empty-page MCP pagination 2026-12-04-06-55
 const MAX_TOOL_DISCOVERY_BYTES: usize = MAX_TOOL_SCHEMA_CATALOG_BYTES; // iws-agent cap the complete discovered tool catalog 2026-12-04-06-55
+const MAX_ENVIRONMENT_VARIABLE_COUNT: usize = 256; // iws-agent cap MCP child environment entries before launch 2026-12-04-10-15
+const MAX_ENVIRONMENT_UTF8_BYTES: usize = 16 * 1024; // iws-agent bound UTF-8 child environment bytes before launch 2026-12-04-10-23
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +86,21 @@ impl McpServerConfig {
         {
             return Err(McpConfigurationError::InvalidSettings);
         }
+        if self.environment.len() > MAX_ENVIRONMENT_VARIABLE_COUNT { // iws-agent reject excessive child environment entries before path resolution 2026-12-04-10-15
+            return Err(McpConfigurationError::EnvironmentLimit); // iws-agent report the typed MCP environment bound 2026-12-04-10-15
+        } // iws-agent finish MCP environment entry-count validation 2026-12-04-10-15
+        let environment_bytes = self.environment.iter().try_fold( // iws-agent count the encoded environment without allocating 2026-12-04-10-15
+            1usize, // iws-agent include the final environment block terminator 2026-12-04-10-15
+            |total, (key, value)| { // iws-agent account for each encoded environment entry 2026-12-04-10-15
+                total // iws-agent accumulate checked UTF-8 byte lengths 2026-12-04-10-15
+                    .checked_add(key.len())? // iws-agent count the environment variable name 2026-12-04-10-15
+                    .checked_add(value.len())? // iws-agent count the environment variable value 2026-12-04-10-15
+                    .checked_add(2) // iws-agent count '=' and the entry terminator 2026-12-04-10-15
+            }, // iws-agent finish checked environment size accumulation 2026-12-04-10-15
+        ); // iws-agent finish encoded environment byte accounting 2026-12-04-10-15
+        if !matches!(environment_bytes, Some(bytes) if bytes <= MAX_ENVIRONMENT_UTF8_BYTES) { // iws-agent reject oversized or overflowing environment values 2026-12-04-10-23
+            return Err(McpConfigurationError::EnvironmentLimit); // iws-agent report the typed MCP environment bound 2026-12-04-10-15
+        } // iws-agent finish MCP environment size validation 2026-12-04-10-15
         let executable = self
             .executable_path
             .canonicalize()
@@ -560,6 +577,8 @@ pub enum McpConfigurationError {
     ExecutableUnavailable,
     #[error("MCP process environment contains an invalid or prohibited name or value")] // iws-agent include invalid environment values in the typed configuration error 2026-12-04-13-52
     InvalidEnvironment,
+    #[error("MCP process environment exceeds the Agent entry-count or size limit")] // iws-agent distinguish bounded-environment failures from invalid names 2026-12-04-10-15
+    EnvironmentLimit, // iws-agent return an explicit typed child-environment limit fault 2026-12-04-10-15
     #[error("MCP tool bindings contain duplicate public IDs or remote names")]
     DuplicateToolBinding,
     #[error("MCP allowlist exceeds the Agent runtime's descriptor limit")] // iws-agent report the shared catalog limit without duplicating its value 2026-12-04-04-59
@@ -685,6 +704,35 @@ mod tests {
             Err(super::McpConfigurationError::InvalidEnvironment) // iws-agent classify NUL values as invalid environment configuration 2026-12-04-13-52
         ); // iws-agent finish invalid-environment assertion 2026-12-04-13-52
     } // iws-agent finish MCP environment-value regression 2026-12-04-13-52
+
+    #[test] // iws-agent bound configured MCP child environment entries 2026-12-04-10-15
+    fn mcp_config_enforces_environment_entry_limit_before_path_resolution() { // iws-agent verify the inclusive entry cap and early rejection 2026-12-04-10-15
+        let mut config = server_config(vec![binding()]); // iws-agent start with a valid local MCP configuration 2026-12-04-10-15
+        for index in 0..super::MAX_ENVIRONMENT_VARIABLE_COUNT { // iws-agent exercise the supported entry-count boundary 2026-12-04-10-15
+            config.environment.insert(format!("MCP_TEST_{index}"), String::new()); // iws-agent add one unique empty environment entry 2026-12-04-10-15
+        } // iws-agent finish the exact-limit environment fixture 2026-12-04-10-15
+        assert_eq!(config.validate(), Ok(())); // iws-agent accept exactly the configured number of entries 2026-12-04-10-15
+        config.environment.insert( // iws-agent exceed the environment entry cap by one 2026-12-04-10-15
+            format!("MCP_TEST_{}", super::MAX_ENVIRONMENT_VARIABLE_COUNT), // iws-agent add a unique overflow key 2026-12-04-10-15
+            String::new(), // iws-agent keep the over-limit entry otherwise valid 2026-12-04-10-15
+        ); // iws-agent finish the over-limit environment fixture 2026-12-04-10-15
+        config.executable_path = std::path::PathBuf::new(); // iws-agent prove the limit is checked before executable resolution 2026-12-04-10-15
+        assert_eq!(config.validate(), Err(super::McpConfigurationError::EnvironmentLimit)); // iws-agent reject over-limit entries before filesystem access 2026-12-04-10-15
+    } // iws-agent finish MCP environment entry-limit regression 2026-12-04-10-15
+
+    #[test] // iws-agent bound encoded MCP child environment bytes 2026-12-04-10-15
+    fn mcp_config_enforces_environment_byte_limit_before_path_resolution() { // iws-agent verify UTF-8 byte acceptance and one-byte-over rejection 2026-12-04-10-30
+        let key = "MCP_TEST"; // iws-agent use a valid stable test environment name 2026-12-04-10-15
+        let value_bytes = super::MAX_ENVIRONMENT_UTF8_BYTES - key.len() - 3; // iws-agent account for UTF-8 entry and block terminators 2026-12-04-10-23
+        let mut config = server_config(vec![binding()]); // iws-agent start with a valid local MCP configuration 2026-12-04-10-15
+        let exact_value = format!("{}\u{e9}", "x".repeat(value_bytes - 2)); // iws-agent reach the exact byte cap with a multibyte character 2026-12-04-10-30
+        config.environment.insert(key.to_owned(), exact_value); // iws-agent set the UTF-8 block to its inclusive byte limit 2026-12-04-10-30
+        assert_eq!(config.validate(), Ok(())); // iws-agent accept exactly the configured environment byte budget 2026-12-04-10-15
+        let oversized_value = format!("{}\u{e9}", "x".repeat(value_bytes - 1)); // iws-agent exceed the byte cap while staying within character count 2026-12-04-10-30
+        config.environment.insert(key.to_owned(), oversized_value); // iws-agent set the UTF-8 block one byte above its limit 2026-12-04-10-30
+        config.executable_path = std::path::PathBuf::new(); // iws-agent prove the limit is checked before executable resolution 2026-12-04-10-15
+        assert_eq!(config.validate(), Err(super::McpConfigurationError::EnvironmentLimit)); // iws-agent reject oversized entries before filesystem access 2026-12-04-10-15
+    } // iws-agent finish MCP environment byte-limit regression 2026-12-04-10-15
 
     #[test] // iws-agent reject oversized configured schemas before JSON Schema compilation 2026-12-04-04-59
     fn mcp_config_rejects_oversized_schema_before_compilation() { // iws-agent guard the individual schema byte boundary 2026-12-04-04-59
