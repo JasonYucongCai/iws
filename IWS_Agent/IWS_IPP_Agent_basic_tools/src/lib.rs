@@ -20,6 +20,7 @@ use thiserror::Error;
 const MARKDOWN_DOCUMENT_LIMIT_BYTES: u64 = 1024 * 1024;
 const MARKDOWN_SEARCH_TRAVERSAL_ENTRY_LIMIT: usize = 16_384;
 pub const MAX_TOOL_DESCRIPTOR_COUNT: usize = 256; // iws-agent share the Agent descriptor bound with providers 2026-12-04-04-59
+pub const MAX_TOOL_RESULT_BYTES: usize = 65_536; // iws-agent share the serialized tool-result ceiling with providers 2026-12-04-12-07
 pub const MAX_TOOL_SCHEMA_BYTES: usize = 2 * 1024 * 1024; // iws-agent share the per-schema byte bound with providers 2026-12-04-04-59
 pub const MAX_TOOL_SCHEMA_CATALOG_BYTES: usize = 8 * 1024 * 1024; // iws-agent share the aggregate schema bound with providers 2026-12-04-04-59
 pub const MAX_TOOL_SCHEMA_DEPTH: usize = 128; // iws-agent share the JSON nesting bound with providers 2026-12-04-04-59

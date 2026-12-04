@@ -13,6 +13,7 @@ use iws_agent_tools::{ // iws-agent reuse shared Agent catalog and schema bounds
     ReplayPolicy, // iws-agent preserve the configured replay policy contract 2026-12-04-04-59
     ToolDescriptor, // iws-agent preserve the Agent descriptor contract 2026-12-04-04-59
     MAX_MODEL_TOOL_DEFINITION_BYTES, // iws-agent use the Agent request's shared tool-definition ceiling 2026-12-04-10-55
+    MAX_TOOL_RESULT_BYTES, // iws-agent share the Agent's serialized tool-result ceiling 2026-12-04-12-07
     ToolFault, // iws-agent preserve typed MCP invocation faults 2026-12-04-04-59
     ToolProvider, // iws-agent preserve the Agent tool-provider contract 2026-12-04-04-59
     MAX_TOOL_DESCRIPTOR_COUNT, // iws-agent use the same catalog limit as Agent runtime 2026-12-04-04-59
@@ -34,7 +35,6 @@ use tokio::time::{Instant, timeout_at};
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_MAX_REQUEST_BYTES: usize = 65_536;
-const DEFAULT_MAX_RESULT_BYTES: usize = 512 * 1024;
 const MAX_TOOL_DISCOVERY_PAGES: usize = MAX_TOOL_DESCRIPTOR_COUNT; // iws-agent bound empty-page MCP pagination 2026-12-04-06-55
 const MAX_TOOL_DISCOVERY_BYTES: usize = MAX_TOOL_SCHEMA_CATALOG_BYTES; // iws-agent cap the complete discovered tool catalog 2026-12-04-06-55
 const MAX_ENVIRONMENT_VARIABLE_COUNT: usize = 256; // iws-agent cap MCP child environment entries before launch 2026-12-04-10-15
@@ -77,6 +77,9 @@ impl McpServerConfig {
         {
             return Err(McpConfigurationError::InvalidSettings);
         }
+        if self.max_result_bytes > MAX_TOOL_RESULT_BYTES { // iws-agent reject result limits the Agent cannot admit before startup 2026-12-04-12-07
+            return Err(McpConfigurationError::ToolResultLimit); // iws-agent report an incompatible MCP result ceiling 2026-12-04-12-07
+        } // iws-agent finish MCP and Agent result-limit preflight 2026-12-04-12-07
         if self.allowed_tools.len() > MAX_TOOL_DESCRIPTOR_COUNT { // iws-agent reject unsupported MCP catalogs before process launch 2026-12-04-04-59
             return Err(McpConfigurationError::ToolBindingLimit); // iws-agent report the bounded catalog rejection explicitly 2026-12-04-04-12
         } // iws-agent finish MCP allowlist limit validation 2026-12-04-04-59
@@ -229,7 +232,7 @@ impl McpToolProvider {
             result_validators: bound.result_validators,
             close_timeout: connect_timeout,
             call_timeout: Duration::from_millis(config.call_timeout_ms).min(DEFAULT_CALL_TIMEOUT),
-            max_result_bytes: config.max_result_bytes.min(DEFAULT_MAX_RESULT_BYTES),
+            max_result_bytes: config.max_result_bytes, // iws-agent retain the validated result ceiling without a conflicting provider cap 2026-12-04-12-07
         })
     }
 
@@ -590,6 +593,8 @@ pub enum McpConfigurationError {
     InvalidEnvironment,
     #[error("MCP process environment exceeds the Agent entry-count or size limit")] // iws-agent distinguish bounded-environment failures from invalid names 2026-12-04-10-15
     EnvironmentLimit, // iws-agent return an explicit typed child-environment limit fault 2026-12-04-10-15
+    #[error("MCP tool result limit exceeds the Agent runtime's serialized tool-result limit")] // iws-agent distinguish incompatible MCP result sizing from other settings 2026-12-04-12-07
+    ToolResultLimit, // iws-agent reject results the Agent cannot safely admit 2026-12-04-12-07
     #[error("MCP tool bindings contain duplicate public IDs or remote names")]
     DuplicateToolBinding,
     #[error("MCP allowlist exceeds the Agent runtime's descriptor limit")] // iws-agent report the shared catalog limit without duplicating its value 2026-12-04-04-59
@@ -687,6 +692,15 @@ mod tests {
             max_result_bytes: 1, // iws-agent satisfy the positive result-bound validation 2026-12-04-04-59
         } // iws-agent finish local MCP configuration fixture 2026-12-04-04-59
     } // iws-agent finish MCP validation fixture helper 2026-12-04-04-59
+
+    #[test] // iws-agent reject MCP result ceilings unsupported by the Agent before startup 2026-12-04-12-07
+    fn mcp_result_limit_matches_the_agent_runtime_ceiling() { // iws-agent cover the inclusive result limit and the first rejected byte 2026-12-04-12-07
+        let mut config = server_config(vec![binding()]); // iws-agent use a valid local fixture without a live MCP server 2026-12-04-12-07
+        config.max_result_bytes = super::MAX_TOOL_RESULT_BYTES + 1; // iws-agent request the first byte the Agent cannot accept 2026-12-04-12-07
+        assert_eq!(config.validate(), Err(super::McpConfigurationError::ToolResultLimit)); // iws-agent reject unsupported bounds during configuration preflight 2026-12-04-12-07
+        config.max_result_bytes = super::MAX_TOOL_RESULT_BYTES; // iws-agent set the largest supported inclusive result limit 2026-12-04-12-07
+        assert_eq!(config.validate(), Ok(())); // iws-agent preserve the exact Agent result boundary 2026-12-04-12-07
+    } // iws-agent finish MCP result-limit compatibility regression 2026-12-04-12-07
 
     #[test] // iws-agent verify the MCP allowlist boundary before spawning a server 2026-12-04-04-12
     fn mcp_allowlist_matches_the_agent_runtime_limit() { // iws-agent cover over-limit rejection and the inclusive boundary 2026-12-04-04-12

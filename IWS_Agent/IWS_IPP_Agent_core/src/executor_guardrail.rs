@@ -18,6 +18,7 @@ use iws_agent_tools::{ // iws-agent reuse the shared bounded schema validator 20
 }; // iws-agent finish shared bounded-schema imports 2026-12-04-04-59
 pub(crate) use iws_agent_tools::{ // iws-agent retain existing internal limit access paths 2026-12-04-04-59
     MAX_TOOL_DESCRIPTOR_COUNT, // iws-agent centralize Agent and provider catalog count 2026-12-04-04-59
+    MAX_TOOL_RESULT_BYTES, // iws-agent use the shared tool-result ceiling 2026-12-04-12-07
     MAX_TOOL_SCHEMA_BYTES, // iws-agent centralize the per-schema byte ceiling 2026-12-04-04-59
     MAX_TOOL_SCHEMA_CATALOG_BYTES, // iws-agent centralize the aggregate catalog ceiling 2026-12-04-04-59
     MAX_TOOL_SCHEMA_DEPTH, // iws-agent centralize nested schema depth validation 2026-12-04-04-59
@@ -42,7 +43,6 @@ use crate::{
     control_loop::{LoopHooks, TurnControl},
 };
 
-pub(crate) const MAX_TOOL_RESULT_BYTES: usize = 65_536;
 pub(crate) const MAX_TOOL_ARGUMENT_BYTES: usize = 65_536;
 pub(crate) const MAX_TOOL_CALL_ID_BYTES: usize = 1_024;
 pub(crate) const MAX_TOOL_ID_BYTES: usize = 1_024;
