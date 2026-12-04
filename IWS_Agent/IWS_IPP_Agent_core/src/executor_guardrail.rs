@@ -265,6 +265,8 @@ pub(crate) fn has_read_only_authority(scope: &str) -> bool {
 
 #[async_trait]
 pub trait TurnObserver: Send + Sync {
+    /// Tool-call quota is independent of the model-round limit. // iws-agent document separate operator action budgeting 2026-12-04-17-15
+    /// Model rounds remain bounded by `max_model_rounds` and manifest `execution_budget.max_steps`. // iws-agent preserve the structural round budget 2026-12-04-17-15
     fn max_tool_calls(&self) -> Option<u32> {
         None
     }
