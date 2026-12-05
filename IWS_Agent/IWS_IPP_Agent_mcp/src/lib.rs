@@ -46,6 +46,7 @@ const MAX_TOOL_DISCOVERY_BYTES: usize = MAX_TOOL_SCHEMA_CATALOG_BYTES; // iws-ag
 const MAX_ENVIRONMENT_VARIABLE_COUNT: usize = 256; // iws-agent cap MCP child environment entries before launch 2026-12-04-10-15
 const MAX_ENVIRONMENT_UTF8_BYTES: usize = 16 * 1024; // iws-agent bound UTF-8 child environment bytes before launch 2026-12-04-10-23
 const MAX_ARGUMENT_UTF8_BYTES: usize = 16 * 1024; // iws-agent bound aggregate MCP child argument bytes before launch 2026-12-04-14-09
+const MAX_SERVER_ID_BYTES: usize = 1_024; // iws-agent bound MCP server identity metadata before startup 2026-12-05-17-41
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +85,11 @@ impl McpServerConfig {
         {
             return Err(McpConfigurationError::InvalidSettings);
         }
+        if self.server_id.len() > MAX_SERVER_ID_BYTES // iws-agent cap MCP server identity bytes 2026-12-05-17-41
+            || self.server_id.chars().any(char::is_control) // iws-agent reject ambiguous control-bearing server labels 2026-12-05-17-41
+        { // iws-agent reject malformed MCP server IDs before external checks 2026-12-05-17-41
+            return Err(McpConfigurationError::ServerIdLimit); // iws-agent report a typed MCP identity preflight failure 2026-12-05-17-41
+        } // iws-agent finish MCP server-ID validation 2026-12-05-17-41
         if self.max_result_bytes > MAX_TOOL_RESULT_BYTES { // iws-agent reject result limits the Agent cannot admit before startup 2026-12-04-12-07
             return Err(McpConfigurationError::ToolResultLimit); // iws-agent report an incompatible MCP result ceiling 2026-12-04-12-07
         } // iws-agent finish MCP and Agent result-limit preflight 2026-12-04-12-07
@@ -635,6 +641,8 @@ impl ToolProvider for McpToolProvider {
 pub enum McpConfigurationError {
     #[error("MCP settings or tool bindings are invalid")]
     InvalidSettings,
+    #[error("MCP server identity exceeds its UTF-8 byte limit or contains control characters")] // iws-agent distinguish malformed server labels from other settings 2026-12-05-17-41
+    ServerIdLimit, // iws-agent expose bounded server identity validation as a typed config fault 2026-12-05-17-41
     #[error("MCP executable or working directory is unavailable")]
     ExecutableUnavailable,
     #[error("MCP process environment contains an invalid or prohibited name or value")] // iws-agent include invalid environment values in the typed configuration error 2026-12-04-13-52
@@ -748,6 +756,20 @@ mod tests {
             max_result_bytes: 1, // iws-agent satisfy the positive result-bound validation 2026-12-04-04-59
         } // iws-agent finish local MCP configuration fixture 2026-12-04-04-59
     } // iws-agent finish MCP validation fixture helper 2026-12-04-04-59
+
+    #[test] // iws-agent bound MCP server identity metadata before child startup 2026-12-05-17-41
+    fn mcp_server_id_is_bounded_and_control_free_before_path_resolution() { // iws-agent cover the inclusive UTF-8 boundary and malformed labels 2026-12-05-17-41
+        let mut config = server_config(vec![binding()]); // iws-agent start with a valid local MCP configuration 2026-12-05-17-41
+        config.server_id = "é".repeat(super::MAX_SERVER_ID_BYTES / 2); // iws-agent reach the exact 1,024-byte identity limit 2026-12-05-17-41
+        assert_eq!(config.validate(), Ok(())); // iws-agent preserve the exact inclusive identity bound 2026-12-05-17-41
+
+        config.server_id.push('x'); // iws-agent exceed the identity byte limit by one 2026-12-05-17-41
+        config.executable_path = std::path::PathBuf::new(); // iws-agent prove the identity check precedes filesystem lookup 2026-12-05-17-41
+        assert_eq!(config.validate(), Err(super::McpConfigurationError::ServerIdLimit)); // iws-agent return the typed bound before executable resolution 2026-12-05-17-41
+
+        config.server_id = "mcp\nserver".to_owned(); // iws-agent exercise a control-bearing label with a missing executable 2026-12-05-17-41
+        assert_eq!(config.validate(), Err(super::McpConfigurationError::ServerIdLimit)); // iws-agent reject malformed identity before filesystem lookup 2026-12-05-17-41
+    } // iws-agent finish MCP server identity validation regression 2026-12-05-17-41
 
     #[test] // iws-agent reject MCP result ceilings unsupported by the Agent before startup 2026-12-04-12-07
     fn mcp_result_limit_matches_the_agent_runtime_ceiling() { // iws-agent cover the inclusive result limit and the first rejected byte 2026-12-04-12-07
