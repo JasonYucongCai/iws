@@ -4474,37 +4474,52 @@ async fn panicking_model_backend_metadata_returns_typed_fault_before_model_invoc
 
 #[tokio::test]
 async fn invalid_model_backend_audit_identity_fails_before_model_invocation() {
-    let invalid_cases: [(&str, fn(&mut ScriptedBackend)); 10] = [
+    let invalid_cases: [(&str, fn(&mut ScriptedBackend)); 15] = [ // iws-agent include control-bearing metadata in invalid backend identities 2026-12-04-21-20
         ("blank backend ID", |backend| {
             backend.backend_id = " \t".to_owned();
         }),
         ("oversized backend ID", |backend| {
             backend.backend_id = "x".repeat(MAX_AGENT_IDENTIFIER_BYTES + 1);
         }),
+        ("control-bearing backend ID", |backend| { // iws-agent reject embedded control characters in backend identity 2026-12-04-21-20
+            backend.backend_id = "backend\nid".to_owned(); // iws-agent reproduce an identity that previously passed validation 2026-12-04-21-20
+        }), // iws-agent finish the backend ID control-character fixture 2026-12-04-21-20
         ("blank provider ID", |backend| {
             backend.identity.provider_id = Some(" ".to_owned());
         }),
         ("oversized provider ID", |backend| {
             backend.identity.provider_id = Some("x".repeat(MAX_AGENT_IDENTIFIER_BYTES + 1));
         }),
+        ("control-bearing provider ID", |backend| { // iws-agent reject control characters in provider audit identity 2026-12-04-21-20
+            backend.identity.provider_id = Some("provider\nid".to_owned()); // iws-agent reproduce a nonblank provider ID containing a newline 2026-12-04-21-20
+        }), // iws-agent finish provider ID control-character fixture 2026-12-04-21-20
         ("blank model revision", |backend| {
             backend.identity.model_revision = Some("".to_owned());
         }),
         ("oversized model revision", |backend| {
             backend.identity.model_revision = Some("x".repeat(MAX_AGENT_IDENTIFIER_BYTES + 1));
         }),
+        ("control-bearing model revision", |backend| { // iws-agent reject control characters in model revision metadata 2026-12-04-21-20
+            backend.identity.model_revision = Some("model\nrevision".to_owned()); // iws-agent reproduce a nonblank revision containing a newline 2026-12-04-21-20
+        }), // iws-agent finish model revision control-character fixture 2026-12-04-21-20
         ("blank API contract", |backend| {
             backend.identity.api_contract_id = Some("\n".to_owned());
         }),
         ("oversized API contract", |backend| {
             backend.identity.api_contract_id = Some("x".repeat(MAX_AGENT_IDENTIFIER_BYTES + 1));
         }),
+        ("control-bearing API contract", |backend| { // iws-agent reject control characters in API contract audit metadata 2026-12-04-21-20
+            backend.identity.api_contract_id = Some("contract\nid".to_owned()); // iws-agent reproduce a nonblank contract ID containing a newline 2026-12-04-21-20
+        }), // iws-agent finish API contract control-character fixture 2026-12-04-21-20
         ("blank API version", |backend| {
             backend.identity.api_version = Some("".to_owned());
         }),
         ("oversized API version", |backend| {
             backend.identity.api_version = Some("x".repeat(MAX_AGENT_IDENTIFIER_BYTES + 1));
         }),
+        ("control-bearing API version", |backend| { // iws-agent reject control characters in API version audit metadata 2026-12-04-21-20
+            backend.identity.api_version = Some("v1\npreview".to_owned()); // iws-agent reproduce a nonblank API version containing a newline 2026-12-04-21-20
+        }), // iws-agent finish API version control-character fixture 2026-12-04-21-20
     ];
 
     for (name, make_invalid) in invalid_cases {

@@ -196,8 +196,11 @@ pub(crate) fn validate_model_backend_identity(
     backend_id: &str,
     identity: &ModelBackendIdentity,
 ) -> Result<(), ObjectFault> {
-    let valid_identifier =
-        |value: &str| !value.trim().is_empty() && value.len() <= MAX_AGENT_IDENTIFIER_BYTES;
+    let valid_identifier = |value: &str| { // iws-agent reject control-bearing audit identifiers 2026-12-04-21-20
+        !value.trim().is_empty() // iws-agent preserve the existing nonblank identifier rule 2026-12-04-21-20
+            && value.len() <= MAX_AGENT_IDENTIFIER_BYTES // iws-agent retain the existing UTF-8 byte limit 2026-12-04-21-20
+            && !value.chars().any(char::is_control) // iws-agent keep audit metadata control-free 2026-12-04-21-20
+    }; // iws-agent finish strict backend audit identifier validation 2026-12-04-21-20
     if !valid_identifier(backend_id)
         || identity
             .provider_id
