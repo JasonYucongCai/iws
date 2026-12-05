@@ -826,6 +826,25 @@ mod tests {
         assert_eq!(backend.requested_output_tokens(), None);
     }
 
+    #[tokio::test] // iws-agent reject control-bearing invocation IDs before model dispatch 2026-12-05-15-37
+    async fn control_bearing_standalone_invocation_id_fails_before_backend_call() { // iws-agent cover the model request identity boundary 2026-12-05-15-37
+        let backend = Arc::new(UsageBackend::new(None)); // iws-agent observe whether validation admits a model call 2026-12-05-15-37
+        let backend_trait: Arc<dyn ModelBackend> = backend.clone(); // iws-agent bind the isolated test backend 2026-12-05-15-37
+        let agent = AgentObject::new(manifest(), "usage", backend_trait).expect("agent binds"); // iws-agent construct a standalone Agent 2026-12-05-15-37
+        let mut request = object_request("Hi"); // iws-agent construct a valid local invocation 2026-12-05-15-37
+        request.context.invocation_id = "turn\nid".to_owned(); // iws-agent reproduce an embedded line break in the request identity 2026-12-05-15-37
+        let control = TurnControl::default(); // iws-agent verify the failed terminal turn state 2026-12-05-15-37
+
+        let error = agent // iws-agent execute the ordinary Agent entry point 2026-12-05-15-37
+            .process_with_control(request, control.clone()) // iws-agent require request-ID validation before backend invocation 2026-12-05-15-37
+            .await // iws-agent await the guarded execution result 2026-12-05-15-37
+            .expect_err("control-bearing invocation IDs are rejected"); // iws-agent ensure malformed identity cannot continue 2026-12-05-15-37
+
+        assert_eq!(error.code, "AGENT_REQUEST_ID_INVALID"); // iws-agent use the distinct malformed-ID fault 2026-12-05-15-37
+        assert_eq!(control.state(), WorkflowState::Failed); // iws-agent confirm fail-closed turn settlement 2026-12-05-15-37
+        assert_eq!(backend.requested_output_tokens(), None); // iws-agent prove no model request was sent 2026-12-05-15-37
+    } // iws-agent finish invocation identity boundary regression 2026-12-05-15-37
+
     #[tokio::test]
     async fn oversized_runtime_correlation_id_fails_before_backend_call() {
         let root = tempfile::tempdir().expect("temporary workspace is available");
@@ -897,7 +916,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn whitespace_only_runtime_correlation_id_fails_before_backend_call() {
+    async fn invalid_runtime_correlation_ids_fail_before_backend_call() { // iws-agent include control-bearing scope rejection 2026-12-05-15-37
         let root = tempfile::tempdir().expect("temporary workspace is available");
         let tools = Arc::new(
             iws_agent_tools::workspace::WorkspaceTools::open(
@@ -929,6 +948,17 @@ mod tests {
         assert_eq!(error.code, "AGENT_SCOPE_ID_REQUIRED");
         assert_eq!(control.state(), WorkflowState::Failed);
         assert_eq!(backend.requested_output_tokens(), None);
+
+        let mut request = object_request("Hi"); // iws-agent construct a second valid local request 2026-12-05-15-37
+        request.context.correlation_id = Some("session\nid".to_owned()); // iws-agent reproduce an embedded line break in scope 2026-12-05-15-37
+        let control = TurnControl::default(); // iws-agent inspect the second failed turn state 2026-12-05-15-37
+        let error = agent // iws-agent exercise runtime correlation validation 2026-12-05-15-37
+            .process_with_control(request, control.clone()) // iws-agent require scope validation before model invocation 2026-12-05-15-37
+            .await // iws-agent await the guarded execution result 2026-12-05-15-37
+            .expect_err("control-bearing correlation IDs are invalid"); // iws-agent ensure malformed scope cannot continue 2026-12-05-15-37
+        assert_eq!(error.code, "AGENT_SCOPE_ID_INVALID"); // iws-agent distinguish malformed scope IDs from byte-limit failures 2026-12-05-15-37
+        assert_eq!(control.state(), WorkflowState::Failed); // iws-agent confirm fail-closed turn settlement 2026-12-05-15-37
+        assert_eq!(backend.requested_output_tokens(), None); // iws-agent prove neither request reached the model 2026-12-05-15-37
     }
 
     pub(crate) fn manifest() -> AgentManifest {

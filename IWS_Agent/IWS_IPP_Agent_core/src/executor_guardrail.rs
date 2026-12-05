@@ -196,11 +196,9 @@ pub(crate) fn validate_model_backend_identity(
     backend_id: &str,
     identity: &ModelBackendIdentity,
 ) -> Result<(), ObjectFault> {
-    let valid_identifier = |value: &str| { // iws-agent reject control-bearing audit identifiers 2026-12-04-21-20
-        !value.trim().is_empty() // iws-agent preserve the existing nonblank identifier rule 2026-12-04-21-20
-            && value.len() <= MAX_AGENT_IDENTIFIER_BYTES // iws-agent retain the existing UTF-8 byte limit 2026-12-04-21-20
-            && !value.chars().any(char::is_control) // iws-agent keep audit metadata control-free 2026-12-04-21-20
-    }; // iws-agent finish strict backend audit identifier validation 2026-12-04-21-20
+    let valid_identifier = |value: &str| { // iws-agent reuse the bounded control-free audit ID rule 2026-12-05-15-37
+        is_valid_agent_identifier_value(value, MAX_AGENT_IDENTIFIER_BYTES) // iws-agent preserve blank and UTF-8 byte checks 2026-12-05-15-37
+    }; // iws-agent finish strict backend audit identifier validation 2026-12-05-15-37
     if !valid_identifier(backend_id)
         || identity
             .provider_id
@@ -432,17 +430,19 @@ fn validate_audit_context(
     context: &InvocationContext,
     failure_code: &'static str,
 ) -> Result<(), ObjectFault> {
-    if context.node_id.trim().is_empty()
-        || context.node_id.len() > MAX_AGENT_IDENTIFIER_BYTES
-        || context.channel_id.trim().is_empty()
-        || context.channel_id.len() > MAX_AGENT_IDENTIFIER_BYTES
-        || context.invocation_id.trim().is_empty()
-        || context.invocation_id.len() > MAX_AGENT_IDENTIFIER_BYTES
-        || context
-            .correlation_id
-            .as_deref()
-            .is_some_and(|id| id.trim().is_empty() || id.len() > MAX_AGENT_IDENTIFIER_BYTES)
-    {
+    let required_identities = [ // iws-agent validate every identity serialized in audit records 2026-12-05-15-37
+        context.node_id.as_str(), // iws-agent include the node identity 2026-12-05-15-37
+        context.channel_id.as_str(), // iws-agent include the channel identity 2026-12-05-15-37
+        context.invocation_id.as_str(), // iws-agent include the invocation identity 2026-12-05-15-37
+    ]; // iws-agent finish required audit identity list 2026-12-05-15-37
+    if required_identities // iws-agent reject malformed required audit identifiers 2026-12-05-15-37
+        .into_iter() // iws-agent inspect each required identity 2026-12-05-15-37
+        .any(|id| !is_valid_agent_identifier_value(id, MAX_AGENT_IDENTIFIER_BYTES)) // iws-agent enforce nonblank, bounded, control-free values 2026-12-05-15-37
+        || context // iws-agent validate the optional correlation identity 2026-12-05-15-37
+            .correlation_id // iws-agent read the admitted correlation identity 2026-12-05-15-37
+            .as_deref() // iws-agent borrow identity without allocation 2026-12-05-15-37
+            .is_some_and(|id| !is_valid_agent_identifier_value(id, MAX_AGENT_IDENTIFIER_BYTES)) // iws-agent enforce the same audit identity rules 2026-12-05-15-37
+    { // iws-agent keep malformed audit context from reaching storage 2026-12-05-15-37
         Err(fault(failure_code))
     } else {
         Ok(())
@@ -667,6 +667,9 @@ pub(crate) fn validate_tool_call_batch(
         if call.call_id.len() > MAX_TOOL_CALL_ID_BYTES {
             return Err(fault("AGENT_TOOL_CALL_ID_LIMIT"));
         }
+        if contains_control_characters(&call.call_id) { // iws-agent reject ambiguous model-supplied call IDs before dispatch 2026-12-05-15-37
+            return Err(fault("AGENT_TOOL_CALL_ID")); // iws-agent retain the existing invalid tool-call ID fault 2026-12-05-15-37
+        } // iws-agent finish control-free tool-call ID preflight 2026-12-05-15-37
         if call.tool_id.len() > MAX_TOOL_ID_BYTES {
             return Err(fault("AGENT_TOOL_ID_LIMIT"));
         }
@@ -1200,7 +1203,11 @@ pub(crate) fn validate_request_id(request_id: &str) -> Result<(), ObjectFault> {
     if request_id.trim().is_empty() {
         Err(fault("AGENT_REQUEST_ID_REQUIRED"))
     } else {
-        validate_agent_identifier(request_id, "AGENT_REQUEST_ID_LIMIT")
+        validate_agent_identifier( // iws-agent distinguish malformed IDs from over-limit request IDs 2026-12-05-15-37
+            request_id, // iws-agent check the request identity 2026-12-05-15-37
+            "AGENT_REQUEST_ID_INVALID", // iws-agent report embedded control characters explicitly 2026-12-05-15-37
+            "AGENT_REQUEST_ID_LIMIT", // iws-agent preserve the existing byte-limit fault 2026-12-05-15-37
+        ) // iws-agent finish request-ID preflight 2026-12-05-15-37
     }
 }
 
@@ -1223,7 +1230,11 @@ pub(crate) fn validate_model_id(model_id: &str) -> Result<(), ObjectFault> {
     if model_id.trim().is_empty() {
         Err(fault("AGENT_MODEL_ID_REQUIRED"))
     } else {
-        validate_agent_identifier(model_id, "AGENT_MODEL_ID_LIMIT")
+        validate_agent_identifier( // iws-agent distinguish malformed IDs from over-limit model IDs 2026-12-05-15-37
+            model_id, // iws-agent check the configured model identity 2026-12-05-15-37
+            "AGENT_MODEL_ID_INVALID", // iws-agent report embedded control characters explicitly 2026-12-05-15-37
+            "AGENT_MODEL_ID_LIMIT", // iws-agent preserve the existing byte-limit fault 2026-12-05-15-37
+        ) // iws-agent finish model-ID preflight 2026-12-05-15-37
     }
 }
 
@@ -1231,17 +1242,37 @@ pub(crate) fn validate_scope(scope: &str) -> Result<(), ObjectFault> {
     if scope.trim().is_empty() {
         Err(fault("AGENT_SCOPE_ID_REQUIRED"))
     } else {
-        validate_agent_identifier(scope, "AGENT_SCOPE_ID_LIMIT")
+        validate_agent_identifier( // iws-agent distinguish malformed IDs from over-limit scope IDs 2026-12-05-15-37
+            scope, // iws-agent check the tool/state-isolation scope 2026-12-05-15-37
+            "AGENT_SCOPE_ID_INVALID", // iws-agent report embedded control characters explicitly 2026-12-05-15-37
+            "AGENT_SCOPE_ID_LIMIT", // iws-agent preserve the existing byte-limit fault 2026-12-05-15-37
+        ) // iws-agent finish scope-ID preflight 2026-12-05-15-37
     }
 }
 
-fn validate_agent_identifier(value: &str, fault_code: &'static str) -> Result<(), ObjectFault> {
-    if value.len() > MAX_AGENT_IDENTIFIER_BYTES {
-        Err(fault(fault_code))
+fn validate_agent_identifier( // iws-agent share typed malformed-ID and byte-limit validation 2026-12-05-15-37
+    value: &str, // iws-agent validate the selected runtime identifier 2026-12-05-15-37
+    invalid_fault_code: &'static str, // iws-agent report malformed values distinctly 2026-12-05-15-37
+    limit_fault_code: &'static str, // iws-agent retain the byte-limit fault contract 2026-12-05-15-37
+) -> Result<(), ObjectFault> { // iws-agent preserve typed identifier validation 2026-12-05-15-37
+    if contains_control_characters(value) { // iws-agent reject control-bearing request/model/scope IDs 2026-12-05-15-37
+        Err(fault(invalid_fault_code)) // iws-agent keep malformed identity errors explicit 2026-12-05-15-37
+    } else if value.len() > MAX_AGENT_IDENTIFIER_BYTES { // iws-agent preserve the UTF-8 byte boundary 2026-12-05-15-37
+        Err(fault(limit_fault_code)) // iws-agent retain existing length-specific errors 2026-12-05-15-37
     } else {
         Ok(())
     }
 }
+
+fn is_valid_agent_identifier_value(value: &str, max_bytes: usize) -> bool { // iws-agent share bounded identity validation with audit records 2026-12-05-15-37
+    !value.trim().is_empty() // iws-agent preserve nonblank identity requirements 2026-12-05-15-37
+        && value.len() <= max_bytes // iws-agent enforce UTF-8 byte limits 2026-12-05-15-37
+        && !contains_control_characters(value) // iws-agent prevent ambiguous control-bearing audit metadata 2026-12-05-15-37
+} // iws-agent finish bounded identity predicate 2026-12-05-15-37
+
+fn contains_control_characters(value: &str) -> bool { // iws-agent centralize Unicode control detection 2026-12-05-15-37
+    value.chars().any(char::is_control) // iws-agent reject C0, DEL, and other Unicode controls 2026-12-05-15-37
+} // iws-agent finish control-character predicate 2026-12-05-15-37
 
 struct CappedJsonWriter {
     bytes: Vec<u8>,
@@ -1561,3 +1592,70 @@ mod descriptor_snapshot_tests {
         );
     }
 }
+
+#[cfg(test)] // iws-agent cover control-free runtime and audit identities 2026-12-05-15-37
+mod identity_validation_tests { // iws-agent isolate identifier-boundary regressions 2026-12-05-15-37
+    use super::*; // iws-agent exercise the guardrail validators directly 2026-12-05-15-37
+    use iws_ipp_runtime::records::InputOrigin; // iws-agent construct local audit context 2026-12-05-15-37
+
+    fn audit_context() -> InvocationContext { // iws-agent build a valid baseline audit identity set 2026-12-05-15-37
+        InvocationContext { // iws-agent match the runtime context contract 2026-12-05-15-37
+            node_id: "node".to_owned(), // iws-agent supply a valid node identity 2026-12-05-15-37
+            channel_id: "assistant".to_owned(), // iws-agent supply a valid channel identity 2026-12-05-15-37
+            invocation_id: "invocation".to_owned(), // iws-agent supply a valid invocation identity 2026-12-05-15-37
+            correlation_id: Some("session".to_owned()), // iws-agent supply a valid correlation identity 2026-12-05-15-37
+            source: InputOrigin::Local, // iws-agent identify the test activation origin 2026-12-05-15-37
+            source_node_id: None, // iws-agent keep external source identity absent 2026-12-05-15-37
+            source_channel_id: None, // iws-agent keep external source channel absent 2026-12-05-15-37
+            edge_id: None, // iws-agent keep internal edge identity absent 2026-12-05-15-37
+        } // iws-agent finish valid baseline audit context 2026-12-05-15-37
+    } // iws-agent finish audit context fixture 2026-12-05-15-37
+
+    #[test] // iws-agent reject control-bearing Agent request, model, and scope IDs 2026-12-05-15-37
+    fn request_model_and_scope_ids_reject_embedded_control_characters() { // iws-agent cover each shared runtime identifier validator 2026-12-05-15-37
+        assert_eq!( // iws-agent preserve the request-specific invalid-ID error 2026-12-05-15-37
+            validate_request_id("request\nid") // iws-agent reproduce an embedded newline in a request identity 2026-12-05-15-37
+                .expect_err("control-bearing request IDs are invalid") // iws-agent require pre-dispatch rejection 2026-12-05-15-37
+                .code, // iws-agent inspect the explicit guardrail fault 2026-12-05-15-37
+            "AGENT_REQUEST_ID_INVALID" // iws-agent distinguish malformed IDs from byte-limit failures 2026-12-05-15-37
+        ); // iws-agent finish request-ID error assertion 2026-12-05-15-37
+        assert_eq!( // iws-agent preserve the model-specific invalid-ID error 2026-12-05-15-37
+            validate_model_id("model\nid") // iws-agent reproduce an embedded newline in a model identity 2026-12-05-15-37
+                .expect_err("control-bearing model IDs are invalid") // iws-agent require validation before provider use 2026-12-05-15-37
+                .code, // iws-agent inspect the explicit guardrail fault 2026-12-05-15-37
+            "AGENT_MODEL_ID_INVALID" // iws-agent distinguish malformed IDs from byte-limit failures 2026-12-05-15-37
+        ); // iws-agent finish model-ID error assertion 2026-12-05-15-37
+        assert_eq!( // iws-agent preserve the scope-specific invalid-ID error 2026-12-05-15-37
+            validate_scope("scope\nid") // iws-agent reproduce an embedded newline in a tool scope identity 2026-12-05-15-37
+                .expect_err("control-bearing scopes are invalid") // iws-agent require scope validation before tool routing 2026-12-05-15-37
+                .code, // iws-agent inspect the explicit guardrail fault 2026-12-05-15-37
+            "AGENT_SCOPE_ID_INVALID" // iws-agent distinguish malformed IDs from byte-limit failures 2026-12-05-15-37
+        ); // iws-agent finish scope-ID error assertion 2026-12-05-15-37
+    } // iws-agent finish runtime identifier regressions 2026-12-05-15-37
+
+    #[test] // iws-agent reject control-bearing identities before appending audit events 2026-12-05-15-37
+    fn audit_context_rejects_embedded_control_characters() { // iws-agent cover all serialized audit identity fields 2026-12-05-15-37
+        let mut contexts = Vec::new(); // iws-agent collect independent invalid audit contexts 2026-12-05-15-37
+        let mut node_context = audit_context(); // iws-agent start with a valid audit record identity set 2026-12-05-15-37
+        node_context.node_id = "node\nid".to_owned(); // iws-agent inject a line break in the node identity 2026-12-05-15-37
+        contexts.push(node_context); // iws-agent test node identity validation 2026-12-05-15-37
+        let mut channel_context = audit_context(); // iws-agent start with a valid audit record identity set 2026-12-05-15-37
+        channel_context.channel_id = "channel\nid".to_owned(); // iws-agent inject a line break in the channel identity 2026-12-05-15-37
+        contexts.push(channel_context); // iws-agent test channel identity validation 2026-12-05-15-37
+        let mut invocation_context = audit_context(); // iws-agent start with a valid audit record identity set 2026-12-05-15-37
+        invocation_context.invocation_id = "invocation\nid".to_owned(); // iws-agent inject a line break in the invocation identity 2026-12-05-15-37
+        contexts.push(invocation_context); // iws-agent test invocation identity validation 2026-12-05-15-37
+        let mut correlation_context = audit_context(); // iws-agent start with a valid audit record identity set 2026-12-05-15-37
+        correlation_context.correlation_id = Some("session\nid".to_owned()); // iws-agent inject a line break in the correlation identity 2026-12-05-15-37
+        contexts.push(correlation_context); // iws-agent test correlation identity validation 2026-12-05-15-37
+
+        for context in contexts { // iws-agent check every independent audit identity case 2026-12-05-15-37
+            assert_eq!( // iws-agent require explicit audit failure on malformed identities 2026-12-05-15-37
+                validate_audit_context(&context, "AGENT_MODEL_AUDIT_FAILED") // iws-agent use the existing typed model-audit failure 2026-12-05-15-37
+                    .expect_err("control-bearing audit identities are invalid") // iws-agent prevent ambiguous audit records 2026-12-05-15-37
+                    .code, // iws-agent inspect the explicit guardrail fault 2026-12-05-15-37
+                "AGENT_MODEL_AUDIT_FAILED" // iws-agent preserve the existing audit error contract 2026-12-05-15-37
+            ); // iws-agent finish audit-context error assertion 2026-12-05-15-37
+        } // iws-agent finish all audit identity cases 2026-12-05-15-37
+    } // iws-agent finish audit context regression 2026-12-05-15-37
+} // iws-agent finish Agent identity validation tests 2026-12-05-15-37

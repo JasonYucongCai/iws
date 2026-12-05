@@ -5307,6 +5307,29 @@ async fn whitespace_only_tool_call_id_is_rejected_before_provider_invocation() {
     );
 }
 
+#[tokio::test] // iws-agent reject control-bearing model tool-call IDs before provider dispatch 2026-12-05-15-37
+async fn control_bearing_tool_call_id_is_rejected_before_provider_invocation() { // iws-agent cover untrusted model correlation metadata 2026-12-05-15-37
+    let (mut runtime, manifest, backend, request) = // iws-agent build an ordinary tool-enabled turn 2026-12-05-15-37
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await; // iws-agent use the existing bounded runtime fixture 2026-12-05-15-37
+    backend.turns.lock().await.front_mut().unwrap()[0].call_id = "call\ninjected".to_owned(); // iws-agent reproduce control-bearing tool-call metadata 2026-12-05-15-37
+    let invocations = Arc::new(Mutex::new(Vec::new())); // iws-agent observe provider-side effects 2026-12-05-15-37
+    runtime.tools = Arc::new(RecordingDenyToolProvider { // iws-agent install the existing dispatch observer 2026-12-05-15-37
+        inner: Arc::clone(&runtime.tools), // iws-agent preserve the normal provider binding 2026-12-05-15-37
+        invocations: Arc::clone(&invocations), // iws-agent retain exact provider invocation evidence 2026-12-05-15-37
+    }); // iws-agent finish the recording provider setup 2026-12-05-15-37
+    let control = TurnControl::default(); // iws-agent inspect fail-closed turn settlement 2026-12-05-15-37
+
+    let error = runtime // iws-agent run the model-response validation path 2026-12-05-15-37
+        .run(request, &manifest, &backend, "session", control.clone()) // iws-agent require ID validation before tool routing 2026-12-05-15-37
+        .await // iws-agent await the guarded turn result 2026-12-05-15-37
+        .expect_err("control-bearing tool-call IDs are invalid"); // iws-agent ensure malformed model metadata cannot be dispatched 2026-12-05-15-37
+
+    assert_eq!(error.code, "AGENT_TOOL_CALL_ID"); // iws-agent retain the established invalid tool-call ID fault 2026-12-05-15-37
+    assert_eq!(control.state(), WorkflowState::Failed); // iws-agent confirm fail-closed turn settlement 2026-12-05-15-37
+    assert!(invocations.lock().await.is_empty()); // iws-agent prove no tool provider was invoked 2026-12-05-15-37
+    assert_eq!(backend.observed.lock().await.len(), 1); // iws-agent prove the rejected response starts no next model round 2026-12-05-15-37
+} // iws-agent finish tool-call ID boundary regression 2026-12-05-15-37
+
 #[tokio::test]
 async fn duplicate_tool_call_id_keeps_its_existing_fault_before_dispatch() {
     let (mut runtime, manifest, backend, request) =
