@@ -11,6 +11,7 @@ use iws_agent_tools::{ // iws-agent reuse shared Agent catalog and schema bounds
     bounded_model_tool_list_size, // iws-agent measure the exact configured MCP definition catalog 2026-12-04-18-20
     bounded_single_model_tool_list_size, // iws-agent preflight model-facing definitions before MCP startup 2026-12-04-10-55
     bounded_tool_schema_size, // iws-agent validate provider schemas before compiling them 2026-12-04-04-59
+    is_valid_tool_resource_segment, // iws-agent match MCP binding metadata to IPP grant path rules 2026-12-04-19-18
     ModelToolDefinitionRef, // iws-agent serialize MCP model-facing definitions with the Agent's shared shape 2026-12-04-18-20
     ReplayPolicy, // iws-agent preserve the configured replay policy contract 2026-12-04-04-59
     ToolDefinitionBoundError, // iws-agent preserve byte-limit and encoding failure distinctions 2026-12-04-18-20
@@ -147,6 +148,17 @@ impl McpServerConfig {
             {
                 return Err(McpConfigurationError::InvalidSettings);
             }
+            if tool.server_tool_name.len() > MAX_TOOL_ID_BYTES // iws-agent bound the configured remote tool identifier before retention 2026-12-04-19-18
+                || tool.server_tool_name.chars().any(char::is_control) // iws-agent reject control characters in remote names 2026-12-04-19-18
+                || !is_valid_tool_resource_segment(&tool.public_tool_id) // iws-agent reject public IDs not representable in grant paths 2026-12-04-19-18
+            { // iws-agent reject invalid tool identifiers before child startup 2026-12-04-19-18
+                return Err(McpConfigurationError::ToolIdLimit); // iws-agent report an unsupported configured or public tool ID 2026-12-04-19-18
+            } // iws-agent finish MCP tool identifier validation 2026-12-04-19-18
+            if !is_valid_tool_resource_segment(&tool.version) // iws-agent bound descriptor versions used in grant paths 2026-12-04-19-18
+                || !is_valid_tool_resource_segment(&tool.authority_scope) // iws-agent bound authority scopes used in grant paths 2026-12-04-19-18
+            { // iws-agent reject grant metadata the Executor cannot represent 2026-12-04-19-18
+                return Err(McpConfigurationError::ToolResourceSegmentLimit); // iws-agent fail before schema compilation or child startup 2026-12-04-19-18
+            } // iws-agent finish MCP grant-resource metadata validation 2026-12-04-19-18
             if !names.insert(tool.server_tool_name.as_str())
                 || !ids.insert(tool.public_tool_id.as_str())
             {
@@ -637,8 +649,10 @@ pub enum McpConfigurationError {
     DuplicateToolBinding,
     #[error("MCP allowlist exceeds the Agent runtime's descriptor limit")] // iws-agent report the shared catalog limit without duplicating its value 2026-12-04-04-59
     ToolBindingLimit, // iws-agent expose the shared MCP descriptor bound as a typed configuration fault 2026-12-04-04-59
-    #[error("MCP public tool ID exceeds the Agent runtime's byte limit")] // iws-agent report an identifier the core cannot bind before process startup 2026-12-04-13-08
-    ToolIdLimit, // iws-agent expose the shared public tool-ID rejection 2026-12-04-13-08
+    #[error("MCP tool identifier exceeds the shared Agent byte limit or contains control characters")] // iws-agent report invalid public or remote tool names before process startup 2026-12-04-19-18
+    ToolIdLimit, // iws-agent expose the shared public or remote tool-ID rejection 2026-12-04-19-18
+    #[error("MCP tool version or authority scope cannot be represented in an IPP grant resource segment")] // iws-agent explain the shared resource-path validation boundary 2026-12-04-19-18
+    ToolResourceSegmentLimit, // iws-agent reject invalid binding metadata before child startup 2026-12-04-19-18
     #[error("MCP tool schemas exceed the Agent runtime's size, catalog, or nesting limits")] // iws-agent report bounded-schema configuration failures 2026-12-04-04-59
     ToolSchemaLimit, // iws-agent expose schema preflight rejection as a typed fault 2026-12-04-04-59
     #[error("MCP model-facing tool definition exceeds the Agent request limit")] // iws-agent identify a per-tool model definition preflight failure 2026-12-04-10-55
@@ -756,6 +770,31 @@ mod tests {
             Err(super::McpConfigurationError::ToolIdLimit) // iws-agent reject unsupported bindings before child startup 2026-12-04-13-08
         ); // iws-agent finish tool-ID rejection assertion 2026-12-04-13-08
     } // iws-agent finish MCP public tool-ID boundary regression 2026-12-04-13-08
+
+    #[test] // iws-agent keep configured MCP resource metadata within Executor grant bounds 2026-12-04-19-18
+    fn mcp_tool_grant_segments_are_preflighted_before_path_resolution() { // iws-agent accept exact resource components and reject one-byte overflow 2026-12-04-19-18
+        let exact = "x".repeat(iws_agent_tools::MAX_TOOL_RESOURCE_SEGMENT_BYTES); // iws-agent construct the largest valid UTF-8 resource segment 2026-12-04-19-18
+        let mut config = server_config(vec![binding()]); // iws-agent start with a valid local MCP binding 2026-12-04-19-18
+        config.allowed_tools[0].server_tool_name = exact.clone(); // iws-agent test the remote name component 2026-12-04-19-18
+        config.allowed_tools[0].version = exact.clone(); // iws-agent test the descriptor-version component 2026-12-04-19-18
+        config.allowed_tools[0].authority_scope = exact.clone(); // iws-agent test the declared authority component 2026-12-04-19-18
+        assert_eq!(config.validate(), Ok(())); // iws-agent accept metadata that exactly fits the grant segment bound 2026-12-04-19-18
+
+        let mut overlong_name = config.clone(); // iws-agent isolate a remote-name overflow case 2026-12-04-19-18
+        overlong_name.allowed_tools[0].server_tool_name.push('x'); // iws-agent exceed the remote-name segment by one byte 2026-12-04-19-18
+        overlong_name.executable_path = std::path::PathBuf::new(); // iws-agent prove metadata preflight precedes filesystem lookup 2026-12-04-19-18
+        assert_eq!(overlong_name.validate(), Err(super::McpConfigurationError::ToolIdLimit)); // iws-agent return the typed identifier bound before executable resolution 2026-12-04-19-18
+
+        let mut overlong_version = config.clone(); // iws-agent isolate a version overflow case 2026-12-04-19-18
+        overlong_version.allowed_tools[0].version.push('x'); // iws-agent exceed the version segment by one byte 2026-12-04-19-18
+        overlong_version.executable_path = std::path::PathBuf::new(); // iws-agent prove version validation precedes filesystem lookup 2026-12-04-19-18
+        assert_eq!(overlong_version.validate(), Err(super::McpConfigurationError::ToolResourceSegmentLimit)); // iws-agent return the typed bound before executable resolution 2026-12-04-19-18
+
+        let mut overlong_scope = config.clone(); // iws-agent isolate an authority-scope overflow case 2026-12-04-19-18
+        overlong_scope.allowed_tools[0].authority_scope.push('x'); // iws-agent exceed the authority segment by one byte 2026-12-04-19-18
+        overlong_scope.executable_path = std::path::PathBuf::new(); // iws-agent prove scope validation precedes filesystem lookup 2026-12-04-19-18
+        assert_eq!(overlong_scope.validate(), Err(super::McpConfigurationError::ToolResourceSegmentLimit)); // iws-agent return the typed bound before executable resolution 2026-12-04-19-18
+    } // iws-agent finish MCP grant-resource metadata regression 2026-12-04-19-18
 
     #[test] // iws-agent verify the MCP allowlist boundary before spawning a server 2026-12-04-04-12
     fn mcp_allowlist_matches_the_agent_runtime_limit() { // iws-agent cover over-limit rejection and the inclusive boundary 2026-12-04-04-12

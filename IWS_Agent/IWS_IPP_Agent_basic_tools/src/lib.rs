@@ -20,13 +20,20 @@ use thiserror::Error;
 const MARKDOWN_DOCUMENT_LIMIT_BYTES: u64 = 1024 * 1024;
 const MARKDOWN_SEARCH_TRAVERSAL_ENTRY_LIMIT: usize = 16_384;
 pub const MAX_TOOL_DESCRIPTOR_COUNT: usize = 256; // iws-agent share the Agent descriptor bound with providers 2026-12-04-04-59
-pub const MAX_TOOL_ID_BYTES: usize = 1_024; // iws-agent share the Agent tool-ID limit with providers 2026-12-04-13-08
+pub const MAX_TOOL_RESOURCE_SEGMENT_BYTES: usize = 256; // iws-agent match the IPP grant resource-segment bound 2026-12-04-19-18
+pub const MAX_TOOL_ID_BYTES: usize = MAX_TOOL_RESOURCE_SEGMENT_BYTES; // iws-agent keep tool IDs representable in grant resource paths 2026-12-04-19-18
 pub const MAX_TOOL_RESULT_BYTES: usize = 65_536; // iws-agent share the serialized tool-result ceiling with providers 2026-12-04-12-07
 pub const MAX_TOOL_SCHEMA_BYTES: usize = 2 * 1024 * 1024; // iws-agent share the per-schema byte bound with providers 2026-12-04-04-59
 pub const MAX_TOOL_SCHEMA_CATALOG_BYTES: usize = 8 * 1024 * 1024; // iws-agent share the aggregate schema bound with providers 2026-12-04-04-59
 pub const MAX_TOOL_SCHEMA_DEPTH: usize = 128; // iws-agent share the JSON nesting bound with providers 2026-12-04-04-59
 pub const MAX_MODEL_TOOL_DEFINITION_BYTES: usize = 2 * 1024 * 1024; // iws-agent share the model-facing tool definition limit across providers 2026-12-04-10-55
 pub const MAX_MODEL_TOOL_CATALOG_BYTES: usize = 8 * 1024 * 1024; // iws-agent bound configured model-facing catalogs before provider startup 2026-12-04-18-20
+
+pub fn is_valid_tool_resource_segment(value: &str) -> bool { // iws-agent validate Agent grant path components before execution 2026-12-04-19-18
+    !value.trim().is_empty() // iws-agent require a meaningful resource identity or scope 2026-12-04-19-18
+        && value.len() <= MAX_TOOL_RESOURCE_SEGMENT_BYTES // iws-agent count UTF-8 bytes against the Executor segment bound 2026-12-04-19-18
+        && !value.chars().any(char::is_control) // iws-agent reject control characters forbidden by IPP scope paths 2026-12-04-19-18
+} // iws-agent finish shared grant-resource segment validation 2026-12-04-19-18
 
 struct CappedJsonSizeWriter {
     bytes_written: usize,

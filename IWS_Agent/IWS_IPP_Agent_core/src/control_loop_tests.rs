@@ -5434,6 +5434,26 @@ async fn oversized_bound_tool_id_fails_validation_before_backend_invocation() {
     assert!(backend.observed.lock().await.is_empty());
 }
 
+#[tokio::test] // iws-agent reject grant metadata the Executor cannot represent before model dispatch 2026-12-04-19-18
+async fn oversized_tool_grant_metadata_fails_before_backend_invocation() { // iws-agent cover version and authority-scope path components 2026-12-04-19-18
+    for field in ["version", "authority_scope"] { // iws-agent test each descriptor-derived grant segment 2026-12-04-19-18
+        let (runtime, mut manifest, backend, request) = // iws-agent isolate each metadata rejection in a fresh turn 2026-12-04-19-18
+            fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await; // iws-agent use the existing deterministic profile fixture 2026-12-04-19-18
+        let overlong = "x".repeat(iws_agent_tools::MAX_TOOL_RESOURCE_SEGMENT_BYTES + 1); // iws-agent exceed the shared resource-segment limit by one byte 2026-12-04-19-18
+        let contract = manifest.tool_contracts.iter_mut().find(|contract| contract.tool_id == "memory_read").expect("fixture binds memory_read"); // iws-agent mutate only the selected binding metadata 2026-12-04-19-18
+        match field { // iws-agent exercise one invalid component at a time 2026-12-04-19-18
+            "version" => contract.version = overlong, // iws-agent overflow the descriptor-version segment 2026-12-04-19-18
+            _ => contract.authority_scope = overlong, // iws-agent overflow the authority-scope segment 2026-12-04-19-18
+        } // iws-agent finish the selected metadata mutation 2026-12-04-19-18
+        let error = runtime // iws-agent run through the normal Agent admission path 2026-12-04-19-18
+            .run(request, &manifest, &backend, "session", TurnControl::default()) // iws-agent reject invalid metadata before model or tool dispatch 2026-12-04-19-18
+            .await // iws-agent await local validation and settlement 2026-12-04-19-18
+            .expect_err("oversized grant metadata must fail binding validation"); // iws-agent require an explicit configuration fault 2026-12-04-19-18
+        assert_eq!(error.code, "AGENT_TOOL_BINDING_INVALID"); // iws-agent retain the established binding-error contract 2026-12-04-19-18
+        assert!(backend.observed.lock().await.is_empty()); // iws-agent prove no model request was dispatched 2026-12-04-19-18
+    } // iws-agent finish descriptor grant-metadata rejection cases 2026-12-04-19-18
+} // iws-agent finish Agent grant-resource preflight regression 2026-12-04-19-18
+
 #[tokio::test]
 async fn malformed_completion_result_does_not_complete_the_workflow() {
     let (mut runtime, manifest, backend, request) =

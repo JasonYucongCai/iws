@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use iws_agent_tools::{ // iws-agent reuse the shared bounded schema validator 2026-12-04-04-59
     bounded_tool_schema_size, // iws-agent check schema size before allocating encoded copies 2026-12-04-04-59
+    is_valid_tool_resource_segment, // iws-agent keep Agent metadata representable in IPP grant paths 2026-12-04-19-18
     ModelToolDefinitionRef, // iws-agent share the measured model tool shape with MCP preflight 2026-12-04-10-55
     ReplayPolicy, // iws-agent preserve the Agent tool replay contract 2026-12-04-04-59
     ToolDescriptor, // iws-agent preserve the shared descriptor contract 2026-12-04-04-59
@@ -20,6 +21,7 @@ pub(crate) use iws_agent_tools::{ // iws-agent retain existing internal limit ac
     MAX_TOOL_DESCRIPTOR_COUNT, // iws-agent centralize Agent and provider catalog count 2026-12-04-04-59
     MAX_TOOL_ID_BYTES, // iws-agent share the validated Agent tool-ID byte limit 2026-12-04-13-08
     MAX_TOOL_RESULT_BYTES, // iws-agent use the shared tool-result ceiling 2026-12-04-12-07
+    MAX_TOOL_RESOURCE_SEGMENT_BYTES, // iws-agent report the shared IPP grant component limit 2026-12-04-19-18
     MAX_TOOL_SCHEMA_BYTES, // iws-agent centralize the per-schema byte ceiling 2026-12-04-04-59
     MAX_TOOL_SCHEMA_CATALOG_BYTES, // iws-agent centralize the aggregate catalog ceiling 2026-12-04-04-59
     MAX_TOOL_SCHEMA_DEPTH, // iws-agent centralize nested schema depth validation 2026-12-04-04-59
@@ -1033,9 +1035,12 @@ pub(crate) fn validate_tool_bindings(
     }
     let mut remaining_schema_bytes = MAX_TOOL_SCHEMA_CATALOG_BYTES;
     for contract in &manifest.tool_contracts {
-        if contract.tool_id.len() > MAX_TOOL_ID_BYTES {
+        if !is_valid_tool_resource_segment(&contract.tool_id) // iws-agent ensure tool identities fit grant resource paths 2026-12-04-19-18
+            || !is_valid_tool_resource_segment(&contract.version) // iws-agent ensure descriptor versions fit grant resource paths 2026-12-04-19-18
+            || !is_valid_tool_resource_segment(&contract.authority_scope) // iws-agent ensure authority scopes fit grant resource paths 2026-12-04-19-18
+        { // iws-agent reject unrepresentable bound metadata before model execution 2026-12-04-19-18
             return Err(AgentConfigurationError(format!(
-                "tool ID exceeds the {MAX_TOOL_ID_BYTES}-byte limit"
+                "tool identity, version, or authority scope must be a control-free IPP resource segment of at most {MAX_TOOL_RESOURCE_SEGMENT_BYTES} UTF-8 bytes" // iws-agent report the shared scoped-resource bound at configuration validation 2026-12-04-19-18
             )));
         }
         let mut matching_descriptors = descriptors

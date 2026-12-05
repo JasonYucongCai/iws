@@ -6,6 +6,11 @@ use std::time::Duration; // iws-agent bound local Executor test calls 2026-12-02
 
 use async_trait::async_trait; // iws-agent implement deterministic local providers 2026-12-02-15-02
 use iws_agent_tools::{ReplayPolicy, ToolDescriptor, ToolFault, ToolProvider}; // iws-agent test exact bound tool contracts 2026-12-02-15-02
+use iws_agent_tools::{ // iws-agent share Agent and Executor grant-segment assertions 2026-12-04-19-18
+    is_valid_tool_resource_segment, // iws-agent exercise the same preflight used by core and MCP 2026-12-04-19-18
+    MAX_TOOL_ID_BYTES, // iws-agent verify the tool-ID alias uses the resource segment bound 2026-12-04-19-18
+    MAX_TOOL_RESOURCE_SEGMENT_BYTES, // iws-agent compare the shared bound with IPP ResourcePath 2026-12-04-19-18
+}; // iws-agent finish cross-layer grant segment imports 2026-12-04-19-18
 use iws_agentic::manifest::{ReplayPolicy as ManifestReplay, ToolContract, UntrustedInputKind}; // iws-agent declare tool results untrusted in fixtures 2026-12-02-15-02
 use iws_ipp_runtime::authorization::{ // iws-agent exercise Executor-scoped grants without granting new tools 2026-12-02-15-02
     AuthorizationRequest, BranchPath, EffectReservation, GrantDecision, GrantDecisionEvidence, // iws-agent inspect scoped grant decisions and reservations 2026-12-02-15-02
@@ -31,6 +36,26 @@ use tokio::sync::Notify; // iws-agent hold provider settlement for lease asserti
 const TOOL_ID: &str = "read_data"; // iws-agent pin the tested manifested tool 2026-12-02-15-02
 const TOOL_VERSION: &str = "1"; // iws-agent pin the tested descriptor contract 2026-12-02-15-02
 const TOOL_SCOPE: &str = "read-only:case"; // iws-agent use an explicit read-only resource scope 2026-12-02-15-02
+
+#[test] // iws-agent verify the Agent identifier bound fits the IPP grant segment contract 2026-12-04-19-18
+fn tool_id_limit_matches_executor_grant_resource_segment_limit() { // iws-agent prevent accepted tool IDs from failing grant scope construction 2026-12-04-19-18
+    let exact = "x".repeat(MAX_TOOL_ID_BYTES); // iws-agent exercise the documented Agent tool ID boundary 2026-12-04-19-18
+    assert!(ResourcePath::new([exact.as_str()]).is_ok()); // iws-agent require the Executor to accept the full Agent limit 2026-12-04-19-18
+    let over = format!("{exact}x"); // iws-agent test the first byte beyond the Agent tool ID limit 2026-12-04-19-18
+    assert!(ResourcePath::new([over.as_str()]).is_err()); // iws-agent verify IPP rejects segments outside its scope bound 2026-12-04-19-18
+} // iws-agent finish cross-layer grant segment regression 2026-12-04-19-18
+
+#[test] // iws-agent verify Agent resource bounds match Executor grant segments 2026-12-04-19-18
+fn tool_resource_segment_limit_matches_executor_grants() { // iws-agent prevent accepted metadata from failing grant scope construction 2026-12-04-19-18
+    assert_eq!(MAX_TOOL_ID_BYTES, MAX_TOOL_RESOURCE_SEGMENT_BYTES); // iws-agent keep public tool IDs inside the Executor's path bound 2026-12-04-19-18
+    let exact = "x".repeat(MAX_TOOL_RESOURCE_SEGMENT_BYTES); // iws-agent exercise the shared inclusive resource-segment boundary 2026-12-04-19-18
+    assert!(is_valid_tool_resource_segment(&exact)); // iws-agent accept the exact IPP component limit 2026-12-04-19-18
+    assert!(ResourcePath::new([exact.as_str()]).is_ok()); // iws-agent require IPP to represent the exact Agent metadata limit 2026-12-04-19-18
+    let over = format!("{exact}x"); // iws-agent test the first byte beyond the shared segment limit 2026-12-04-19-18
+    assert!(!is_valid_tool_resource_segment(&over)); // iws-agent reject metadata beyond the shared segment ceiling 2026-12-04-19-18
+    assert!(ResourcePath::new([over.as_str()]).is_err()); // iws-agent verify IPP rejects segments outside its scope bound 2026-12-04-19-18
+    assert!(!is_valid_tool_resource_segment("bad\nscope")); // iws-agent reject control characters forbidden by ResourcePath 2026-12-04-19-18
+} // iws-agent finish shared grant-resource segment regression 2026-12-04-19-18
 
 struct GrantToolProvider { // iws-agent record only dispatches that pass Executor grant checks 2026-12-02-15-02
     descriptor: ToolDescriptor, // iws-agent expose one manifest-bound descriptor 2026-12-02-15-02
