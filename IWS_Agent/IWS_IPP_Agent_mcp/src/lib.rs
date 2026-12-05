@@ -142,6 +142,12 @@ impl McpServerConfig {
         }) { // iws-agent finish pre-filesystem environment validation 2026-12-04-15-11
             return Err(McpConfigurationError::InvalidEnvironment); // iws-agent return the typed config fault before path lookup 2026-12-04-15-11
         } // iws-agent finish invalid child environment rejection 2026-12-04-15-11
+        #[cfg(windows)] // iws-agent apply Windows case-insensitive environment-name semantics 2026-12-05-18-44
+        if self.environment.keys().map(|name| name.to_lowercase()).collect::<HashSet<_>>().len() // iws-agent normalize bounded names to detect case-only duplicates 2026-12-05-18-44
+            != self.environment.len() // iws-agent compare normalized and configured entry counts 2026-12-05-18-44
+        { // iws-agent reject ambiguous Windows child environments before path lookup 2026-12-05-18-44
+            return Err(McpConfigurationError::InvalidEnvironment); // iws-agent reuse the typed invalid-environment outcome 2026-12-05-18-44
+        } // iws-agent finish Windows environment-name validation 2026-12-05-18-44
         let mut names = HashSet::new();
         let mut ids = HashSet::new();
         let mut remaining_schema_bytes = MAX_TOOL_SCHEMA_CATALOG_BYTES; // iws-agent bound the complete MCP schema catalog 2026-12-04-04-59
@@ -848,6 +854,16 @@ mod tests {
             Err(super::McpConfigurationError::InvalidEnvironment) // iws-agent classify NUL values as invalid environment configuration 2026-12-04-13-52
         ); // iws-agent finish invalid-environment assertion 2026-12-04-13-52
     } // iws-agent finish MCP environment-value regression 2026-12-04-13-52
+
+    #[cfg(windows)] // iws-agent test Windows environment-name case folding before MCP startup 2026-12-05-18-44
+    #[test] // iws-agent reject ambiguous case-insensitive child environment keys 2026-12-05-18-44
+    fn mcp_config_rejects_case_insensitive_duplicate_environment_names_before_path_resolution() { // iws-agent cover Windows-only environment-name ambiguity 2026-12-05-18-44
+        let mut config = server_config(vec![binding()]); // iws-agent start with a valid local MCP configuration 2026-12-05-18-44
+        config.environment.insert("Path".to_owned(), "first".to_owned()); // iws-agent add one Windows environment name 2026-12-05-18-44
+        config.environment.insert("PATH".to_owned(), "second".to_owned()); // iws-agent add a distinct BTreeMap key with the same Windows identity 2026-12-05-18-44
+        config.executable_path = std::path::PathBuf::new(); // iws-agent prove duplicate-name validation precedes filesystem lookup 2026-12-05-18-44
+        assert_eq!(config.validate(), Err(super::McpConfigurationError::InvalidEnvironment)); // iws-agent reject the ambiguous launch environment as invalid 2026-12-05-18-44
+    } // iws-agent finish Windows duplicate environment regression 2026-12-05-18-44
 
     #[test] // iws-agent bound configured MCP child environment entries 2026-12-04-10-15
     fn mcp_config_enforces_environment_entry_limit_before_path_resolution() { // iws-agent verify the inclusive entry cap and early rejection 2026-12-04-10-15
