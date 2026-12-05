@@ -4472,6 +4472,56 @@ async fn panicking_model_backend_metadata_returns_typed_fault_before_model_invoc
     }
 }
 
+#[tokio::test] // iws-agent require audit identities before external model dispatch 2026-12-05-16-40
+async fn audited_model_turn_requires_valid_context_before_model_invocation() { // iws-agent reject absent or malformed audit context before provider calls 2026-12-05-16-40
+    let invalid_contexts: [(&str, fn(&mut InvocationContext)); 4] = [ // iws-agent cover each identity persisted in model and tool audit events 2026-12-05-16-40
+        ("node ID", |context| context.node_id = "node\nid".to_owned()), // iws-agent reject control-bearing node audit identity 2026-12-05-16-40
+        ("channel ID", |context| context.channel_id = "channel\nid".to_owned()), // iws-agent reject control-bearing channel audit identity 2026-12-05-16-40
+        ("invocation ID", |context| context.invocation_id = "invocation\nid".to_owned()), // iws-agent reject control-bearing invocation audit identity 2026-12-05-16-40
+        ("correlation ID", |context| context.correlation_id = Some("session\nid".to_owned())), // iws-agent reject control-bearing correlation audit identity 2026-12-05-16-40
+    ]; // iws-agent finish malformed audit context cases 2026-12-05-16-40
+
+    for (name, make_invalid) in invalid_contexts { // iws-agent test each malformed identity through the audited runtime 2026-12-05-16-40
+        let (runtime, manifest, backend, request) = // iws-agent create a valid model invocation for each context 2026-12-05-16-40
+            fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await; // iws-agent preserve the ordinary audited path 2026-12-05-16-40
+        let audit = Arc::new(RecordingToolAuditStore::default()); // iws-agent observe whether malformed identity reaches audit persistence 2026-12-05-16-40
+        let mut context = tool_audit_context(); // iws-agent start with a valid Executor context 2026-12-05-16-40
+        make_invalid(&mut context); // iws-agent inject one malformed audit identity 2026-12-05-16-40
+
+        let error = runtime // iws-agent run under the configured audit sink 2026-12-05-16-40
+            .with_audit_store(audit.clone()) // iws-agent require model-round audit evidence 2026-12-05-16-40
+            .run_with_context( // iws-agent exercise the invocation context boundary 2026-12-05-16-40
+                request, // iws-agent supply an otherwise valid model request 2026-12-05-16-40
+                &manifest, // iws-agent supply a valid execution manifest 2026-12-05-16-40
+                &backend, // iws-agent observe provider dispatch 2026-12-05-16-40
+                "session-1", // iws-agent supply a valid tool scope 2026-12-05-16-40
+                TurnControl::default(), // iws-agent admit a fresh turn 2026-12-05-16-40
+                &context, // iws-agent pass the malformed audit identity 2026-12-05-16-40
+            ) // iws-agent finish the audited model call 2026-12-05-16-40
+            .await // iws-agent await invocation admission and preflight 2026-12-05-16-40
+            .expect_err(name); // iws-agent require malformed context rejection 2026-12-05-16-40
+
+        assert_eq!(error.code, "AGENT_MODEL_AUDIT_FAILED", "{name}"); // iws-agent preserve the existing typed audit failure 2026-12-05-16-40
+        assert!(backend.request_ids.lock().await.is_empty(), "{name}"); // iws-agent ensure invalid audit context blocks provider calls 2026-12-05-16-40
+        assert!(audit.events().is_empty(), "{name}"); // iws-agent ensure no tool audit is written 2026-12-05-16-40
+        assert!(audit.model_events().is_empty(), "{name}"); // iws-agent ensure no model audit is written 2026-12-05-16-40
+    } // iws-agent finish malformed context preflight cases 2026-12-05-16-40
+
+    let (runtime, manifest, backend, request) = // iws-agent create a valid turn with no supplied audit context 2026-12-05-16-40
+        fixture(AgentKind::Copilot, "memory_read", AgentMode::Agent).await; // iws-agent keep missing-context behavior independent 2026-12-05-16-40
+    let audit = Arc::new(RecordingToolAuditStore::default()); // iws-agent require audit records for this runtime 2026-12-05-16-40
+    let error = runtime // iws-agent exercise audited execution without a context 2026-12-05-16-40
+        .with_audit_store(audit.clone()) // iws-agent configure mandatory model-round audit 2026-12-05-16-40
+        .run(request, &manifest, &backend, "session-1", TurnControl::default()) // iws-agent omit the context required for audit identity 2026-12-05-16-40
+        .await // iws-agent await the typed admission failure 2026-12-05-16-40
+        .expect_err("audited model execution requires an invocation context"); // iws-agent require missing context rejection 2026-12-05-16-40
+
+    assert_eq!(error.code, "AGENT_MODEL_AUDIT_FAILED"); // iws-agent retain the audit-specific failure code 2026-12-05-16-40
+    assert!(backend.request_ids.lock().await.is_empty()); // iws-agent ensure missing context blocks provider calls 2026-12-05-16-40
+    assert!(audit.events().is_empty()); // iws-agent ensure missing context is not persisted as a tool event 2026-12-05-16-40
+    assert!(audit.model_events().is_empty()); // iws-agent ensure missing context is not persisted as a model event 2026-12-05-16-40
+} // iws-agent finish audited context preflight regression 2026-12-05-16-40
+
 #[tokio::test]
 async fn invalid_model_backend_audit_identity_fails_before_model_invocation() {
     let invalid_cases: [(&str, fn(&mut ScriptedBackend)); 15] = [ // iws-agent include control-bearing metadata in invalid backend identities 2026-12-04-21-20

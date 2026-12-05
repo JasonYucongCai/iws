@@ -42,6 +42,7 @@ use crate::executor_guardrail::{
     query_tool_descriptors,
     query_tool_enabled,
     reserve_tool_action_batch,
+    validate_audit_context, // iws-agent preflight persisted invocation identities before provider calls 2026-12-05-16-40
     validate_model_backend_identity,
     validate_model_continuation,
     validate_model_id,
@@ -622,6 +623,10 @@ impl AgentRuntime {
         validate_request_id(&request.request_id)?;
         validate_model_id(&request.model_id)?;
         validate_scope(scope)?;
+        if self.audit.is_some() { // iws-agent require a valid identity context before audited model dispatch 2026-12-05-16-40
+            let context = audit_context.ok_or_else(|| fault("AGENT_MODEL_AUDIT_FAILED"))?; // iws-agent reject audited calls without their record identity 2026-12-05-16-40
+            validate_audit_context(context, "AGENT_MODEL_AUDIT_FAILED")?; // iws-agent reject malformed audit identities before backend access 2026-12-05-16-40
+        } // iws-agent finish audited invocation preflight 2026-12-05-16-40
         let backend_id = catch_unwind_call(|| backend.backend_id())
             .map_err(|_| fault("AGENT_MODEL_BACKEND_PANICKED"))?;
         let backend_identity = catch_unwind_call(|| backend.identity())

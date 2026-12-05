@@ -426,7 +426,7 @@ pub(crate) async fn append_model_round_audit_event(
     Ok(())
 }
 
-fn validate_audit_context(
+pub(crate) fn validate_audit_context( // iws-agent share context validation with model admission 2026-12-05-16-40
     context: &InvocationContext,
     failure_code: &'static str,
 ) -> Result<(), ObjectFault> {
