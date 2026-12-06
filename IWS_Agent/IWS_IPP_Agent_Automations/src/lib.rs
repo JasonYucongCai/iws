@@ -101,6 +101,7 @@ const FOLDER_DEPTH_LIMIT: usize = 4;
 const FOLDER_ENTRY_LIMIT: usize = 10_000;
 const FOLDER_RESULT_LIMIT: usize = 256;
 const RUN_HISTORY_LIMIT: usize = 50;
+const SESSION_ID_LIMIT: usize = 128; // iws-agent align automation run references with history IDs 2026-12-06-15-55
 const DELETED_AUTOMATION_RECORD: &[u8] = b"__iws_automation_deleted_v1__"; // iws-agent distinguish pending deletion cleanup from a live record 2026-12-06-10-21
 const BLOCKED_FOLDER_NAMES: [&str; 5] = [".git", ".ssh", "target", "node_modules", ".venv"];
 
@@ -294,7 +295,9 @@ impl AutomationStore {
         session_id: Option<String>,
         summary: Option<String>,
     ) -> Result<AutomationRun, AutomationError> {
-        if status == AutomationRunStatus::Running {
+        if status == AutomationRunStatus::Running // iws-agent preserve the existing unfinished-status rejection 2026-12-06-15-55
+            || session_id.as_deref().is_some_and(|value| !valid_session_id(value)) // iws-agent validate stored session reference 2026-12-06-15-55
+        { // iws-agent reject malformed run-to-session references before persistence 2026-12-06-15-55
             return Err(AutomationError::Invalid);
         }
         self.access(
@@ -503,6 +506,14 @@ fn automation_path(directory: &Path, id: &str) -> Result<PathBuf, AutomationErro
     }
     Ok(directory.join(format!("automation-{id}.db")))
 }
+
+fn valid_session_id(value: &str) -> bool { // iws-agent reuse the chat-history session identity contract 2026-12-06-15-55
+    !value.is_empty() // iws-agent require a present session identifier 2026-12-06-15-55
+        && value.len() <= SESSION_ID_LIMIT // iws-agent enforce the shared UTF-8 byte limit 2026-12-06-15-55
+        && value // iws-agent validate the same ASCII identifier alphabet as history 2026-12-06-15-55
+            .bytes() // iws-agent measure the opaque identifier without Unicode normalization 2026-12-06-15-55
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) // iws-agent accept only ASCII alphanumerics, hyphens, and underscores 2026-12-06-15-55
+} // iws-agent finish session identity validation 2026-12-06-15-55
 
 fn read_automation_file(path: &Path) -> Result<Option<(i64, Automation, Vec<u8>)>, AutomationError> { // iws-agent treat missing and tombstoned records as absent 2026-12-06-13-57
     let metadata = match path.symlink_metadata() { // iws-agent distinguish concurrent deletion from other filesystem errors 2026-12-06-13-57
@@ -1462,6 +1473,54 @@ mod tests {
             .unwrap()
             .is_none());
     }
+
+    #[tokio::test] // iws-agent reject malformed run-session references before writes 2026-12-06-15-55
+    async fn automation_finish_rejects_invalid_session_ids_without_mutation() { // iws-agent preserve running state when session identity is invalid 2026-12-06-15-55
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate persisted run-finalization state 2026-12-06-15-55
+        let store = AutomationStore::new(directory.path().join("automations.json")) // iws-agent exercise the public automation store path 2026-12-06-15-55
+            .with_workspace_root(directory.path().into()); // iws-agent provide the workspace required by automation input 2026-12-06-15-55
+        let record = store.save(None, input("Session identity")).await.unwrap(); // iws-agent create a valid automation record 2026-12-06-15-55
+        let (_, run) = store.begin_run(record.id.clone()).await.unwrap(); // iws-agent reserve a running record for finalization checks 2026-12-06-15-55
+        let invalid_ids = [ // iws-agent cover the existing history ID shape and size contract 2026-12-06-15-55
+            String::new(), // iws-agent reject empty session references 2026-12-06-15-55
+            "session with space".to_owned(), // iws-agent reject characters outside the history ID alphabet 2026-12-06-15-55
+            "session\nid".to_owned(), // iws-agent reject control-bearing session references 2026-12-06-15-55
+            "x".repeat(SESSION_ID_LIMIT + 1), // iws-agent reject references one byte beyond the shared maximum 2026-12-06-15-55
+        ]; // iws-agent finish malformed session ID cases 2026-12-06-15-55
+
+        for session_id in invalid_ids { // iws-agent verify each malformed identity is rejected before mutation 2026-12-06-15-55
+            assert!(matches!( // iws-agent require a typed invalid-input result 2026-12-06-15-55
+                store.finish_run( // iws-agent exercise run finalization with an invalid session reference 2026-12-06-15-55
+                    record.id.clone(), // iws-agent target the reserved automation record 2026-12-06-15-55
+                    run.id.clone(), // iws-agent preserve the same still-running run across rejections 2026-12-06-15-55
+                    AutomationRunStatus::Completed, // iws-agent request a terminal outcome 2026-12-06-15-55
+                    Some(session_id), // iws-agent submit one malformed persisted reference 2026-12-06-15-55
+                    None, // iws-agent omit unrelated summary data 2026-12-06-15-55
+                ) // iws-agent finish the rejected run-finalization request 2026-12-06-15-55
+                .await, // iws-agent await the validation result 2026-12-06-15-55
+                Err(AutomationError::Invalid) // iws-agent preserve the established invalid-input error 2026-12-06-15-55
+            )); // iws-agent assert invalid references do not complete the run 2026-12-06-15-55
+            let records = store.list().await.unwrap(); // iws-agent read durable state after each rejected input 2026-12-06-15-55
+            let persisted = &records[0].run_history[0]; // iws-agent inspect the only reserved run 2026-12-06-15-55
+            assert_eq!(persisted.status, AutomationRunStatus::Running); // iws-agent keep the run available after rejection 2026-12-06-15-55
+            assert!(persisted.finished_at_unix_ms.is_none()); // iws-agent avoid recording a finish timestamp on rejection 2026-12-06-15-55
+            assert!(persisted.session_id.is_none()); // iws-agent avoid persisting malformed session identity 2026-12-06-15-55
+        } // iws-agent finish invalid session ID state-preservation checks 2026-12-06-15-55
+
+        let session_id = "s".repeat(SESSION_ID_LIMIT); // iws-agent construct the exact inclusive history-ID boundary 2026-12-06-15-55
+        let finished = store // iws-agent exercise acceptance at the supported maximum 2026-12-06-15-55
+            .finish_run( // iws-agent complete the same run using a valid boundary ID 2026-12-06-15-55
+                record.id, // iws-agent target the existing automation 2026-12-06-15-55
+                run.id, // iws-agent settle the still-running run 2026-12-06-15-55
+                AutomationRunStatus::Completed, // iws-agent preserve the requested terminal status 2026-12-06-15-55
+                Some(session_id.clone()), // iws-agent attach the exactly bounded session reference 2026-12-06-15-55
+                None, // iws-agent omit unrelated summary data 2026-12-06-15-55
+            ) // iws-agent finish the valid boundary request 2026-12-06-15-55
+            .await // iws-agent await the persisted terminal record 2026-12-06-15-55
+            .unwrap(); // iws-agent require acceptance of the inclusive maximum 2026-12-06-15-55
+        assert_eq!(finished.status, AutomationRunStatus::Completed); // iws-agent preserve successful finalization behavior 2026-12-06-15-55
+        assert_eq!(finished.session_id.as_deref(), Some(session_id.as_str())); // iws-agent retain the valid boundary identity 2026-12-06-15-55
+    } // iws-agent finish session identity validation regression 2026-12-06-15-55
 
     #[tokio::test]
     async fn folder_selection_is_workspace_relative_and_skips_private_directories() {
