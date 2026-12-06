@@ -200,8 +200,8 @@ impl AutomationStore {
         automation_id: String,
         project_id: String,
     ) -> Result<Automation, AutomationError> {
-        if project_id.is_empty() || project_id.len() > 128 {
-            return Err(AutomationError::Invalid);
+        if !valid_session_id(&project_id) { // iws-agent enforce the chat-history ID contract for project references 2026-12-06-16-57
+            return Err(AutomationError::Invalid); // iws-agent reject malformed project IDs before accessing persisted state 2026-12-06-16-57
         }
         self.access(
             move |records| {
@@ -1521,6 +1521,33 @@ mod tests {
         assert_eq!(finished.status, AutomationRunStatus::Completed); // iws-agent preserve successful finalization behavior 2026-12-06-15-55
         assert_eq!(finished.session_id.as_deref(), Some(session_id.as_str())); // iws-agent retain the valid boundary identity 2026-12-06-15-55
     } // iws-agent finish session identity validation regression 2026-12-06-15-55
+
+    #[tokio::test] // iws-agent reject malformed project references before persistence 2026-12-06-16-57
+    async fn automation_project_id_rejects_invalid_history_ids_without_mutation() { // iws-agent preserve the project identity contract 2026-12-06-16-57
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate project identity persistence checks 2026-12-06-16-57
+        let store = AutomationStore::new(directory.path().join("automations.json")) // iws-agent exercise the public automation store path 2026-12-06-16-57
+            .with_workspace_root(directory.path().into()); // iws-agent provide the workspace required by automation input 2026-12-06-16-57
+        let record = store.save(None, input("Project identity")).await.unwrap(); // iws-agent create a valid record before testing project references 2026-12-06-16-57
+        let invalid_ids = [ // iws-agent cover the chat-history identifier shape and size contract 2026-12-06-16-57
+            String::new(), // iws-agent reject empty project references 2026-12-06-16-57
+            "project with space".to_owned(), // iws-agent reject characters outside the history ID alphabet 2026-12-06-16-57
+            "project\nid".to_owned(), // iws-agent reject control-bearing project references 2026-12-06-16-57
+            "project/id".to_owned(), // iws-agent reject path separators in opaque history IDs 2026-12-06-16-57
+            "x".repeat(SESSION_ID_LIMIT + 1), // iws-agent reject references one byte beyond the shared maximum 2026-12-06-16-57
+        ]; // iws-agent finish malformed project ID cases 2026-12-06-16-57
+
+        for project_id in invalid_ids { // iws-agent verify each malformed identity is rejected before mutation 2026-12-06-16-57
+            assert!(matches!( // iws-agent require a typed invalid-input result 2026-12-06-16-57
+                store.set_project_id(record.id.clone(), project_id).await, // iws-agent attempt to persist one malformed project reference 2026-12-06-16-57
+                Err(AutomationError::Invalid) // iws-agent preserve the established invalid-input error 2026-12-06-16-57
+            )); // iws-agent assert invalid references do not update the automation 2026-12-06-16-57
+            assert_eq!(store.list().await.unwrap()[0].project_id, None); // iws-agent keep the stored project reference unchanged after rejection 2026-12-06-16-57
+        } // iws-agent finish invalid project ID state-preservation checks 2026-12-06-16-57
+
+        let boundary_id = "p".repeat(SESSION_ID_LIMIT); // iws-agent construct the exact inclusive history-ID boundary 2026-12-06-16-57
+        let updated = store.set_project_id(record.id, boundary_id.clone()).await.unwrap(); // iws-agent preserve acceptance of a valid boundary ID 2026-12-06-16-57
+        assert_eq!(updated.project_id.as_deref(), Some(boundary_id.as_str())); // iws-agent retain the exact accepted project reference 2026-12-06-16-57
+    } // iws-agent finish project identity validation regression 2026-12-06-16-57
 
     #[tokio::test]
     async fn folder_selection_is_workspace_relative_and_skips_private_directories() {
