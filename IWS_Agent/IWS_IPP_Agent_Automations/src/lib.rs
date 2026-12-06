@@ -147,6 +147,7 @@ impl AutomationStore {
                 } else {
                     read(&legacy)?
                 };
+                validate_record_count(&records)?; // iws-agent reject oversized migration input before publishing files 2026-12-06-01-09
                 for (rank, record) in records.iter().enumerate() {
                     let file = automation_path(&database_directory, &record.id)?;
                     let content = automation_bytes(std::slice::from_ref(record))?;
@@ -460,6 +461,14 @@ fn storage_error<Error>(_: Error) -> AutomationError {
     AutomationError::Unavailable
 }
 
+fn validate_record_count(records: &[Automation]) -> Result<(), AutomationError> { // iws-agent enforce the existing stored automation cap 2026-12-06-01-09
+    if records.len() > RECORD_LIMIT { // iws-agent identify oversized persisted collections 2026-12-06-01-09
+        Err(AutomationError::Unavailable) // iws-agent report excess stored data as unavailable 2026-12-06-01-09
+    } else { // iws-agent keep valid collections available 2026-12-06-01-09
+        Ok(()) // iws-agent preserve the inclusive exact-limit boundary 2026-12-06-01-09
+    } // iws-agent finish stored record count validation 2026-12-06-01-09
+} // iws-agent finish shared record-count guard 2026-12-06-01-09
+
 fn automation_path(directory: &Path, id: &str) -> Result<PathBuf, AutomationError> {
     if id.is_empty() || id.len() > 128 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
         return Err(AutomationError::Invalid);
@@ -502,6 +511,9 @@ fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut
     for entry in directory.read_dir().map_err(storage_error)? {
         let path = entry.map_err(storage_error)?.path();
         let Some(id) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("automation-")).and_then(|name| name.strip_suffix(".db")) else { continue };
+        if stored.len() >= RECORD_LIMIT { // iws-agent stop reading once persisted file records exceed the supported cap 2026-12-06-01-09
+            return Err(AutomationError::Unavailable); // iws-agent reject excess file-backed state explicitly 2026-12-06-01-09
+        } // iws-agent finish per-file count preflight 2026-12-06-01-09
         let (rank, record) = read_automation_file(&path)?;
         if record.id != id || automation_path(directory, id)? != path {
             return Err(AutomationError::Unavailable);
@@ -726,7 +738,9 @@ fn read(path: &Path) -> Result<Vec<Automation>, AutomationError> {
     if data.len() as u64 > SIZE_LIMIT {
         return Err(AutomationError::Unavailable);
     }
-    serde_json::from_slice(&data).map_err(|_| AutomationError::Unavailable)
+    let records: Vec<Automation> = serde_json::from_slice(&data).map_err(|_| AutomationError::Unavailable)?; // iws-agent decode only within the stored collection contract 2026-12-06-01-09
+    validate_record_count(&records)?; // iws-agent reject over-limit legacy data before callers receive it 2026-12-06-01-09
+    Ok(records) // iws-agent return the validated automation collection 2026-12-06-01-09
 }
 
 #[cfg(test)]
@@ -741,6 +755,74 @@ mod tests {
             ..AutomationInput::default()
         }
     }
+
+    fn stored_test_automation(id: String) -> Automation { // iws-agent build a bounded persisted-record fixture 2026-12-06-01-09
+        Automation { // iws-agent use the existing record contract in storage-bound tests 2026-12-06-01-09
+            id, // iws-agent preserve the unique fixture identifier 2026-12-06-01-09
+            input: input("Stored automation"), // iws-agent provide a valid bounded definition 2026-12-06-01-09
+            project_id: None, // iws-agent omit unrelated project state 2026-12-06-01-09
+            last_scheduled_date: None, // iws-agent omit unrelated schedule state 2026-12-06-01-09
+            run_history: Vec::new(), // iws-agent keep each fixture minimal 2026-12-06-01-09
+        } // iws-agent finish valid automation fixture 2026-12-06-01-09
+    } // iws-agent finish storage fixture helper 2026-12-06-01-09
+
+    #[tokio::test] // iws-agent verify the legacy JSON record-count boundary 2026-12-06-01-09
+    async fn legacy_automation_record_limit_is_enforced() { // iws-agent reject oversized persisted collections 2026-12-06-01-09
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate persisted JSON fixtures 2026-12-06-01-09
+        let path = directory.path().join("automations.json"); // iws-agent select the legacy store path 2026-12-06-01-09
+        let records = (0..=RECORD_LIMIT) // iws-agent prepare both sides of the existing record cap 2026-12-06-01-09
+            .map(|index| stored_test_automation(format!("legacy-{index}"))) // iws-agent keep all fixture IDs unique 2026-12-06-01-09
+            .collect::<Vec<_>>(); // iws-agent retain the bounded fixture set 2026-12-06-01-09
+        std::fs::write(&path, serde_json::to_vec(&records[..RECORD_LIMIT]).unwrap()).unwrap(); // iws-agent persist exactly the allowed number 2026-12-06-01-09
+        let store = AutomationStore::new(path.clone()); // iws-agent exercise the legacy read boundary 2026-12-06-01-09
+        assert_eq!(store.list().await.unwrap().len(), RECORD_LIMIT); // iws-agent preserve exact-limit collections 2026-12-06-01-09
+        std::fs::write(&path, serde_json::to_vec(&records).unwrap()).unwrap(); // iws-agent persist one record over the limit 2026-12-06-01-09
+        assert!(matches!(store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject oversized persisted state explicitly 2026-12-06-01-09
+    } // iws-agent finish legacy record-limit regression 2026-12-06-01-09
+
+    #[tokio::test] // iws-agent verify the per-file record-count boundary 2026-12-06-01-09
+    async fn individual_automation_file_record_limit_is_enforced() { // iws-agent cap file-backed collection loading 2026-12-06-01-09
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate per-record database fixtures 2026-12-06-01-09
+        let write_record = |rank: usize| { // iws-agent create one valid independently stored record 2026-12-06-01-09
+            let id = format!("file-{rank}"); // iws-agent use a bounded filesystem-safe identifier 2026-12-06-01-09
+            let record = stored_test_automation(id.clone()); // iws-agent build a valid record value 2026-12-06-01-09
+            let path = automation_path(directory.path(), &id).unwrap(); // iws-agent resolve the canonical fixture filename 2026-12-06-01-09
+            let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize one record within the size cap 2026-12-06-01-09
+            write_new_automation(directory.path(), &path, i64::try_from(rank).unwrap(), &content).unwrap(); // iws-agent persist its rank and record atomically 2026-12-06-01-09
+        }; // iws-agent finish per-record fixture writer 2026-12-06-01-09
+        for rank in 0..RECORD_LIMIT { // iws-agent create the exact accepted collection size 2026-12-06-01-09
+            write_record(rank); // iws-agent persist each bounded record 2026-12-06-01-09
+        } // iws-agent finish exact-limit file fixtures 2026-12-06-01-09
+        let store = AutomationStore { // iws-agent exercise the production per-file reader 2026-12-06-01-09
+            path: directory.path().to_path_buf(), // iws-agent point storage at the temporary directory 2026-12-06-01-09
+            individual_files: true, // iws-agent select independent automation files 2026-12-06-01-09
+            workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-06-01-09
+            lock: Default::default(), // iws-agent provide isolated operation synchronization 2026-12-06-01-09
+        }; // iws-agent finish test store construction 2026-12-06-01-09
+        assert_eq!(store.list().await.unwrap().len(), RECORD_LIMIT); // iws-agent preserve exact-limit file collections 2026-12-06-01-09
+        write_record(RECORD_LIMIT); // iws-agent add the first disallowed persisted record 2026-12-06-01-09
+        assert!(matches!(store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject oversized file collections 2026-12-06-01-09
+    } // iws-agent finish per-file record-limit regression 2026-12-06-01-09
+
+    #[tokio::test] // iws-agent verify shared-SQLite migration preflight 2026-12-06-01-09
+    async fn sqlite_automation_migration_rejects_oversized_record_sets_before_writing_files() { // iws-agent prevent partial migration of excess records 2026-12-06-01-09
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the migration database and files 2026-12-06-01-09
+        let database_path = directory.path().join("projects_and_automations.db"); // iws-agent select the shared source database 2026-12-06-01-09
+        let legacy_path = directory.path().join("automations.json"); // iws-agent provide the unused legacy source path 2026-12-06-01-09
+        let records = (0..=RECORD_LIMIT) // iws-agent prepare one more record than the supported cap 2026-12-06-01-09
+            .map(|index| stored_test_automation(format!("sqlite-{index}"))) // iws-agent use unique valid record identities 2026-12-06-01-09
+            .collect::<Vec<_>>(); // iws-agent retain the oversized migration input 2026-12-06-01-09
+        let shared = Connection::open(&database_path).unwrap(); // iws-agent create a temporary shared-store fixture 2026-12-06-01-09
+        shared.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent reproduce the supported SQLite source schema 2026-12-06-01-09
+        shared.execute("INSERT INTO automation_state VALUES (1, ?1)", [serde_json::to_vec(&records).unwrap()]).unwrap(); // iws-agent store an over-limit collection in the source row 2026-12-06-01-09
+        drop(shared); // iws-agent close the source before migration opens it 2026-12-06-01-09
+        assert!(matches!(AutomationStore::open_sqlite(database_path, legacy_path).await, Err(AutomationError::Unavailable))); // iws-agent reject the collection before migration completes 2026-12-06-01-09
+        let migrated_files = directory.path().read_dir().unwrap() // iws-agent inspect whether migration published per-record files 2026-12-06-01-09
+            .filter_map(Result::ok) // iws-agent ignore only unreadable fixture entries 2026-12-06-01-09
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("automation-")) // iws-agent count only migrated automation files 2026-12-06-01-09
+            .count(); // iws-agent finish migration artifact count 2026-12-06-01-09
+        assert_eq!(migrated_files, 0); // iws-agent require rejection before partial file publication 2026-12-06-01-09
+    } // iws-agent finish SQLite migration record-limit regression 2026-12-06-01-09
 
     #[tokio::test]
     async fn saves_edits_and_removes_saved_tasks_across_reopen() {
