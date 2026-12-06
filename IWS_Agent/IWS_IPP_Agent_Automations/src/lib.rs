@@ -232,10 +232,15 @@ impl AutomationStore {
                             && !has_running_run(record)
                     })
                     .min_by(|left, right| left.input.schedule_time.cmp(&right.input.schedule_time));
-                Ok(due.map(|record| {
-                    record.last_scheduled_date = Some(local_date);
-                    reserve_run(record)
-                }))
+                let claimed = match due { // iws-agent timestamp only a selected daily automation claim 2026-12-05-23-52
+                    Some(record) => { // iws-agent keep no-op daily checks independent of clock availability 2026-12-05-23-52
+                        let started_at = now_unix_ms()?; // iws-agent reject invalid timestamps before reserving a scheduled run 2026-12-05-23-52
+                        record.last_scheduled_date = Some(local_date); // iws-agent publish the schedule date only with a valid run time 2026-12-05-23-52
+                        Some(reserve_run(record, started_at)) // iws-agent store the checked timestamp in the reserved run 2026-12-05-23-52
+                    } // iws-agent finish due automation reservation 2026-12-05-23-52
+                    None => None, // iws-agent preserve the no-due-automation result 2026-12-05-23-52
+                }; // iws-agent complete daily claim selection 2026-12-05-23-52
+                Ok(claimed) // iws-agent return the optional run after timestamp preflight 2026-12-05-23-52
             },
             true,
         )
@@ -255,7 +260,8 @@ impl AutomationStore {
                 if has_running_run(record) {
                     return Err(AutomationError::Conflict);
                 }
-                Ok(reserve_run(record))
+                let started_at = now_unix_ms()?; // iws-agent reject invalid timestamps before reserving a manual run 2026-12-05-23-52
+                Ok(reserve_run(record, started_at)) // iws-agent store the checked timestamp in the reserved run 2026-12-05-23-52
             },
             true,
         )
@@ -287,7 +293,8 @@ impl AutomationStore {
                 if run.status != AutomationRunStatus::Running {
                     return Err(AutomationError::Invalid);
                 }
-                run.finished_at_unix_ms = Some(now_unix_ms());
+                let finished_at = now_unix_ms()?; // iws-agent reject invalid timestamps before settling a run 2026-12-05-23-52
+                run.finished_at_unix_ms = Some(finished_at); // iws-agent persist only a checked run finish time 2026-12-05-23-52
                 run.status = status;
                 run.session_id = session_id;
                 run.summary = summary.map(|value| value.chars().take(512).collect());
@@ -301,7 +308,14 @@ impl AutomationStore {
     pub async fn recover_interrupted_runs(&self) -> Result<(), AutomationError> {
         self.access(
             |records| {
-                let finished_at = now_unix_ms();
+                let Some(finished_at) = records // iws-agent avoid clock failure when no interrupted run needs a timestamp 2026-12-05-23-52
+                    .iter() // iws-agent inspect run records without mutating them 2026-12-05-23-52
+                    .any(has_running_run) // iws-agent request a clock value only when a running record exists 2026-12-05-23-52
+                    .then(now_unix_ms) // iws-agent capture a checked timestamp for recovery 2026-12-05-23-52
+                    .transpose()? // iws-agent propagate clock and timestamp range failures 2026-12-05-23-52
+                else { // iws-agent preserve successful no-op recovery behavior 2026-12-05-23-52
+                    return Ok(()); // iws-agent leave records unchanged when nothing is interrupted 2026-12-05-23-52
+                }; // iws-agent finish conditional recovery timestamp selection 2026-12-05-23-52
                 for record in records {
                     for run in &mut record.run_history {
                         if run.status == AutomationRunStatus::Running {
@@ -533,10 +547,10 @@ fn has_running_run(record: &Automation) -> bool {
     record.run_history.iter().any(|run| run.status == AutomationRunStatus::Running)
 }
 
-fn reserve_run(record: &mut Automation) -> (Automation, AutomationRun) {
+fn reserve_run(record: &mut Automation, started_at_unix_ms: u64) -> (Automation, AutomationRun) { // iws-agent require a checked timestamp before mutating run history 2026-12-05-23-52
     let run = AutomationRun {
         id: uuid::Uuid::new_v4().to_string(),
-        started_at_unix_ms: now_unix_ms(),
+        started_at_unix_ms, // iws-agent preserve the timestamp validated before reservation 2026-12-05-23-52
         finished_at_unix_ms: None,
         status: AutomationRunStatus::Running,
         session_id: None,
@@ -684,12 +698,20 @@ fn discover_folders(root: &Path) -> Result<Vec<String>, AutomationError> {
     Ok(folders)
 }
 
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
-        .unwrap_or_default()
-}
+fn now_unix_ms() -> Result<u64, AutomationError> { // iws-agent propagate unavailable or unrepresentable system timestamps 2026-12-05-23-52
+    system_time_unix_ms(SystemTime::now()) // iws-agent share checked timestamp conversion across run lifecycle operations 2026-12-05-23-52
+} // iws-agent finish checked current-time conversion 2026-12-05-23-52
+
+fn system_time_unix_ms(value: SystemTime) -> Result<u64, AutomationError> { // iws-agent reject pre-epoch system clocks explicitly 2026-12-05-23-52
+    let duration = value // iws-agent convert the supplied system time without silently defaulting 2026-12-05-23-52
+        .duration_since(UNIX_EPOCH) // iws-agent reject system times before the Unix epoch 2026-12-05-23-52
+        .map_err(|_| AutomationError::Unavailable)?; // iws-agent map pre-epoch time to the established storage failure 2026-12-05-23-52
+    unix_duration_ms(duration) // iws-agent reject overflowing millisecond timestamps with the same typed error 2026-12-05-23-52
+} // iws-agent finish system-time timestamp conversion 2026-12-05-23-52
+
+fn unix_duration_ms(duration: std::time::Duration) -> Result<u64, AutomationError> { // iws-agent validate the persisted u64 millisecond range 2026-12-05-23-52
+    u64::try_from(duration.as_millis()).map_err(|_| AutomationError::Unavailable) // iws-agent reject lossy timestamp narrowing 2026-12-05-23-52
+} // iws-agent finish bounded Unix-millisecond conversion 2026-12-05-23-52
 
 fn read(path: &Path) -> Result<Vec<Automation>, AutomationError> {
     let file = match std::fs::File::open(path) {
@@ -911,4 +933,22 @@ mod tests {
             Some("Interrupted by application shutdown")
         );
     }
+
+    #[test] // iws-agent reproduce pre-epoch automation timestamp fallback 2026-12-05-23-52
+    fn pre_epoch_automation_time_is_not_silently_recorded_as_unix_epoch() { // iws-agent detect pre-epoch timestamp aliasing 2026-12-05-23-52
+        let before_epoch = UNIX_EPOCH // iws-agent construct a deterministic pre-epoch clock value 2026-12-05-23-52
+            .checked_sub(std::time::Duration::from_millis(1)) // iws-agent use a one-millisecond boundary case 2026-12-05-23-52
+            .expect("pre-epoch system time is representable"); // iws-agent require the deterministic test clock 2026-12-05-23-52
+        assert_eq!(system_time_unix_ms(before_epoch), Err(AutomationError::Unavailable)); // iws-agent require invalid time to remain a typed failure 2026-12-05-23-52
+    } // iws-agent finish timestamp regression 2026-12-05-23-52
+
+    #[test] // iws-agent cover the persisted automation timestamp range 2026-12-05-23-52
+    fn automation_timestamp_rejects_millisecond_overflow() { // iws-agent test exact and excessive millisecond bounds 2026-12-05-23-52
+        let maximum = std::time::Duration::from_millis(u64::MAX); // iws-agent construct the largest representable result 2026-12-05-23-52
+        assert_eq!(unix_duration_ms(maximum), Ok(u64::MAX)); // iws-agent preserve the exact inclusive u64 boundary 2026-12-05-23-52
+        let overflow = maximum // iws-agent derive one millisecond beyond the persisted range 2026-12-05-23-52
+            .checked_add(std::time::Duration::from_millis(1)) // iws-agent avoid arithmetic overflow in the test fixture 2026-12-05-23-52
+            .expect("one millisecond beyond u64 milliseconds is representable as a Duration"); // iws-agent verify the local fixture is representable 2026-12-05-23-52
+        assert_eq!(unix_duration_ms(overflow), Err(AutomationError::Unavailable)); // iws-agent reject the first unrepresentable timestamp 2026-12-05-23-52
+    } // iws-agent finish timestamp range regression 2026-12-05-23-52
 }
