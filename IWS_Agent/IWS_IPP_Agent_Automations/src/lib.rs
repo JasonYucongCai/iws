@@ -161,6 +161,7 @@ impl AutomationStore {
                     read(&legacy)?
                 };
                 validate_record_count(&records)?; // iws-agent reject oversized migration input before publishing files 2026-12-06-01-09
+                validate_run_history_limit(&records)?; // iws-agent enforce the existing history cap before migration publication 2026-12-06-06-01
                 for (rank, record) in records.iter().enumerate() {
                     let file = automation_path(&database_directory, &record.id)?;
                     let content = automation_bytes(std::slice::from_ref(record))?;
@@ -482,6 +483,17 @@ fn validate_record_count(records: &[Automation]) -> Result<(), AutomationError> 
     } // iws-agent finish stored record count validation 2026-12-06-01-09
 } // iws-agent finish shared record-count guard 2026-12-06-01-09
 
+fn validate_run_history_limit(records: &[Automation]) -> Result<(), AutomationError> { // iws-agent enforce the run-history cap on persisted automation data 2026-12-06-06-01
+    if records // iws-agent inspect all records before returning or importing them 2026-12-06-06-01
+        .iter() // iws-agent check each automation's retained run history 2026-12-06-06-01
+        .any(|record| record.run_history.len() > RUN_HISTORY_LIMIT) // iws-agent reject histories beyond the write-time retention bound 2026-12-06-06-01
+    { // iws-agent begin over-limit persisted history handling 2026-12-06-06-01
+        Err(AutomationError::Unavailable) // iws-agent report invalid stored state explicitly 2026-12-06-06-01
+    } else { // iws-agent retain histories at or below the supported bound 2026-12-06-06-01
+        Ok(()) // iws-agent preserve the inclusive exact-limit boundary 2026-12-06-06-01
+    } // iws-agent finish stored run-history validation 2026-12-06-06-01
+} // iws-agent finish shared run-history guard 2026-12-06-06-01
+
 fn automation_path(directory: &Path, id: &str) -> Result<PathBuf, AutomationError> {
     if id.is_empty() || id.len() > 128 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
         return Err(AutomationError::Invalid);
@@ -499,6 +511,7 @@ fn read_automation_file(path: &Path) -> Result<(i64, Automation), AutomationErro
         [SIZE_LIMIT as i64], |row| Ok((row.get(0)?, row.get(1)?)),
     ).map_err(storage_error)?;
     let mut records = serde_json::from_slice::<Vec<Automation>>(&bytes).map_err(storage_error)?;
+    validate_run_history_limit(&records)?; // iws-agent bound persisted history in every individual automation file 2026-12-06-06-01
     match records.len() {
         1 => Ok((rank, records.remove(0))),
         _ => Err(AutomationError::Unavailable),
@@ -770,6 +783,7 @@ fn read(path: &Path) -> Result<Vec<Automation>, AutomationError> {
     }
     let records: Vec<Automation> = serde_json::from_slice(&data).map_err(|_| AutomationError::Unavailable)?; // iws-agent decode only within the stored collection contract 2026-12-06-01-09
     validate_record_count(&records)?; // iws-agent reject over-limit legacy data before callers receive it 2026-12-06-01-09
+    validate_run_history_limit(&records)?; // iws-agent bound each legacy automation history before returning it 2026-12-06-06-01
     Ok(records) // iws-agent return the validated automation collection 2026-12-06-01-09
 }
 
@@ -796,6 +810,24 @@ mod tests {
         } // iws-agent finish valid automation fixture 2026-12-06-01-09
     } // iws-agent finish storage fixture helper 2026-12-06-01-09
 
+    fn automation_with_run_history(count: usize) -> Automation { // iws-agent build a bounded persisted run-history fixture 2026-12-06-05-59
+        let mut record = stored_test_automation("history-limit".into()); // iws-agent keep the automation identity valid 2026-12-06-05-59
+        record.run_history = (0..count) // iws-agent construct histories at and beyond the retention boundary 2026-12-06-05-59
+            .map(|index| { // iws-agent create one completed run per fixture index 2026-12-06-05-59
+                let timestamp = u64::try_from(index).expect("small fixture index"); // iws-agent keep test timestamps representable 2026-12-06-05-59
+                AutomationRun { // iws-agent use a structurally complete persisted run 2026-12-06-05-59
+                    id: format!("run-{index}"), // iws-agent keep each run identity distinct 2026-12-06-05-59
+                    started_at_unix_ms: timestamp, // iws-agent set a bounded run start time 2026-12-06-05-59
+                    finished_at_unix_ms: Some(timestamp), // iws-agent complete each fixture run at its start time 2026-12-06-05-59
+                    status: AutomationRunStatus::Completed, // iws-agent make the retained history terminal 2026-12-06-05-59
+                    session_id: None, // iws-agent omit unrelated session metadata 2026-12-06-05-59
+                    summary: None, // iws-agent omit unrelated run summaries 2026-12-06-05-59
+                } // iws-agent finish one run-history fixture 2026-12-06-05-59
+            }) // iws-agent finish bounded run generation 2026-12-06-05-59
+            .collect(); // iws-agent retain the complete fixture history 2026-12-06-05-59
+        record // iws-agent return the persisted automation fixture 2026-12-06-05-59
+    } // iws-agent finish run-history fixture helper 2026-12-06-05-59
+
     #[tokio::test] // iws-agent verify the legacy JSON record-count boundary 2026-12-06-01-09
     async fn legacy_automation_record_limit_is_enforced() { // iws-agent reject oversized persisted collections 2026-12-06-01-09
         let directory = tempfile::tempdir().unwrap(); // iws-agent isolate persisted JSON fixtures 2026-12-06-01-09
@@ -809,6 +841,19 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&records).unwrap()).unwrap(); // iws-agent persist one record over the limit 2026-12-06-01-09
         assert!(matches!(store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject oversized persisted state explicitly 2026-12-06-01-09
     } // iws-agent finish legacy record-limit regression 2026-12-06-01-09
+
+    #[tokio::test] // iws-agent verify the legacy run-history retention boundary 2026-12-06-05-59
+    async fn legacy_automation_run_history_limit_is_enforced() { // iws-agent reject persisted histories above the existing cap 2026-12-06-05-59
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate persisted run-history fixtures 2026-12-06-05-59
+        let path = directory.path().join("automations.json"); // iws-agent select the legacy JSON store path 2026-12-06-05-59
+        let store = AutomationStore::new(path.clone()); // iws-agent exercise the production legacy reader 2026-12-06-05-59
+        let exact = automation_with_run_history(RUN_HISTORY_LIMIT); // iws-agent preserve the inclusive exact-history boundary 2026-12-06-05-59
+        std::fs::write(&path, serde_json::to_vec(&[exact]).unwrap()).unwrap(); // iws-agent persist exactly the allowed run count 2026-12-06-05-59
+        assert_eq!(store.list().await.unwrap()[0].run_history.len(), RUN_HISTORY_LIMIT); // iws-agent accept the existing retention maximum 2026-12-06-05-59
+        let oversized = automation_with_run_history(RUN_HISTORY_LIMIT + 1); // iws-agent prepare the first disallowed history size 2026-12-06-05-59
+        std::fs::write(&path, serde_json::to_vec(&[oversized]).unwrap()).unwrap(); // iws-agent persist one run beyond the cap 2026-12-06-05-59
+        assert!(matches!(store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject over-limit legacy history explicitly 2026-12-06-05-59
+    } // iws-agent finish legacy run-history retention regression 2026-12-06-05-59
 
     #[tokio::test] // iws-agent verify the per-file record-count boundary 2026-12-06-01-09
     async fn individual_automation_file_record_limit_is_enforced() { // iws-agent cap file-backed collection loading 2026-12-06-01-09
@@ -834,6 +879,29 @@ mod tests {
         assert!(matches!(store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject oversized file collections 2026-12-06-01-09
     } // iws-agent finish per-file record-limit regression 2026-12-06-01-09
 
+    #[tokio::test] // iws-agent verify per-file run-history retention on read 2026-12-06-05-59
+    async fn individual_automation_file_run_history_limit_is_enforced() { // iws-agent reject over-limit file-backed histories 2026-12-06-05-59
+        for (history_size, accepted) in [(RUN_HISTORY_LIMIT, true), (RUN_HISTORY_LIMIT + 1, false)] { // iws-agent check exact and excessive stored histories 2026-12-06-05-59
+            let directory = tempfile::tempdir().unwrap(); // iws-agent isolate each per-file boundary case 2026-12-06-05-59
+            let record = automation_with_run_history(history_size); // iws-agent prepare one record with the selected history size 2026-12-06-05-59
+            let path = automation_path(directory.path(), &record.id).unwrap(); // iws-agent resolve its canonical storage filename 2026-12-06-05-59
+            let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize the bounded record fixture 2026-12-06-05-59
+            write_new_automation(directory.path(), &path, 0, &content).unwrap(); // iws-agent persist a valid per-automation SQLite record 2026-12-06-05-59
+            let store = AutomationStore { // iws-agent use the production file-backed access path 2026-12-06-05-59
+                path: directory.path().to_path_buf(), // iws-agent point to the temporary automation directory 2026-12-06-05-59
+                individual_files: true, // iws-agent select per-automation SQLite files 2026-12-06-05-59
+                workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-06-05-59
+                lock: Default::default(), // iws-agent isolate fixture operation synchronization 2026-12-06-05-59
+            }; // iws-agent finish file-backed store setup 2026-12-06-05-59
+            let listed = store.list().await; // iws-agent exercise persisted history validation 2026-12-06-05-59
+            if accepted { // iws-agent preserve the exact inclusive history boundary 2026-12-06-05-59
+                assert_eq!(listed.unwrap()[0].run_history.len(), RUN_HISTORY_LIMIT); // iws-agent return histories at the configured maximum 2026-12-06-05-59
+            } else { // iws-agent fail closed for an excessive persisted history 2026-12-06-05-59
+                assert!(matches!(listed, Err(AutomationError::Unavailable))); // iws-agent report invalid stored state explicitly 2026-12-06-05-59
+            } // iws-agent finish selected file-history boundary check 2026-12-06-05-59
+        } // iws-agent finish exact and over-limit per-file cases 2026-12-06-05-59
+    } // iws-agent finish file-backed run-history retention regression 2026-12-06-05-59
+
     #[tokio::test] // iws-agent verify shared-SQLite migration preflight 2026-12-06-01-09
     async fn sqlite_automation_migration_rejects_oversized_record_sets_before_writing_files() { // iws-agent prevent partial migration of excess records 2026-12-06-01-09
         let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the migration database and files 2026-12-06-01-09
@@ -853,6 +921,32 @@ mod tests {
             .count(); // iws-agent finish migration artifact count 2026-12-06-01-09
         assert_eq!(migrated_files, 0); // iws-agent require rejection before partial file publication 2026-12-06-01-09
     } // iws-agent finish SQLite migration record-limit regression 2026-12-06-01-09
+
+    #[tokio::test] // iws-agent verify shared-SQLite run-history retention preflight 2026-12-06-05-59
+    async fn sqlite_automation_migration_enforces_run_history_limit_before_writing_files() { // iws-agent reject oversized histories before migration publication 2026-12-06-05-59
+        for (history_size, accepted) in [(RUN_HISTORY_LIMIT, true), (RUN_HISTORY_LIMIT + 1, false)] { // iws-agent check exact and excessive migration histories 2026-12-06-05-59
+            let directory = tempfile::tempdir().unwrap(); // iws-agent isolate each SQLite history migration case 2026-12-06-05-59
+            let database_path = directory.path().join("projects_and_automations.db"); // iws-agent select a temporary shared source database 2026-12-06-05-59
+            let legacy_path = directory.path().join("automations.json"); // iws-agent keep the legacy fallback path available 2026-12-06-05-59
+            let record = automation_with_run_history(history_size); // iws-agent prepare a source record at the selected boundary 2026-12-06-05-59
+            let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize the bounded snapshot record 2026-12-06-05-59
+            let shared = Connection::open(&database_path).unwrap(); // iws-agent create an isolated shared SQLite source 2026-12-06-05-59
+            shared.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent declare the supported snapshot table 2026-12-06-05-59
+            shared.execute("INSERT INTO automation_state VALUES (1, ?1)", [content]).unwrap(); // iws-agent persist the boundary-sized history snapshot 2026-12-06-05-59
+            drop(shared); // iws-agent close the source database before migration 2026-12-06-05-59
+            let migrated = AutomationStore::open_sqlite(database_path, legacy_path).await; // iws-agent exercise the production import path 2026-12-06-05-59
+            if accepted { // iws-agent retain exact-limit history during import 2026-12-06-05-59
+                assert_eq!(migrated.unwrap().list().await.unwrap()[0].run_history.len(), RUN_HISTORY_LIMIT); // iws-agent expose the exact allowed history count 2026-12-06-05-59
+            } else { // iws-agent reject an over-limit history before publishing files 2026-12-06-05-59
+                assert!(matches!(migrated, Err(AutomationError::Unavailable))); // iws-agent surface invalid persisted history as unavailable 2026-12-06-05-59
+                let migrated_files = directory.path().read_dir().unwrap() // iws-agent inspect migration artifacts after rejection 2026-12-06-05-59
+                    .filter_map(Result::ok) // iws-agent ignore only unreadable fixture entries 2026-12-06-05-59
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with("automation-")) // iws-agent select only published automation files 2026-12-06-05-59
+                    .count(); // iws-agent finish the migration artifact count 2026-12-06-05-59
+                assert_eq!(migrated_files, 0); // iws-agent require validation before partial publication 2026-12-06-05-59
+            } // iws-agent finish selected SQLite history boundary assertion 2026-12-06-05-59
+        } // iws-agent finish exact and over-limit migration cases 2026-12-06-05-59
+    } // iws-agent finish SQLite run-history retention regression 2026-12-06-05-59
 
     #[tokio::test] // iws-agent verify the shared SQLite snapshot byte boundary 2026-12-06-02-48
     async fn sqlite_automation_migration_bounds_snapshot_bytes_before_deserialization() { // iws-agent reject oversized migration BLOBs before loading them 2026-12-06-02-48
