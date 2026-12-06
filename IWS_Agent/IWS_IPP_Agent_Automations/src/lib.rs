@@ -101,6 +101,7 @@ const FOLDER_DEPTH_LIMIT: usize = 4;
 const FOLDER_ENTRY_LIMIT: usize = 10_000;
 const FOLDER_RESULT_LIMIT: usize = 256;
 const RUN_HISTORY_LIMIT: usize = 50;
+const DELETED_AUTOMATION_RECORD: &[u8] = b"__iws_automation_deleted_v1__"; // iws-agent distinguish pending deletion cleanup from a live record 2026-12-06-10-21
 const BLOCKED_FOLDER_NAMES: [&str; 5] = [".git", ".ssh", "target", "node_modules", ".venv"];
 
 pub struct AutomationStore {
@@ -167,7 +168,9 @@ impl AutomationStore {
                     let content = automation_bytes(std::slice::from_ref(record))?;
                     let rank = rank as i64;
                     if file.exists() {
-                        let (existing_rank, existing, _) = read_automation_file(&file)?; // iws-agent retain the original bytes for later compare-and-set writes 2026-12-06-08-05
+                        let Some((existing_rank, existing, _)) = read_automation_file(&file)? else { // iws-agent avoid treating a deleted migration record as an existing live record 2026-12-06-10-21
+                            return Err(AutomationError::Conflict); // iws-agent prevent migration from restoring a tombstoned record 2026-12-06-10-21
+                        }; // iws-agent finish existing migration-record lookup 2026-12-06-10-21
                         if existing_rank != rank || automation_bytes(&[existing])? != content {
                             return Err(AutomationError::Conflict);
                         }
@@ -501,7 +504,7 @@ fn automation_path(directory: &Path, id: &str) -> Result<PathBuf, AutomationErro
     Ok(directory.join(format!("automation-{id}.db")))
 }
 
-fn read_automation_file(path: &Path) -> Result<(i64, Automation, Vec<u8>), AutomationError> { // iws-agent retain the exact persisted snapshot for conditional updates 2026-12-06-08-05
+fn read_automation_file(path: &Path) -> Result<Option<(i64, Automation, Vec<u8>)>, AutomationError> { // iws-agent retain live snapshots and recognize interrupted deletion cleanup 2026-12-06-10-21
     if !path.symlink_metadata().map_err(storage_error)?.is_file() {
         return Err(AutomationError::Unavailable);
     }
@@ -510,13 +513,30 @@ fn read_automation_file(path: &Path) -> Result<(i64, Automation, Vec<u8>), Autom
         "SELECT sort_order, record_json FROM automation WHERE singleton = 1 AND length(record_json) <= ?1",
         [SIZE_LIMIT as i64], |row| Ok((row.get(0)?, row.get(1)?)),
     ).map_err(storage_error)?;
+    if bytes.as_slice() == DELETED_AUTOMATION_RECORD { // iws-agent distinguish a committed tombstone from serialized automation data 2026-12-06-10-21
+        return Ok(None); // iws-agent let directory access finish interrupted file cleanup 2026-12-06-10-21
+    } // iws-agent finish tombstone recognition 2026-12-06-10-21
     let mut records = serde_json::from_slice::<Vec<Automation>>(&bytes).map_err(storage_error)?;
     validate_run_history_limit(&records)?; // iws-agent bound persisted history in every individual automation file 2026-12-06-06-01
     match records.len() {
-        1 => Ok((rank, records.remove(0), bytes)), // iws-agent return the stored bytes as the compare-and-set version 2026-12-06-08-05
+        1 => Ok(Some((rank, records.remove(0), bytes))), // iws-agent return the stored bytes as the compare-and-set version 2026-12-06-10-21
         _ => Err(AutomationError::Unavailable),
     }
 }
+
+fn open_automation_write_connection(path: &Path) -> Result<Connection, AutomationError> { // iws-agent share missing-file conflict handling and writer timeout 2026-12-06-10-21
+    let connection = match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE) { // iws-agent avoid creating a missing database during a write 2026-12-06-10-21
+        Ok(connection) => connection, // iws-agent retain the existing automation database connection 2026-12-06-10-21
+        Err(error) => { // iws-agent distinguish a stale deleted snapshot from other storage failures 2026-12-06-10-21
+            if matches!(path.symlink_metadata(), Err(metadata) if metadata.kind() == std::io::ErrorKind::NotFound) { // iws-agent classify concurrent file removal as a conflict 2026-12-06-10-21
+                return Err(AutomationError::Conflict); // iws-agent report stale writers consistently after deletion 2026-12-06-10-21
+            } // iws-agent finish missing-file conflict check 2026-12-06-10-21
+            return Err(storage_error(error)); // iws-agent preserve explicit unavailable errors for other open failures 2026-12-06-10-21
+        } // iws-agent finish existing-database open handling 2026-12-06-10-21
+    }; // iws-agent finish no-create write connection setup 2026-12-06-10-21
+    connection.busy_timeout(std::time::Duration::from_secs(5)).map_err(storage_error)?; // iws-agent preserve the established SQLite writer wait 2026-12-06-10-21
+    Ok(connection) // iws-agent return a bounded-wait existing database connection 2026-12-06-10-21
+} // iws-agent finish shared automation write connection helper 2026-12-06-10-21
 
 fn update_automation_file( // iws-agent compare each write with its original file snapshot 2026-12-06-08-05
     path: &Path, // iws-agent target the existing per-automation database 2026-12-06-08-05
@@ -524,11 +544,7 @@ fn update_automation_file( // iws-agent compare each write with its original fil
     expected: &[u8], // iws-agent use the exact BLOB read before the operation 2026-12-06-08-05
     content: &[u8], // iws-agent persist the validated replacement bytes 2026-12-06-08-05
 ) -> Result<(), AutomationError> { // iws-agent prevent stale snapshots from replacing newer automation state 2026-12-06-08-05
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE) // iws-agent avoid creating a missing database during an update 2026-12-06-08-05
-        .map_err(storage_error)?; // iws-agent update only an existing per-automation database 2026-12-06-08-05
-    connection // iws-agent apply the established SQLite writer wait 2026-12-06-08-05
-        .busy_timeout(std::time::Duration::from_secs(5)) // iws-agent match the shared automation connection timeout 2026-12-06-08-05
-        .map_err(storage_error)?; // iws-agent surface failure to configure the writer wait 2026-12-06-08-05
+    let connection = open_automation_write_connection(path)?; // iws-agent use the shared conflict and busy-timeout policy 2026-12-06-10-21
     let updated = connection // iws-agent perform a single conditional record update 2026-12-06-08-05
         .execute( // iws-agent compare the persisted snapshot in SQLite 2026-12-06-08-05
             "UPDATE automation SET record_json = ?1 WHERE singleton = 1 AND sort_order = ?2 AND record_json = ?3", // iws-agent require the loaded rank and BLOB to remain unchanged 2026-12-06-08-05
@@ -541,6 +557,27 @@ fn update_automation_file( // iws-agent compare each write with its original fil
         Err(AutomationError::Conflict) // iws-agent surface stale state instead of reporting a lost update as success 2026-12-06-08-05
     } // iws-agent finish conditional automation update 2026-12-06-08-05
 } // iws-agent finish optimistic automation-file update 2026-12-06-08-05
+
+fn mark_automation_deleted(path: &Path, rank: i64, expected: &[u8]) -> Result<(), AutomationError> { // iws-agent conditionally tombstone only the exact file snapshot read by deletion 2026-12-06-10-21
+    let connection = open_automation_write_connection(path)?; // iws-agent serialize deletion with existing record updates 2026-12-06-10-21
+    let updated = connection.execute( // iws-agent commit a tombstone through a compare-and-set statement 2026-12-06-10-21
+        "UPDATE automation SET record_json = ?1 WHERE singleton = 1 AND sort_order = ?2 AND record_json = ?3", // iws-agent require the loaded rank and original BLOB to remain unchanged 2026-12-06-10-21
+        params![DELETED_AUTOMATION_RECORD, rank, expected], // iws-agent bind the marker and expected snapshot without SQL interpolation 2026-12-06-10-21
+    ).map_err(storage_error)?; // iws-agent surface SQLite failures without claiming deletion 2026-12-06-10-21
+    if updated == 1 { // iws-agent accept exactly one successful deletion compare-and-set 2026-12-06-10-21
+        Ok(()) // iws-agent preserve the winner's tombstone state 2026-12-06-10-21
+    } else { // iws-agent detect a newer record or already-deleted file 2026-12-06-10-21
+        Err(AutomationError::Conflict) // iws-agent prevent a stale delete from erasing concurrent updates 2026-12-06-10-21
+    } // iws-agent finish conditional deletion marker update 2026-12-06-10-21
+} // iws-agent finish per-record deletion compare-and-set 2026-12-06-10-21
+
+fn remove_deleted_automation_file(path: &Path) -> Result<(), AutomationError> { // iws-agent clean up a committed deletion marker idempotently 2026-12-06-10-21
+    match std::fs::remove_file(path) { // iws-agent remove only a file already marked deleted 2026-12-06-10-21
+        Ok(()) => Ok(()), // iws-agent finish physical removal of the logical deletion 2026-12-06-10-21
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()), // iws-agent accept cleanup by a concurrent reader or deleter 2026-12-06-10-21
+        Err(error) => Err(storage_error(error)), // iws-agent surface failed cleanup while retaining the tombstone for retry 2026-12-06-10-21
+    } // iws-agent finish idempotent deletion cleanup 2026-12-06-10-21
+} // iws-agent finish tombstoned file removal helper 2026-12-06-10-21
 
 fn write_new_automation(directory: &Path, path: &Path, rank: i64, content: &[u8]) -> Result<(), AutomationError> {
     let temporary = tempfile::NamedTempFile::new_in(directory).map_err(storage_error)?;
@@ -564,7 +601,10 @@ fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut
         if stored.len() >= RECORD_LIMIT { // iws-agent stop reading once persisted file records exceed the supported cap 2026-12-06-01-09
             return Err(AutomationError::Unavailable); // iws-agent reject excess file-backed state explicitly 2026-12-06-01-09
         } // iws-agent finish per-file count preflight 2026-12-06-01-09
-        let (rank, record, content) = read_automation_file(&path)?; // iws-agent preserve the file version for stale-write detection 2026-12-06-08-05
+        let Some((rank, record, content)) = read_automation_file(&path)? else { // iws-agent skip records already marked for deletion 2026-12-06-10-21
+            remove_deleted_automation_file(&path)?; // iws-agent retry interrupted tombstone cleanup before continuing 2026-12-06-10-21
+            continue; // iws-agent keep logically deleted records out of the live collection 2026-12-06-10-21
+        }; // iws-agent finish live per-file snapshot lookup 2026-12-06-10-21
         if record.id != id || automation_path(directory, id)? != path {
             return Err(AutomationError::Unavailable);
         }
@@ -587,9 +627,9 @@ fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut
                 write_new_automation(directory, &path, next_rank, &content)?;
             }
         }
-        for (_, previous, _) in stored { // iws-agent retain old records while removing deleted files 2026-12-06-08-05
+        for (rank, previous, expected) in stored { // iws-agent retain the loaded snapshot while removing deleted files 2026-12-06-10-21
             if !records.iter().any(|record| record.id == previous.id) {
-                std::fs::remove_file(automation_path(directory, &previous.id)?).map_err(storage_error)?;
+                mark_automation_deleted(&automation_path(directory, &previous.id)?, rank, &expected)?; // iws-agent logically delete only if the stored snapshot is still current 2026-12-06-10-21
             }
         }
     }
@@ -966,9 +1006,74 @@ mod tests {
             (first, second), // iws-agent inspect the outcomes of both independent store handles 2026-12-06-08-05
             (Ok(()), Err(AutomationError::Conflict)) | (Err(AutomationError::Conflict), Ok(())) // iws-agent reject exactly one stale snapshot 2026-12-06-08-05
         )); // iws-agent finish concurrent update outcome assertion 2026-12-06-08-05
-        let (_, updated, _) = read_automation_file(&path).unwrap(); // iws-agent read the single committed record after the race 2026-12-06-08-05
+        let (_, updated, _) = read_automation_file(&path).unwrap().unwrap(); // iws-agent read the live record after the update race 2026-12-06-10-21
         assert!(matches!(updated.input.name.as_str(), "First writer" | "Second writer")); // iws-agent preserve the winning writer's complete value 2026-12-06-08-05
     } // iws-agent finish stale concurrent-update regression 2026-12-06-08-05
+
+    #[tokio::test] // iws-agent reproduce stale deletion racing a newer record update 2026-12-06-10-21
+    async fn concurrent_individual_file_delete_rejects_stale_snapshot() { // iws-agent prevent deleting a record changed by another store handle 2026-12-06-10-21
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate both store handles and their shared record 2026-12-06-10-21
+        let record = stored_test_automation("concurrent-delete".into()); // iws-agent build a valid shared automation record 2026-12-06-10-21
+        let path = automation_path(directory.path(), &record.id).unwrap(); // iws-agent resolve the one shared database file 2026-12-06-10-21
+        let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize the initial record snapshot 2026-12-06-10-21
+        write_new_automation(directory.path(), &path, 0, &content).unwrap(); // iws-agent publish the initial per-record database 2026-12-06-10-21
+        let make_store = || AutomationStore { // iws-agent create independent locks over the same file-backed directory 2026-12-06-10-21
+            path: directory.path().to_path_buf(), // iws-agent point both stores at the shared record directory 2026-12-06-10-21
+            individual_files: true, // iws-agent exercise the production per-file access path 2026-12-06-10-21
+            workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-06-10-21
+            lock: Default::default(), // iws-agent give each store handle an independent process-local lock 2026-12-06-10-21
+        }; // iws-agent finish concurrent store construction 2026-12-06-10-21
+        let barrier = Arc::new(std::sync::Barrier::new(2)); // iws-agent synchronize both operations after reading the same snapshot 2026-12-06-10-21
+        let delete_store = make_store(); // iws-agent retain the deleting handle through its async access 2026-12-06-10-21
+        let delete_barrier = Arc::clone(&barrier); // iws-agent share the writer rendezvous with the deleting handle 2026-12-06-10-21
+        let deletion = delete_store.access( // iws-agent start the stale deletion attempt 2026-12-06-10-21
+            move |records| { // iws-agent mutate only after the access path loaded its snapshot 2026-12-06-10-21
+                delete_barrier.wait(); // iws-agent ensure both operations read before either writes 2026-12-06-10-21
+                records.remove(0); // iws-agent delete the record from the loaded collection 2026-12-06-10-21
+                Ok(()) // iws-agent finish the deletion mutation 2026-12-06-10-21
+            }, // iws-agent finish deletion operation 2026-12-06-10-21
+            true, // iws-agent persist the deletion 2026-12-06-10-21
+        ); // iws-agent finish delete access request 2026-12-06-10-21
+        let update_store = make_store(); // iws-agent retain the updating handle through its async access 2026-12-06-10-21
+        let update_barrier = Arc::clone(&barrier); // iws-agent share the writer rendezvous with the updating handle 2026-12-06-10-21
+        let update = update_store.access( // iws-agent start the competing update from the same snapshot 2026-12-06-10-21
+            move |records| { // iws-agent mutate only after the access path loaded its snapshot 2026-12-06-10-21
+                update_barrier.wait(); // iws-agent ensure both operations read before either writes 2026-12-06-10-21
+                records[0].input.name = "Concurrent update".to_owned(); // iws-agent create a distinct replacement value 2026-12-06-10-21
+                Ok(()) // iws-agent finish the record update 2026-12-06-10-21
+            }, // iws-agent finish update operation 2026-12-06-10-21
+            true, // iws-agent persist the update 2026-12-06-10-21
+        ); // iws-agent finish update access request 2026-12-06-10-21
+        let (deletion, update) = tokio::join!(deletion, update); // iws-agent await both writers that began from the same state 2026-12-06-10-21
+        assert!(matches!( // iws-agent require one committed operation and one stale-snapshot conflict 2026-12-06-10-21
+            (deletion, update), // iws-agent inspect the outcomes of both independent store handles 2026-12-06-10-21
+            (Ok(()), Err(AutomationError::Conflict)) | (Err(AutomationError::Conflict), Ok(())) // iws-agent reject exactly one stale snapshot 2026-12-06-10-21
+        ), "deletion: {deletion:?}; update: {update:?}"); // iws-agent expose unexpected competing-write outcomes 2026-12-06-10-21
+        let records = make_store().list().await.unwrap(); // iws-agent inspect the single committed state after the race 2026-12-06-10-21
+        if deletion.is_ok() { // iws-agent verify the winner's deletion remains visible 2026-12-06-10-21
+            assert!(records.is_empty()); // iws-agent preserve the successful delete outcome 2026-12-06-10-21
+        } else { // iws-agent verify an update winner is not erased by the stale delete 2026-12-06-10-21
+            assert_eq!(records[0].input.name, "Concurrent update"); // iws-agent retain the successful update value 2026-12-06-10-21
+        } // iws-agent finish final concurrent-state verification 2026-12-06-10-21
+    } // iws-agent finish stale concurrent-delete regression 2026-12-06-10-21
+
+    #[tokio::test] // iws-agent verify interrupted tombstone cleanup on the next access 2026-12-06-10-21
+    async fn tombstoned_individual_automation_file_is_cleaned_on_read() { // iws-agent keep a failed physical cleanup from exposing deleted state 2026-12-06-10-21
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate a persisted tombstone fixture 2026-12-06-10-21
+        let record = stored_test_automation("tombstoned".into()); // iws-agent build a valid automation record 2026-12-06-10-21
+        let path = automation_path(directory.path(), &record.id).unwrap(); // iws-agent resolve the per-record database path 2026-12-06-10-21
+        let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize the exact snapshot for deletion 2026-12-06-10-21
+        write_new_automation(directory.path(), &path, 0, &content).unwrap(); // iws-agent persist the live automation file 2026-12-06-10-21
+        mark_automation_deleted(&path, 0, &content).unwrap(); // iws-agent simulate interruption after durable tombstone commit 2026-12-06-10-21
+        let store = AutomationStore { // iws-agent exercise the production per-file directory reader 2026-12-06-10-21
+            path: directory.path().to_path_buf(), // iws-agent point the store at the tombstone fixture 2026-12-06-10-21
+            individual_files: true, // iws-agent select independent automation files 2026-12-06-10-21
+            workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-06-10-21
+            lock: Default::default(), // iws-agent provide isolated operation synchronization 2026-12-06-10-21
+        }; // iws-agent finish test store construction 2026-12-06-10-21
+        assert!(store.list().await.unwrap().is_empty()); // iws-agent keep logically deleted records out of the result 2026-12-06-10-21
+        assert!(!path.exists()); // iws-agent retry and finish physical cleanup on read 2026-12-06-10-21
+    } // iws-agent finish tombstone cleanup regression 2026-12-06-10-21
 
     #[tokio::test] // iws-agent verify shared-SQLite migration preflight 2026-12-06-01-09
     async fn sqlite_automation_migration_rejects_oversized_record_sets_before_writing_files() { // iws-agent prevent partial migration of excess records 2026-12-06-01-09
@@ -1239,11 +1344,12 @@ mod tests {
         let second_file = automation_path(directory.path(), &second.id).unwrap();
         assert_ne!(first_file, second_file);
         let previous_second = std::fs::read(&second_file).unwrap();
-        assert_eq!(read_automation_file(&first_file).unwrap().1.run_history[0].session_id.as_deref(), Some("session-1"));
+        assert_eq!(read_automation_file(&first_file).unwrap().unwrap().1.run_history[0].session_id.as_deref(), Some("session-1")); // iws-agent unwrap the live migrated record 2026-12-06-10-21
         migrated.set_project_id(first.id.clone(), "project-1".into()).await.unwrap();
-        assert_eq!(read_automation_file(&first_file).unwrap().1.project_id.as_deref(), Some("project-1"));
+        assert_eq!(read_automation_file(&first_file).unwrap().unwrap().1.project_id.as_deref(), Some("project-1")); // iws-agent unwrap the live updated record 2026-12-06-10-21
         assert_eq!(std::fs::read(&second_file).unwrap(), previous_second);
         migrated.delete(first.id).await.unwrap();
+        assert_eq!(migrated.list().await.unwrap().len(), 1); // iws-agent trigger deferred cleanup while preserving the live record 2026-12-06-10-21
         assert!(!first_file.exists());
         let reopened = AutomationStore::open_sqlite(shared_path, legacy_path).await.unwrap();
         assert_eq!(reopened.list().await.unwrap()[0].id, second.id);
