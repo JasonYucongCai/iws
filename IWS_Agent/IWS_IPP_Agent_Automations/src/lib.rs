@@ -588,10 +588,14 @@ fn reserve_run(record: &mut Automation, started_at_unix_ms: u64) -> (Automation,
     (record.clone(), run)
 }
 
-fn valid_local_time(value: &str) -> bool {
-    if value.len() != 5 || value.as_bytes()[2] != b':' {
-        return false;
-    }
+fn valid_local_time(value: &str) -> bool { // iws-agent require a canonical HH:MM representation 2026-12-06-04-54
+    let bytes = value.as_bytes(); // iws-agent validate time fields before numeric parsing 2026-12-06-04-54
+    if bytes.len() != 5 // iws-agent require the fixed-width local-time format 2026-12-06-04-54
+        || bytes[2] != b':' // iws-agent retain the required hour-minute separator 2026-12-06-04-54
+        || bytes[..2].iter().chain(&bytes[3..]).any(|byte| !byte.is_ascii_digit()) // iws-agent reject signs and non-ASCII digits 2026-12-06-04-54
+    { // iws-agent finish canonical local-time shape validation 2026-12-06-04-54
+        return false; // iws-agent reject malformed time fields before slicing or parsing 2026-12-06-04-54
+    } // iws-agent finish local-time shape rejection 2026-12-06-04-54
     let (hour, minute) = (&value[..2], &value[3..]);
     hour.parse::<u8>().is_ok_and(|hour| hour < 24)
         && minute.parse::<u8>().is_ok_and(|minute| minute < 60)
@@ -921,6 +925,37 @@ mod tests {
         assert!(!valid_local_date("2026-2-03")); // iws-agent reject a non-padded month 2026-12-06-03-53
         assert!(!valid_local_date("2026-02-3")); // iws-agent reject a non-padded day 2026-12-06-03-53
     } // iws-agent finish exact Gregorian date validation regression 2026-12-06-03-53
+
+    #[tokio::test] // iws-agent verify daily schedules require canonical ASCII time fields 2026-12-06-04-54
+    async fn daily_automation_rejects_noncanonical_times_before_mutation() { // iws-agent prevent signed time components from comparing as valid schedules 2026-12-06-04-54
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate schedule state for invalid-time checks 2026-12-06-04-54
+        let store = AutomationStore::new(directory.path().join("automations.json")) // iws-agent exercise the production automation store 2026-12-06-04-54
+            .with_workspace_root(directory.path().into()); // iws-agent provide the required folder-validation root 2026-12-06-04-54
+        let mut task = input("Canonical daily time"); // iws-agent construct a valid daily automation definition 2026-12-06-04-54
+        task.enabled = true; // iws-agent make the schedule eligible for a claim 2026-12-06-04-54
+        task.trigger = AutomationTrigger::Daily; // iws-agent select the daily trigger 2026-12-06-04-54
+        task.mode = AutomationMode::Autopilot; // iws-agent satisfy the daily-run mode requirement 2026-12-06-04-54
+        task.permission_mode = AutomationPermissionMode::AllowAll; // iws-agent satisfy the daily-run permission requirement 2026-12-06-04-54
+        for invalid in ["+9:00", "09:+5"] { // iws-agent cover signed hour and minute fields 2026-12-06-04-54
+            task.schedule_time = Some(invalid.into()); // iws-agent supply a noncanonical schedule field 2026-12-06-04-54
+            let rejected = store // iws-agent exercise validation before a schedule can be saved 2026-12-06-04-54
+                .save(None, task.clone()) // iws-agent attempt to persist the invalid local time 2026-12-06-04-54
+                .await; // iws-agent wait for the store's validation result 2026-12-06-04-54
+            assert!(matches!(rejected, Err(AutomationError::Invalid))); // iws-agent reject signed time components 2026-12-06-04-54
+        } // iws-agent finish invalid schedule-time checks 2026-12-06-04-54
+        task.schedule_time = Some("09:00".into()); // iws-agent retain a canonical schedule for claim checks 2026-12-06-04-54
+        let record = store.save(None, task).await.unwrap(); // iws-agent persist the valid daily automation 2026-12-06-04-54
+        for invalid in ["+9:00", "09:+5"] { // iws-agent cover signed scheduler clock fields 2026-12-06-04-54
+            let rejected = store // iws-agent test local-time validation before state access 2026-12-06-04-54
+                .claim_next_daily_due("2026-11-28".into(), invalid.into()) // iws-agent submit a noncanonical clock reading 2026-12-06-04-54
+                .await; // iws-agent wait for the claim result 2026-12-06-04-54
+            assert!(matches!(rejected, Err(AutomationError::Invalid))); // iws-agent do not claim on malformed time input 2026-12-06-04-54
+        } // iws-agent finish invalid scheduler-time checks 2026-12-06-04-54
+        let stored = store.list().await.unwrap().into_iter().next().unwrap(); // iws-agent inspect persisted state after rejected claims 2026-12-06-04-54
+        assert_eq!(stored.id, record.id); // iws-agent keep the original schedule identity 2026-12-06-04-54
+        assert!(stored.last_scheduled_date.is_none()); // iws-agent preserve the unclaimed date marker 2026-12-06-04-54
+        assert!(stored.run_history.is_empty()); // iws-agent ensure malformed clocks reserve no run 2026-12-06-04-54
+    } // iws-agent finish canonical daily-time regression 2026-12-06-04-54
 
     #[tokio::test] // iws-agent verify invalid dates cannot reserve daily runs 2026-12-06-03-53
     async fn daily_claim_rejects_impossible_date_without_mutation() { // iws-agent keep schedule state unchanged on date rejection 2026-12-06-03-53
