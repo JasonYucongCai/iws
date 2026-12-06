@@ -1001,7 +1001,10 @@ impl ToolProvider for WorkspaceTools {
                 .await?
             }
             Action::Time => {
-                json!({"unix_ms": SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| ToolFault::ExecutionFailed)?.as_millis() as u64})
+                let elapsed = SystemTime::now() // iws-agent retain the current wall-clock time for the declared Time result 2026-12-05-22-52
+                    .duration_since(UNIX_EPOCH) // iws-agent preserve the existing pre-epoch failure behavior 2026-12-05-22-52
+                    .map_err(|_| ToolFault::ExecutionFailed)?; // iws-agent keep clock errors explicit 2026-12-05-22-52
+                json!({"unix_ms": unix_ms(elapsed)?}) // iws-agent reject milliseconds outside the declared u64 result range 2026-12-05-22-52
             }
         };
         crate::serialized_json_size(&result, RESULT_LIMIT)?;
@@ -1055,6 +1058,10 @@ fn shell_timeout_ms(request: &Value) -> Result<u64, ToolFault> { // iws-agent di
         Err(ToolFault::InvalidRequest) // iws-agent reject out-of-range timeout values 2026-12-05-22-06
     } // iws-agent finish shell timeout validation 2026-12-05-22-06
 } // iws-agent finish shell timeout parsing 2026-12-05-22-06
+
+fn unix_ms(d: Duration) -> Result<u64, ToolFault> { // iws-agent guard time range 2026-12-05-22-52
+    u64::try_from(d.as_millis()).map_err(|_| ToolFault::LimitExceeded) // iws-agent reject lossy millisecond narrowing explicitly 2026-12-05-22-52
+} // iws-agent finish checked Unix-millisecond conversion 2026-12-05-22-52
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] //DeepSeek-V4-flash
 enum StopReason {
@@ -2508,6 +2515,15 @@ mod tests {
         assert_eq!(unsigned_json_integer(&json!(u64::MAX)), Some(u64::MAX)); // iws-agent preserve the exact inclusive u64 boundary 2026-12-05-22-06
         assert_eq!(unsigned_json_integer(&json!(18_446_744_073_709_551_616.0)), None); // iws-agent reject the first unrepresentable u64 value 2026-12-05-22-06
     } // iws-agent finish shell timeout schema regression 2026-12-05-22-06
+
+    #[test] // iws-agent verify the Time result's inclusive u64 boundary 2026-12-05-22-52
+    fn time_ms_overflow_is_rejected() { // iws-agent reject Time overflow 2026-12-05-22-52
+        let maximum = Duration::from_millis(u64::MAX); // iws-agent construct the exact largest representable result 2026-12-05-22-52
+        assert_eq!(unix_ms(maximum), Ok(u64::MAX)); // iws-agent retain acceptance at the inclusive boundary 2026-12-05-22-52
+        let overflow = maximum + Duration::from_millis(1); // iws-agent exceed u64::MAX by one millisecond 2026-12-05-22-52
+        let actual = unix_ms(overflow); // iws-agent check the out-of-range conversion 2026-12-05-22-52
+        assert_eq!(actual, Err(ToolFault::LimitExceeded)); // iws-agent verify explicit overflow rejection 2026-12-05-22-52
+    } // iws-agent finish the Time result boundary regression 2026-12-05-22-52
 
     #[test] //DeepSeek-V4-flash
     fn shell_request_schema_bounds_cwd_and_timeout() {
