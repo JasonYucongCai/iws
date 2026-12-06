@@ -137,9 +137,22 @@ impl AutomationStore {
                     "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'automation_state' AND type = 'table')", [], |row| row.get(0),
                 ).map_err(storage_error)?;
                 let records = if has_sqlite_source {
-                    let bytes: Option<Vec<u8>> = transaction.query_row(
-                        "SELECT records_json FROM automation_state WHERE singleton = 1", [], |row| row.get(0),
-                    ).optional().map_err(storage_error)?;
+                    let source_size: Option<i64> = transaction.query_row( // iws-agent inspect persisted byte length before reading the snapshot BLOB 2026-12-06-02-48
+                        "SELECT length(records_json) FROM automation_state WHERE singleton = 1", [], |row| row.get(0), // iws-agent request only SQLite's stored length metadata 2026-12-06-02-48
+                    ).optional().map_err(storage_error)?; // iws-agent preserve missing-row fallback while surfacing malformed storage 2026-12-06-02-48
+                    let bytes = match source_size { // iws-agent load snapshot bytes only after the size preflight 2026-12-06-02-48
+                        Some(source_size) => { // iws-agent validate existing SQLite snapshots before selecting their BLOB 2026-12-06-02-48
+                            let source_size = u64::try_from(source_size).map_err(storage_error)?; // iws-agent reject negative or unrepresentable SQLite lengths 2026-12-06-02-48
+                            if source_size > SIZE_LIMIT { // iws-agent enforce the existing serialized-store byte limit 2026-12-06-02-48
+                                return Err(AutomationError::Unavailable); // iws-agent fail closed before BLOB allocation or deserialization 2026-12-06-02-48
+                            } // iws-agent finish snapshot size validation 2026-12-06-02-48
+                            let bytes: Vec<u8> = transaction.query_row( // iws-agent select only a snapshot already proven within bounds 2026-12-06-02-48
+                                "SELECT records_json FROM automation_state WHERE singleton = 1", [], |row| row.get(0), // iws-agent fetch the bounded migration payload 2026-12-06-02-48
+                            ).map_err(storage_error)?; // iws-agent report SQLite read failures through the storage contract 2026-12-06-02-48
+                            Some(bytes) // iws-agent pass only bounded bytes to JSON decoding 2026-12-06-02-48
+                        } // iws-agent finish bounded snapshot retrieval 2026-12-06-02-48
+                        None => None, // iws-agent preserve the legacy-file fallback when the SQLite row is absent 2026-12-06-02-48
+                    }; // iws-agent finish SQLite BLOB preflight 2026-12-06-02-48
                     match bytes {
                         Some(bytes) => serde_json::from_slice::<Vec<Automation>>(&bytes).map_err(storage_error)?,
                         None => read(&legacy)?,
@@ -823,6 +836,50 @@ mod tests {
             .count(); // iws-agent finish migration artifact count 2026-12-06-01-09
         assert_eq!(migrated_files, 0); // iws-agent require rejection before partial file publication 2026-12-06-01-09
     } // iws-agent finish SQLite migration record-limit regression 2026-12-06-01-09
+
+    #[tokio::test] // iws-agent verify the shared SQLite snapshot byte boundary 2026-12-06-02-48
+    async fn sqlite_automation_migration_bounds_snapshot_bytes_before_deserialization() { // iws-agent reject oversized migration BLOBs before loading them 2026-12-06-02-48
+        let exact_limit = usize::try_from(SIZE_LIMIT).unwrap(); // iws-agent use the existing inclusive serialized-store cap 2026-12-06-02-48
+        for (snapshot_size, accepted) in [(exact_limit, true), (exact_limit + 1, false)] { // iws-agent check exact and one-byte-over snapshots 2026-12-06-02-48
+            let directory = tempfile::tempdir().unwrap(); // iws-agent isolate each SQLite migration case 2026-12-06-02-48
+            let database_path = directory.path().join("projects_and_automations.db"); // iws-agent select a temporary shared source database 2026-12-06-02-48
+            let legacy_path = directory.path().join("automations.json"); // iws-agent retain the legacy fallback path 2026-12-06-02-48
+            let record = stored_test_automation("sqlite-boundary".into()); // iws-agent create one valid imported record 2026-12-06-02-48
+            let mut records_json = serde_json::to_vec(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize a small valid source collection 2026-12-06-02-48
+            records_json.resize(snapshot_size, b' '); // iws-agent use valid JSON whitespace to isolate the byte limit 2026-12-06-02-48
+            assert_eq!(records_json.len(), snapshot_size); // iws-agent verify the fixture's exact serialized size 2026-12-06-02-48
+            let shared = Connection::open(&database_path).unwrap(); // iws-agent create an isolated SQLite source 2026-12-06-02-48
+            shared.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent declare the persisted snapshot as a BLOB 2026-12-06-02-48
+            shared.execute("INSERT INTO automation_state VALUES (1, ?1)", [records_json]).unwrap(); // iws-agent persist the boundary-sized JSON snapshot 2026-12-06-02-48
+            drop(shared); // iws-agent close the source before migration 2026-12-06-02-48
+            let migration = AutomationStore::open_sqlite(database_path, legacy_path).await; // iws-agent exercise the production snapshot loader 2026-12-06-02-48
+            if accepted { // iws-agent verify an exact-limit snapshot remains compatible 2026-12-06-02-48
+                assert_eq!(migration.unwrap().list().await.unwrap().len(), 1); // iws-agent preserve the imported record at the inclusive boundary 2026-12-06-02-48
+            } else { // iws-agent require over-limit migration to fail closed 2026-12-06-02-48
+                assert!(matches!(migration, Err(AutomationError::Unavailable))); // iws-agent report oversized persisted bytes as unavailable 2026-12-06-02-48
+                let migrated_files = directory.path().read_dir().unwrap() // iws-agent inspect whether the rejected migration published records 2026-12-06-02-48
+                    .filter_map(Result::ok) // iws-agent ignore unrelated temporary database entries 2026-12-06-02-48
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with("automation-")) // iws-agent count only migrated per-automation files 2026-12-06-02-48
+                    .count(); // iws-agent finish migration artifact count 2026-12-06-02-48
+                assert_eq!(migrated_files, 0); // iws-agent ensure rejection occurs before file publication 2026-12-06-02-48
+            } // iws-agent finish the selected snapshot boundary assertion 2026-12-06-02-48
+        } // iws-agent finish exact and over-limit migration fixtures 2026-12-06-02-48
+    } // iws-agent finish shared SQLite snapshot byte-bound regression 2026-12-06-02-48
+
+    #[tokio::test] // iws-agent verify the absent-snapshot legacy fallback 2026-12-06-02-48
+    async fn sqlite_automation_migration_falls_back_to_legacy_when_snapshot_row_is_absent() { // iws-agent preserve legacy import for an empty SQLite source table 2026-12-06-02-48
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the SQLite and legacy files 2026-12-06-02-48
+        let database_path = directory.path().join("projects_and_automations.db"); // iws-agent select the empty shared source database 2026-12-06-02-48
+        let legacy_path = directory.path().join("automations.json"); // iws-agent select the existing legacy source file 2026-12-06-02-48
+        let record = stored_test_automation("sqlite-fallback".into()); // iws-agent prepare one valid legacy record 2026-12-06-02-48
+        let legacy_bytes = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize the bounded legacy snapshot 2026-12-06-02-48
+        std::fs::write(&legacy_path, legacy_bytes).unwrap(); // iws-agent provide fallback data for migration 2026-12-06-02-48
+        let shared = Connection::open(&database_path).unwrap(); // iws-agent create the shared SQLite database 2026-12-06-02-48
+        shared.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent model an existing but empty snapshot table 2026-12-06-02-48
+        drop(shared); // iws-agent close the empty source before migration 2026-12-06-02-48
+        let migrated = AutomationStore::open_sqlite(database_path, legacy_path).await.unwrap(); // iws-agent exercise the missing-row legacy fallback 2026-12-06-02-48
+        assert_eq!(migrated.list().await.unwrap()[0].id, record.id); // iws-agent preserve the legacy record when no SQLite snapshot exists 2026-12-06-02-48
+    } // iws-agent finish absent-snapshot fallback regression 2026-12-06-02-48
 
     #[tokio::test]
     async fn saves_edits_and_removes_saved_tasks_across_reopen() {
