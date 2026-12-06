@@ -598,13 +598,13 @@ fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut
     for entry in directory.read_dir().map_err(storage_error)? {
         let path = entry.map_err(storage_error)?.path();
         let Some(id) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("automation-")).and_then(|name| name.strip_suffix(".db")) else { continue };
-        if stored.len() >= RECORD_LIMIT { // iws-agent stop reading once persisted file records exceed the supported cap 2026-12-06-01-09
-            return Err(AutomationError::Unavailable); // iws-agent reject excess file-backed state explicitly 2026-12-06-01-09
-        } // iws-agent finish per-file count preflight 2026-12-06-01-09
         let Some((rank, record, content)) = read_automation_file(&path)? else { // iws-agent skip records already marked for deletion 2026-12-06-10-21
             remove_deleted_automation_file(&path)?; // iws-agent retry interrupted tombstone cleanup before continuing 2026-12-06-10-21
             continue; // iws-agent keep logically deleted records out of the live collection 2026-12-06-10-21
         }; // iws-agent finish live per-file snapshot lookup 2026-12-06-10-21
+        if stored.len() >= RECORD_LIMIT { // iws-agent enforce the cap after excluding deletion tombstones 2026-12-06-11-46
+            return Err(AutomationError::Unavailable); // iws-agent reject an additional live record without miscounting tombstones 2026-12-06-11-46
+        } // iws-agent finish live-record count validation 2026-12-06-11-46
         if record.id != id || automation_path(directory, id)? != path {
             return Err(AutomationError::Unavailable);
         }
@@ -1074,6 +1074,31 @@ mod tests {
         assert!(store.list().await.unwrap().is_empty()); // iws-agent keep logically deleted records out of the result 2026-12-06-10-21
         assert!(!path.exists()); // iws-agent retry and finish physical cleanup on read 2026-12-06-10-21
     } // iws-agent finish tombstone cleanup regression 2026-12-06-10-21
+
+    #[tokio::test] // iws-agent clean tombstones without counting them against the live-record cap 2026-12-06-11-46
+    async fn tombstoned_file_is_cleaned_at_the_live_automation_limit() { // iws-agent preserve reads at the exact live-record boundary 2026-12-06-11-46
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the capped live collection and tombstone 2026-12-06-11-46
+        for rank in 0..RECORD_LIMIT { // iws-agent persist exactly the allowed number of live automations 2026-12-06-11-46
+            let id = format!("live-{rank:03}"); // iws-agent keep live filenames before the tombstone filename 2026-12-06-11-46
+            let record = stored_test_automation(id.clone()); // iws-agent build one valid persisted automation 2026-12-06-11-46
+            let path = automation_path(directory.path(), &id).unwrap(); // iws-agent resolve its canonical per-record path 2026-12-06-11-46
+            let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize the single-record fixture 2026-12-06-11-46
+            write_new_automation(directory.path(), &path, i64::try_from(rank).unwrap(), &content).unwrap(); // iws-agent persist each live record within the cap 2026-12-06-11-46
+        } // iws-agent finish exact-limit live record setup 2026-12-06-11-46
+        let tombstone = stored_test_automation("zz-tombstone".into()); // iws-agent place a deleted marker after the live record names 2026-12-06-11-46
+        let tombstone_path = automation_path(directory.path(), &tombstone.id).unwrap(); // iws-agent resolve the tombstoned record path 2026-12-06-11-46
+        let tombstone_content = automation_bytes(std::slice::from_ref(&tombstone)).unwrap(); // iws-agent serialize the record before marking it deleted 2026-12-06-11-46
+        write_new_automation(directory.path(), &tombstone_path, 0, &tombstone_content).unwrap(); // iws-agent persist the file that simulates interrupted cleanup 2026-12-06-11-46
+        mark_automation_deleted(&tombstone_path, 0, &tombstone_content).unwrap(); // iws-agent leave a durable tombstone for the read path to clean 2026-12-06-11-46
+        let store = AutomationStore { // iws-agent exercise the production per-file list path 2026-12-06-11-46
+            path: directory.path().to_path_buf(), // iws-agent point storage at the temporary fixture directory 2026-12-06-11-46
+            individual_files: true, // iws-agent use the per-automation file backend 2026-12-06-11-46
+            workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-06-11-46
+            lock: Default::default(), // iws-agent isolate operation synchronization 2026-12-06-11-46
+        }; // iws-agent finish exact-limit test store setup 2026-12-06-11-46
+        assert_eq!(store.list().await.unwrap().len(), RECORD_LIMIT); // iws-agent accept exactly 100 live records despite the extra tombstone 2026-12-06-11-46
+        assert!(!tombstone_path.exists()); // iws-agent verify interrupted tombstone cleanup completes 2026-12-06-11-46
+    } // iws-agent finish tombstone-at-limit regression 2026-12-06-11-46
 
     #[tokio::test] // iws-agent verify shared-SQLite migration preflight 2026-12-06-01-09
     async fn sqlite_automation_migration_rejects_oversized_record_sets_before_writing_files() { // iws-agent prevent partial migration of excess records 2026-12-06-01-09
