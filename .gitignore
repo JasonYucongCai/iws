@@ -54,6 +54,7 @@ desktop.ini
 /examples/
 /release/
 /OCR_runs/
+/.cargo/
 
 # Ignore these project trees while retaining their directory placeholders.
 /IWS_Aresenal/**
