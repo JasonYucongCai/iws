@@ -164,6 +164,7 @@ impl AutomationStore {
                 };
                 validate_record_count(&records)?; // iws-agent reject oversized migration input before publishing files 2026-12-06-01-09
                 validate_run_history_limit(&records)?; // iws-agent enforce the existing history cap before migration publication 2026-12-06-06-01
+                validate_persisted_references(&records)?; // iws-agent reject malformed project and session references before migration writes 2026-12-06-18-02
                 for (rank, record) in records.iter().enumerate() {
                     let file = automation_path(&database_directory, &record.id)?;
                     let content = automation_bytes(std::slice::from_ref(record))?;
@@ -500,6 +501,22 @@ fn validate_run_history_limit(records: &[Automation]) -> Result<(), AutomationEr
     } // iws-agent finish stored run-history validation 2026-12-06-06-01
 } // iws-agent finish shared run-history guard 2026-12-06-06-01
 
+fn validate_persisted_references(records: &[Automation]) -> Result<(), AutomationError> { // iws-agent enforce history ID contracts after persisted data is loaded 2026-12-06-18-02
+    if records // iws-agent inspect all persisted automation references before exposing records 2026-12-06-18-02
+        .iter() // iws-agent validate every automation in the loaded collection 2026-12-06-18-02
+        .any(|record| { // iws-agent detect one malformed project or run reference 2026-12-06-18-02
+            record.project_id.as_deref().is_some_and(|value| !valid_session_id(value)) // iws-agent enforce the shared SessionId contract for project references 2026-12-06-18-02
+                || record.run_history.iter().any(|run| { // iws-agent validate each persisted run-to-session reference 2026-12-06-18-02
+                    run.session_id.as_deref().is_some_and(|value| !valid_session_id(value)) // iws-agent enforce the shared SessionId contract for run references 2026-12-06-18-02
+                }) // iws-agent finish per-run session validation 2026-12-06-18-02
+        }) // iws-agent finish collection-wide reference detection 2026-12-06-18-02
+    { // iws-agent reject invalid persisted reference data 2026-12-06-18-02
+        Err(AutomationError::Unavailable) // iws-agent classify malformed stored state as unavailable 2026-12-06-18-02
+    } else { // iws-agent preserve stored collections with valid or absent references 2026-12-06-18-02
+        Ok(()) // iws-agent keep valid references available 2026-12-06-18-02
+    } // iws-agent finish persisted reference validation 2026-12-06-18-02
+} // iws-agent finish stored project and session reference guard 2026-12-06-18-02
+
 fn automation_path(directory: &Path, id: &str) -> Result<PathBuf, AutomationError> {
     if id.is_empty() || id.len() > 128 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
         return Err(AutomationError::Invalid);
@@ -542,6 +559,7 @@ fn read_automation_file(path: &Path) -> Result<Option<(i64, Automation, Vec<u8>)
     } // iws-agent finish tombstone recognition 2026-12-06-10-21
     let mut records = serde_json::from_slice::<Vec<Automation>>(&bytes).map_err(storage_error)?;
     validate_run_history_limit(&records)?; // iws-agent bound persisted history in every individual automation file 2026-12-06-06-01
+    validate_persisted_references(&records)?; // iws-agent reject malformed references in individual automation files 2026-12-06-18-02
     match records.len() {
         1 => Ok(Some((rank, records.remove(0), bytes))), // iws-agent return the stored bytes as the compare-and-set version 2026-12-06-10-21
         _ => Err(AutomationError::Unavailable),
@@ -936,6 +954,7 @@ fn read(path: &Path) -> Result<Vec<Automation>, AutomationError> {
     let records: Vec<Automation> = serde_json::from_slice(&data).map_err(|_| AutomationError::Unavailable)?; // iws-agent decode only within the stored collection contract 2026-12-06-01-09
     validate_record_count(&records)?; // iws-agent reject over-limit legacy data before callers receive it 2026-12-06-01-09
     validate_run_history_limit(&records)?; // iws-agent bound each legacy automation history before returning it 2026-12-06-06-01
+    validate_persisted_references(&records)?; // iws-agent reject invalid legacy project and session references before returning records 2026-12-06-18-02
     Ok(records) // iws-agent return the validated automation collection 2026-12-06-01-09
 }
 
@@ -1548,6 +1567,68 @@ mod tests {
         let updated = store.set_project_id(record.id, boundary_id.clone()).await.unwrap(); // iws-agent preserve acceptance of a valid boundary ID 2026-12-06-16-57
         assert_eq!(updated.project_id.as_deref(), Some(boundary_id.as_str())); // iws-agent retain the exact accepted project reference 2026-12-06-16-57
     } // iws-agent finish project identity validation regression 2026-12-06-16-57
+
+    #[tokio::test] // iws-agent reject malformed persisted history references on every load path 2026-12-06-18-02
+    async fn persisted_automation_rejects_invalid_history_references() { // iws-agent preserve the SessionId contract after storage reads 2026-12-06-18-02
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate persisted-reference fixtures 2026-12-06-18-02
+        let legacy_path = directory.path().join("automations.json"); // iws-agent exercise the legacy JSON reader 2026-12-06-18-02
+        let legacy_store = AutomationStore::new(legacy_path.clone()); // iws-agent read legacy automation records through the public store 2026-12-06-18-02
+        let mut invalid_project = stored_test_automation("invalid-project".into()); // iws-agent build a record with an invalid project reference 2026-12-06-18-02
+        invalid_project.project_id = Some("project/id".into()); // iws-agent violate the chat-history identifier alphabet 2026-12-06-18-02
+        let mut invalid_session = stored_test_automation("invalid-session".into()); // iws-agent build a record with an invalid run reference 2026-12-06-18-02
+        invalid_session.run_history.push(AutomationRun { // iws-agent add persisted session metadata bypassing finish_run 2026-12-06-18-02
+            id: "run-1".into(), // iws-agent provide a stable fixture run identity 2026-12-06-18-02
+            started_at_unix_ms: 1, // iws-agent provide a valid run start timestamp 2026-12-06-18-02
+            finished_at_unix_ms: Some(2), // iws-agent provide a valid terminal timestamp 2026-12-06-18-02
+            status: AutomationRunStatus::Completed, // iws-agent keep the fixture run terminal 2026-12-06-18-02
+            session_id: Some("session/id".into()), // iws-agent violate the chat-history identifier alphabet 2026-12-06-18-02
+            summary: None, // iws-agent omit unrelated run details 2026-12-06-18-02
+        }); // iws-agent finish invalid persisted run metadata 2026-12-06-18-02
+        let invalid_records = vec![invalid_project, invalid_session]; // iws-agent cover both persisted reference fields 2026-12-06-18-02
+        for record in &invalid_records { // iws-agent check each malformed persisted reference independently 2026-12-06-18-04
+            let one_record = std::slice::from_ref(record); // iws-agent isolate one invalid project or run reference 2026-12-06-18-04
+            std::fs::write(&legacy_path, serde_json::to_vec(one_record).unwrap()).unwrap(); // iws-agent persist invalid legacy data outside the write API 2026-12-06-18-04
+            assert!(matches!(legacy_store.list().await, Err(AutomationError::Unavailable))); // iws-agent fail closed for each invalid reference field 2026-12-06-18-04
+        } // iws-agent finish independent legacy reference checks 2026-12-06-18-04
+
+        let mut valid_boundary = stored_test_automation("valid-boundary".into()); // iws-agent verify the inclusive shared history-ID boundary 2026-12-06-18-02
+        valid_boundary.project_id = Some("p".repeat(SESSION_ID_LIMIT)); // iws-agent retain an exactly bounded project identity 2026-12-06-18-02
+        valid_boundary.run_history.push(AutomationRun { // iws-agent retain an exactly bounded run session identity 2026-12-06-18-02
+            id: "run-2".into(), // iws-agent provide a stable fixture run identity 2026-12-06-18-02
+            started_at_unix_ms: 1, // iws-agent provide a valid run start timestamp 2026-12-06-18-02
+            finished_at_unix_ms: Some(2), // iws-agent provide a valid terminal timestamp 2026-12-06-18-02
+            status: AutomationRunStatus::Completed, // iws-agent keep the fixture run terminal 2026-12-06-18-02
+            session_id: Some("s".repeat(SESSION_ID_LIMIT)), // iws-agent preserve the maximum valid session reference 2026-12-06-18-02
+            summary: None, // iws-agent omit unrelated run details 2026-12-06-18-02
+        }); // iws-agent finish valid boundary run metadata 2026-12-06-18-02
+        std::fs::write(&legacy_path, serde_json::to_vec(&[valid_boundary]).unwrap()).unwrap(); // iws-agent persist references at the valid boundary 2026-12-06-18-02
+        let valid_records = legacy_store.list().await.unwrap(); // iws-agent preserve valid persisted legacy records 2026-12-06-18-02
+        assert_eq!(valid_records[0].project_id.as_deref(), Some("p".repeat(SESSION_ID_LIMIT).as_str())); // iws-agent retain the valid boundary project identity 2026-12-06-18-02
+        assert_eq!(valid_records[0].run_history[0].session_id.as_deref(), Some("s".repeat(SESSION_ID_LIMIT).as_str())); // iws-agent retain the valid boundary run identity 2026-12-06-18-02
+
+        let file_directory = tempfile::tempdir().unwrap(); // iws-agent isolate per-automation file records 2026-12-06-18-02
+        let invalid_session_record = &invalid_records[1]; // iws-agent isolate the malformed run reference for the file-backed reader 2026-12-06-18-04
+        let file_path = automation_path(file_directory.path(), &invalid_session_record.id).unwrap(); // iws-agent use a valid filename for malformed reference data 2026-12-06-18-04
+        let file_content = automation_bytes(std::slice::from_ref(invalid_session_record)).unwrap(); // iws-agent serialize one record within the storage size bound 2026-12-06-18-04
+        write_new_automation(file_directory.path(), &file_path, 0, &file_content).unwrap(); // iws-agent create a valid file containing invalid run metadata 2026-12-06-18-04
+        let file_store = AutomationStore { // iws-agent exercise the production per-file reader 2026-12-06-18-02
+            path: file_directory.path().to_path_buf(), // iws-agent point the store at its temporary collection 2026-12-06-18-02
+            individual_files: true, // iws-agent select the per-automation SQLite format 2026-12-06-18-02
+            workspace_root: None, // iws-agent omit unrelated folder validation context 2026-12-06-18-02
+            lock: Default::default(), // iws-agent isolate the fixture's in-process operation lock 2026-12-06-18-02
+        }; // iws-agent finish per-file store construction 2026-12-06-18-02
+        assert!(matches!(file_store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject invalid references loaded from record files 2026-12-06-18-02
+
+        let migration_directory = tempfile::tempdir().unwrap(); // iws-agent isolate SQLite snapshot migration 2026-12-06-18-02
+        let shared_path = migration_directory.path().join("projects_and_automations.db"); // iws-agent select a SQLite source with legacy records 2026-12-06-18-02
+        let connection = Connection::open(&shared_path).unwrap(); // iws-agent prepare a valid persisted source database 2026-12-06-18-02
+        connection.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent create the shared automation snapshot schema 2026-12-06-18-02
+        connection.execute("INSERT INTO automation_state VALUES (1, ?1)", params![serde_json::to_vec(std::slice::from_ref(invalid_session_record)).unwrap()]).unwrap(); // iws-agent store invalid run metadata in the SQLite source snapshot 2026-12-06-18-04
+        drop(connection); // iws-agent close the snapshot before production migration 2026-12-06-18-02
+        let legacy_fallback = migration_directory.path().join("automations.json"); // iws-agent retain the ordinary legacy fallback path 2026-12-06-18-02
+        assert!(matches!(AutomationStore::open_sqlite(shared_path, legacy_fallback).await, Err(AutomationError::Unavailable))); // iws-agent reject invalid references before publishing migrated records 2026-12-06-18-02
+        assert!(!automation_path(migration_directory.path(), "invalid-session").unwrap().exists()); // iws-agent avoid publishing malformed records before migration validation 2026-12-06-18-04
+    } // iws-agent finish persisted reference validation regression 2026-12-06-18-02
 
     #[tokio::test]
     async fn folder_selection_is_workspace_relative_and_skips_private_directories() {
