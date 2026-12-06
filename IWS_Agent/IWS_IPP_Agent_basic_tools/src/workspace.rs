@@ -111,7 +111,7 @@ impl ToolSpec {
         let (description, properties, required, mutating) = match self.action {
             Action::Read => (
                 "Read bounded UTF-8 text in the approved workspace.",
-                json!({"path": path, "start_line": {"type": "integer", "minimum": 1}, "end_line": {"type": "integer", "minimum": 1}}),
+                json!({"path": path, "start_line": {"type": "integer", "minimum": 1, "maximum": u64::MAX}, "end_line": {"type": "integer", "minimum": 1, "maximum": u64::MAX}}), // iws-agent align read inputs with their representable output range 2026-12-05-19-44
                 vec!["path"],
                 false,
             ),
@@ -510,10 +510,14 @@ impl WorkspaceTools {
         match action {
             Action::Read => {
                 let content = self.read(selector)?;
-                let start = request["start_line"].as_u64().unwrap_or(1);
-                let end = request["end_line"]
-                    .as_u64()
-                    .unwrap_or_else(|| start.saturating_add(399));
+                let start = match request.get("start_line") { // iws-agent distinguish absent defaults from unrepresentable read bounds 2026-12-05-19-44
+                    Some(value) => value.as_u64().ok_or(ToolFault::InvalidRequest)?, // iws-agent reject invalid numeric values instead of reading from line one 2026-12-05-19-44
+                    None => 1, // iws-agent preserve the optional first-line default 2026-12-05-19-44
+                }; // iws-agent finish explicit start-line parsing 2026-12-05-19-44
+                let end = match request.get("end_line") { // iws-agent distinguish absent end bounds from malformed numeric values 2026-12-05-19-44
+                    Some(value) => value.as_u64().ok_or(ToolFault::InvalidRequest)?, // iws-agent reject values outside the supported integer range 2026-12-05-19-44
+                    None => start.saturating_add(399), // iws-agent preserve the bounded default read window 2026-12-05-19-44
+                }; // iws-agent finish explicit end-line parsing 2026-12-05-19-44
                 if start == 0 || end < start {
                     return Err(ToolFault::InvalidRequest);
                 }
@@ -2428,6 +2432,21 @@ mod tests {
             &result
         ));
     }
+
+    #[tokio::test] // iws-agent reject read line numbers outside the supported integer range 2026-12-05-19-44
+    async fn read_tool_rejects_unrepresentable_line_numbers() { // iws-agent prevent oversized values from silently selecting defaults 2026-12-05-19-44
+        let root = tempfile::tempdir().unwrap(); // iws-agent create a local bounded-read fixture 2026-12-05-19-44
+        std::fs::write(root.path().join("notes.txt"), "first\nsecond\n").unwrap(); // iws-agent provide content that would expose a defaulted read 2026-12-05-19-44
+        let tools = WorkspaceTools::open(ToolSet::Codex, root.path(), ToolPermissions::default()).unwrap(); // iws-agent exercise the public Codex read binding 2026-12-05-19-44
+
+        for request in [ // iws-agent cover each optional line-number field 2026-12-05-19-44
+            r#"{"path":"notes.txt","start_line":18446744073709551616}"#, // iws-agent exceed the u64 start-line range 2026-12-05-19-44
+            r#"{"path":"notes.txt","end_line":18446744073709551616}"#, // iws-agent exceed the u64 end-line range 2026-12-05-19-44
+        ] { // iws-agent check both bounded input paths 2026-12-05-19-44
+            let request = serde_json::from_str::<Value>(request).expect("large JSON integer parses"); // iws-agent preserve the oversized numeric input exactly as JSON 2026-12-05-19-44
+            assert_eq!(tools.invoke("read_file", request).await, Err(ToolFault::InvalidRequest)); // iws-agent require an explicit invalid-input result 2026-12-05-19-44
+        } // iws-agent finish oversized line-number checks 2026-12-05-19-44
+    } // iws-agent finish line-number boundary regression 2026-12-05-19-44
 
     #[test] //DeepSeek-V4-flash
     fn shell_request_schema_bounds_cwd_and_timeout() {
