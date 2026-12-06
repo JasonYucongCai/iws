@@ -504,11 +504,24 @@ fn automation_path(directory: &Path, id: &str) -> Result<PathBuf, AutomationErro
     Ok(directory.join(format!("automation-{id}.db")))
 }
 
-fn read_automation_file(path: &Path) -> Result<Option<(i64, Automation, Vec<u8>)>, AutomationError> { // iws-agent retain live snapshots and recognize interrupted deletion cleanup 2026-12-06-10-21
-    if !path.symlink_metadata().map_err(storage_error)?.is_file() {
+fn read_automation_file(path: &Path) -> Result<Option<(i64, Automation, Vec<u8>)>, AutomationError> { // iws-agent treat missing and tombstoned records as absent 2026-12-06-13-50
+    let metadata = match path.symlink_metadata() { // iws-agent distinguish concurrent deletion from other filesystem errors 2026-12-06-13-50
+        Ok(metadata) => metadata, // iws-agent retain metadata for regular-file validation 2026-12-06-13-50
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None), // iws-agent treat a vanished directory entry as absent 2026-12-06-13-50
+        Err(error) => return Err(storage_error(error)), // iws-agent surface other metadata failures explicitly 2026-12-06-13-50
+    }; // iws-agent finish race-aware metadata lookup 2026-12-06-13-50
+    if !metadata.is_file() { // iws-agent preserve fail-closed handling for non-regular files 2026-12-06-13-50
         return Err(AutomationError::Unavailable);
     }
-    let database = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage_error)?;
+    let database = match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) { // iws-agent handle removal between metadata check and SQLite open 2026-12-06-13-50
+        Ok(database) => database, // iws-agent retain an opened automation record database 2026-12-06-13-50
+        Err(error) => { // iws-agent check only whether a failed open raced with deletion 2026-12-06-13-50
+            if matches!(path.symlink_metadata(), Err(metadata) if metadata.kind() == std::io::ErrorKind::NotFound) { // iws-agent confirm that the file vanished after discovery 2026-12-06-13-50
+                return Ok(None); // iws-agent let directory scans skip a concurrently removed record 2026-12-06-13-50
+            } // iws-agent finish concurrent-removal confirmation 2026-12-06-13-50
+            return Err(storage_error(error)); // iws-agent retain explicit failures for existing unreadable files 2026-12-06-13-50
+        } // iws-agent finish SQLite open error handling 2026-12-06-13-50
+    }; // iws-agent finish race-aware read-only open 2026-12-06-13-50
     let (rank, bytes): (i64, Vec<u8>) = database.query_row(
         "SELECT sort_order, record_json FROM automation WHERE singleton = 1 AND length(record_json) <= ?1",
         [SIZE_LIMIT as i64], |row| Ok((row.get(0)?, row.get(1)?)),
@@ -1189,6 +1202,20 @@ mod tests {
         assert_eq!(store.list().await.unwrap().len(), RECORD_LIMIT); // iws-agent accept exactly 100 live records despite the extra tombstone 2026-12-06-11-46
         assert!(!tombstone_path.exists()); // iws-agent verify interrupted tombstone cleanup completes 2026-12-06-11-46
     } // iws-agent finish tombstone-at-limit regression 2026-12-06-11-46
+
+    #[test] // iws-agent reproduce removal after automation-file discovery 2026-12-06-13-50
+    fn automation_file_removed_after_directory_discovery_is_absent() { // iws-agent avoid failing a collection scan on concurrent deletion 2026-12-06-13-50
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the discovered-file race fixture 2026-12-06-13-50
+        let record = stored_test_automation("removed-during-scan".into()); // iws-agent create one valid file-backed record 2026-12-06-13-50
+        let path = automation_path(directory.path(), &record.id).unwrap(); // iws-agent resolve the record's canonical file path 2026-12-06-13-50
+        let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize the initial record snapshot 2026-12-06-13-50
+        write_new_automation(directory.path(), &path, 0, &content).unwrap(); // iws-agent publish the file before directory discovery 2026-12-06-13-50
+        let discovered_path = std::fs::read_dir(directory.path()).unwrap().next().unwrap().unwrap().path(); // iws-agent retain the enumerated path as a scanner would 2026-12-06-13-50
+        std::fs::remove_file(&path).unwrap(); // iws-agent simulate deletion after discovery but before SQLite open 2026-12-06-13-50
+        assert!(read_automation_file(&discovered_path).unwrap().is_none()); // iws-agent treat the vanished record as absent rather than storage failure 2026-12-06-13-50
+        std::fs::create_dir(&discovered_path).unwrap(); // iws-agent reuse the path to verify non-regular entries remain rejected 2026-12-06-13-50
+        assert!(matches!(read_automation_file(&discovered_path), Err(AutomationError::Unavailable))); // iws-agent preserve fail-closed behavior for directories 2026-12-06-13-50
+    } // iws-agent finish concurrent file-removal regression 2026-12-06-13-50
 
     #[tokio::test] // iws-agent verify shared-SQLite migration preflight 2026-12-06-01-09
     async fn sqlite_automation_migration_rejects_oversized_record_sets_before_writing_files() { // iws-agent prevent partial migration of excess records 2026-12-06-01-09
