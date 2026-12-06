@@ -597,14 +597,27 @@ fn valid_local_time(value: &str) -> bool {
         && minute.parse::<u8>().is_ok_and(|minute| minute < 60)
 }
 
-fn valid_local_date(value: &str) -> bool {
-    let parts = value.split('-').collect::<Vec<_>>();
-    parts.len() == 3
-        && parts[0].len() == 4
-        && parts[0].parse::<u16>().is_ok()
-        && parts[1].parse::<u8>().is_ok_and(|month| (1..=12).contains(&month))
-        && parts[2].parse::<u8>().is_ok_and(|day| (1..=31).contains(&day))
-}
+fn valid_local_date(value: &str) -> bool { // iws-agent validate a canonical calendar date before claiming daily work 2026-12-06-03-53
+    let bytes = value.as_bytes(); // iws-agent check the fixed-width ASCII date representation 2026-12-06-03-53
+    if bytes.len() != 10 // iws-agent require YYYY-MM-DD byte length 2026-12-06-03-53
+        || bytes[4] != b'-' // iws-agent require the year-month separator 2026-12-06-03-53
+        || bytes[7] != b'-' // iws-agent require the month-day separator 2026-12-06-03-53
+        || bytes[..4].iter().chain(&bytes[5..7]).chain(&bytes[8..10]).any(|byte| !byte.is_ascii_digit()) // iws-agent reject signs, Unicode digits, and nonnumeric fields 2026-12-06-03-53
+    { // iws-agent finish canonical shape checks 2026-12-06-03-53
+        return false; // iws-agent reject malformed local-date input 2026-12-06-03-53
+    } // iws-agent finish date-format rejection 2026-12-06-03-53
+    let Ok(year) = value[..4].parse::<u16>() else { return false; }; // iws-agent parse the bounded four-digit year 2026-12-06-03-53
+    let Ok(month) = value[5..7].parse::<u8>() else { return false; }; // iws-agent parse the two-digit month 2026-12-06-03-53
+    let Ok(day) = value[8..10].parse::<u8>() else { return false; }; // iws-agent parse the two-digit day 2026-12-06-03-53
+    let days_in_month = match month { // iws-agent apply Gregorian month lengths 2026-12-06-03-53
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31, // iws-agent allow thirty-one-day months 2026-12-06-03-53
+        4 | 6 | 9 | 11 => 30, // iws-agent allow thirty-day months 2026-12-06-03-53
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29, // iws-agent apply the Gregorian leap-year rule 2026-12-06-03-53
+        2 => 28, // iws-agent allow non-leap February dates only through day twenty-eight 2026-12-06-03-53
+        _ => return false, // iws-agent reject months outside the calendar 2026-12-06-03-53
+    }; // iws-agent finish month-length selection 2026-12-06-03-53
+    (1..=days_in_month).contains(&day) // iws-agent reject zero and days beyond the selected month 2026-12-06-03-53
+} // iws-agent finish strict Gregorian local-date validation 2026-12-06-03-53
 
 fn normalize_folder_path(value: &str) -> Result<String, AutomationError> {
     let value = value.trim().replace('\\', "/");
@@ -896,6 +909,37 @@ mod tests {
         reopened.delete(entry.id).await.unwrap();
         assert!(store.list().await.unwrap().is_empty());
     }
+
+    #[test] // iws-agent verify padded Gregorian local-date validation 2026-12-06-03-53
+    fn local_date_validation_requires_exact_gregorian_dates() { // iws-agent reject impossible and noncanonical scheduler dates 2026-12-06-03-53
+        assert!(valid_local_date("2026-02-28")); // iws-agent preserve an ordinary valid date 2026-12-06-03-53
+        assert!(valid_local_date("2024-02-29")); // iws-agent accept leap day in a leap year 2026-12-06-03-53
+        assert!(valid_local_date("2000-02-29")); // iws-agent accept a century divisible by four hundred 2026-12-06-03-53
+        assert!(!valid_local_date("2026-02-29")); // iws-agent reject a non-leap-year February overflow 2026-12-06-03-53
+        assert!(!valid_local_date("1900-02-29")); // iws-agent reject a century year not divisible by four hundred 2026-12-06-03-53
+        assert!(!valid_local_date("2026-04-31")); // iws-agent reject a day beyond the month's calendar length 2026-12-06-03-53
+        assert!(!valid_local_date("2026-2-03")); // iws-agent reject a non-padded month 2026-12-06-03-53
+        assert!(!valid_local_date("2026-02-3")); // iws-agent reject a non-padded day 2026-12-06-03-53
+    } // iws-agent finish exact Gregorian date validation regression 2026-12-06-03-53
+
+    #[tokio::test] // iws-agent verify invalid dates cannot reserve daily runs 2026-12-06-03-53
+    async fn daily_claim_rejects_impossible_date_without_mutation() { // iws-agent keep schedule state unchanged on date rejection 2026-12-06-03-53
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the persisted automation fixture 2026-12-06-03-53
+        let store = AutomationStore::new(directory.path().join("automations.json")) // iws-agent exercise the production schedule claim path 2026-12-06-03-53
+            .with_workspace_root(directory.path().into()); // iws-agent provide the required workspace context 2026-12-06-03-53
+        let mut task = input("Daily calendar validation"); // iws-agent create a valid automation definition 2026-12-06-03-53
+        task.enabled = true; // iws-agent make the daily task eligible to claim 2026-12-06-03-53
+        task.trigger = AutomationTrigger::Daily; // iws-agent select the daily trigger 2026-12-06-03-53
+        task.schedule_time = Some("00:00".into()); // iws-agent make the task due at the supplied local time 2026-12-06-03-53
+        task.mode = AutomationMode::Autopilot; // iws-agent satisfy the daily-run mode requirement 2026-12-06-03-53
+        task.permission_mode = AutomationPermissionMode::AllowAll; // iws-agent satisfy the daily-run permission requirement 2026-12-06-03-53
+        let record = store.save(None, task).await.unwrap(); // iws-agent persist the eligible schedule 2026-12-06-03-53
+        assert!(matches!(store.claim_next_daily_due("2026-02-29".into(), "23:59".into()).await, Err(AutomationError::Invalid))); // iws-agent reject an impossible date before claiming work 2026-12-06-03-53
+        let stored = store.list().await.unwrap().into_iter().next().unwrap(); // iws-agent read back the unchanged schedule 2026-12-06-03-53
+        assert_eq!(stored.id, record.id); // iws-agent verify the original automation remains present 2026-12-06-03-53
+        assert!(stored.last_scheduled_date.is_none()); // iws-agent ensure invalid date was not persisted 2026-12-06-03-53
+        assert!(stored.run_history.is_empty()); // iws-agent ensure no daily run was reserved 2026-12-06-03-53
+    } // iws-agent finish invalid-date claim regression 2026-12-06-03-53
 
     #[tokio::test]
     async fn daily_claims_are_enabled_approved_and_once_per_local_date() {
