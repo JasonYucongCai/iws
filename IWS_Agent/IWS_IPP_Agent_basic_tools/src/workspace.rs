@@ -509,7 +509,6 @@ impl WorkspaceTools {
         let selector = request["path"].as_str().unwrap_or(".");
         match action {
             Action::Read => {
-                let content = self.read(selector)?;
                 let start = match request.get("start_line") { // iws-agent distinguish absent defaults from unrepresentable read bounds 2026-12-05-19-44
                     Some(value) => value.as_u64().ok_or(ToolFault::InvalidRequest)?, // iws-agent reject invalid numeric values instead of reading from line one 2026-12-05-19-44
                     None => 1, // iws-agent preserve the optional first-line default 2026-12-05-19-44
@@ -521,6 +520,7 @@ impl WorkspaceTools {
                 if start == 0 || end < start {
                     return Err(ToolFault::InvalidRequest);
                 }
+                let content = self.read(selector)?; // iws-agent validate the complete read range before filesystem access 2026-12-05-20-48
                 let skip = usize::try_from(start - 1).unwrap_or(usize::MAX);
                 let take = usize::try_from(end.saturating_sub(start).saturating_add(1))
                     .unwrap_or(usize::MAX);
@@ -2447,6 +2447,19 @@ mod tests {
             assert_eq!(tools.invoke("read_file", request).await, Err(ToolFault::InvalidRequest)); // iws-agent require an explicit invalid-input result 2026-12-05-19-44
         } // iws-agent finish oversized line-number checks 2026-12-05-19-44
     } // iws-agent finish line-number boundary regression 2026-12-05-19-44
+
+    #[tokio::test] // iws-agent reject reversed ranges before filesystem access 2026-12-05-20-48
+    async fn read_tool_rejects_reversed_range_before_file_access() { // iws-agent verify cross-field range validation precedes reads 2026-12-05-20-48
+        let root = tempfile::tempdir().unwrap(); // iws-agent create an empty local workspace fixture 2026-12-05-20-48
+        let tools = WorkspaceTools::open(ToolSet::Codex, root.path(), ToolPermissions::default()) // iws-agent use the public read-tool binding 2026-12-05-20-48
+            .unwrap(); // iws-agent complete local workspace initialization 2026-12-05-20-48
+        let result = tools.invoke( // iws-agent exercise a schema-valid but reversed line range 2026-12-05-20-48
+            "read_file", // iws-agent select the Codex read binding 2026-12-05-20-48
+            json!({"path": "missing.txt", "start_line": 2, "end_line": 1}), // iws-agent use a missing target to expose validation order 2026-12-05-20-48
+        ).await; // iws-agent finish the local read-tool invocation 2026-12-05-20-48
+
+        assert_eq!(result, Err(ToolFault::InvalidRequest)); // iws-agent require invalid input to win over filesystem failure 2026-12-05-20-48
+    } // iws-agent finish reversed-range validation regression 2026-12-05-20-48
 
     #[test] //DeepSeek-V4-flash
     fn shell_request_schema_bounds_cwd_and_timeout() {
