@@ -579,6 +579,45 @@ fn remove_deleted_automation_file(path: &Path) -> Result<(), AutomationError> { 
     } // iws-agent finish idempotent deletion cleanup 2026-12-06-10-21
 } // iws-agent finish tombstoned file removal helper 2026-12-06-10-21
 
+fn with_automation_creation_lock<Output>( // iws-agent coordinate collection admission across independently opened stores 2026-12-06-12-50
+    directory: &Path, // iws-agent scope the lock database to the automation collection 2026-12-06-12-50
+    operation: impl FnOnce() -> Result<Output, AutomationError>, // iws-agent run one bounded create while collection admission is exclusive 2026-12-06-12-50
+) -> Result<Output, AutomationError> { // iws-agent return the create result or a storage/capacity error 2026-12-06-12-50
+    let path = directory.join(".iws_automation_creation_lock.db"); // iws-agent share creation admission across store handles and processes 2026-12-06-12-50
+    let mut connection = automation_connection(&path)?; // iws-agent use the existing bounded SQLite connection policy 2026-12-06-12-50
+    connection // iws-agent initialize the lock database before any automation file is written 2026-12-06-12-50
+        .execute_batch("CREATE TABLE IF NOT EXISTS automation_creation_lock (singleton INTEGER PRIMARY KEY CHECK (singleton = 1));") // iws-agent persist a dedicated collection lock schema 2026-12-06-12-50
+        .map_err(storage_error)?; // iws-agent do not mutate collection data if lock initialization fails 2026-12-06-12-50
+    let transaction = connection // iws-agent hold a database-level collection lock while checking and creating 2026-12-06-12-50
+        .transaction_with_behavior(TransactionBehavior::Immediate) // iws-agent acquire the lock before recounting live records 2026-12-06-12-50
+        .map_err(storage_error)?; // iws-agent report lock acquisition failures explicitly 2026-12-06-12-50
+    let output = operation()?; // iws-agent perform the bounded count and new-file write while holding the lock 2026-12-06-12-50
+    drop(transaction); // iws-agent release the collection lock only after the new record is durable 2026-12-06-12-50
+    Ok(output) // iws-agent return the creation result after releasing the lock 2026-12-06-12-50
+} // iws-agent finish cross-process creation lock 2026-12-06-12-50
+
+fn count_live_automation_files(directory: &Path) -> Result<usize, AutomationError> { // iws-agent recount the persisted live collection inside its creation lock 2026-12-06-12-50
+    let mut count = 0usize; // iws-agent start a checked live-record count 2026-12-06-12-50
+    for entry in directory.read_dir().map_err(storage_error)? { // iws-agent inspect the current collection after serialized admission 2026-12-06-12-50
+        let path = entry.map_err(storage_error)?.path(); // iws-agent resolve each persisted entry before counting 2026-12-06-12-50
+        let Some(id) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("automation-")).and_then(|name| name.strip_suffix(".db")) else { continue }; // iws-agent ignore lock and unrelated files 2026-12-06-12-50
+        let snapshot = match read_automation_file(&path) { // iws-agent observe each existing file under its SQLite snapshot semantics 2026-12-06-12-50
+            Ok(snapshot) => snapshot, // iws-agent retain decoded live records and tombstone markers 2026-12-06-12-50
+            Err(AutomationError::Unavailable) if matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound) => continue, // iws-agent ignore a record concurrently removed by tombstone cleanup 2026-12-06-12-50
+            Err(error) => return Err(error), // iws-agent surface malformed or inaccessible persisted records 2026-12-06-12-50
+        }; // iws-agent finish race-aware file snapshot lookup 2026-12-06-12-50
+        let Some((_, record, _)) = snapshot else { continue }; // iws-agent do not count tombstones awaiting cleanup 2026-12-06-12-50
+        if record.id != id || automation_path(directory, id)? != path { // iws-agent reject malformed filenames rather than counting ambiguous records 2026-12-06-12-50
+            return Err(AutomationError::Unavailable); // iws-agent preserve the file-store identity invariant 2026-12-06-12-50
+        } // iws-agent finish persisted filename validation 2026-12-06-12-50
+        count = count.checked_add(1).ok_or(AutomationError::Unavailable)?; // iws-agent prevent the capacity count from overflowing 2026-12-06-12-50
+        if count > RECORD_LIMIT { // iws-agent fail closed if persisted state already exceeds the supported cap 2026-12-06-12-50
+            return Err(AutomationError::Unavailable); // iws-agent reject existing over-limit storage explicitly 2026-12-06-12-50
+        } // iws-agent finish existing collection-cap validation 2026-12-06-12-50
+    } // iws-agent finish the live automation scan 2026-12-06-12-50
+    Ok(count) // iws-agent return the count excluding deletion tombstones 2026-12-06-12-50
+} // iws-agent finish live automation file count 2026-12-06-12-50
+
 fn write_new_automation(directory: &Path, path: &Path, rank: i64, content: &[u8]) -> Result<(), AutomationError> {
     let temporary = tempfile::NamedTempFile::new_in(directory).map_err(storage_error)?;
     let mut database = automation_connection(temporary.path())?;
@@ -624,7 +663,12 @@ fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut
                 }
             } else {
                 next_rank = next_rank.checked_sub(1).ok_or(AutomationError::Unavailable)?;
-                write_new_automation(directory, &path, next_rank, &content)?;
+                with_automation_creation_lock(directory, || { // iws-agent serialize cross-handle capacity admission before publishing a new record 2026-12-06-12-50
+                    if count_live_automation_files(directory)? >= RECORD_LIMIT { // iws-agent recheck live persisted count after acquiring the creation lock 2026-12-06-12-50
+                        return Err(AutomationError::Invalid); // iws-agent reject a stale create that would exceed the supported collection size 2026-12-06-12-50
+                    } // iws-agent finish serialized record-cap check 2026-12-06-12-50
+                    write_new_automation(directory, &path, next_rank, &content) // iws-agent publish only after confirming one live slot remains 2026-12-06-12-50
+                })?; // iws-agent release the cross-process lock after the new file is durable 2026-12-06-12-50
             }
         }
         for (rank, previous, expected) in stored { // iws-agent retain the loaded snapshot while removing deleted files 2026-12-06-10-21
@@ -1010,6 +1054,51 @@ mod tests {
         assert!(matches!(updated.input.name.as_str(), "First writer" | "Second writer")); // iws-agent preserve the winning writer's complete value 2026-12-06-08-05
     } // iws-agent finish stale concurrent-update regression 2026-12-06-08-05
 
+    #[tokio::test] // iws-agent reproduce concurrent creation beyond the collection cap 2026-12-06-12-50
+    async fn concurrent_individual_file_creations_preserve_record_limit() { // iws-agent serialize capacity checks across independent store handles 2026-12-06-12-50
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate concurrent writers and their shared collection 2026-12-06-12-50
+        for rank in 0..RECORD_LIMIT - 1 { // iws-agent seed one slot below the persisted automation cap 2026-12-06-12-50
+            let id = format!("existing-{rank:03}"); // iws-agent create a deterministic existing record identity 2026-12-06-12-50
+            let record = stored_test_automation(id.clone()); // iws-agent build a valid existing automation 2026-12-06-12-50
+            let path = automation_path(directory.path(), &id).unwrap(); // iws-agent resolve its canonical per-record database 2026-12-06-12-50
+            let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent encode the bounded fixture record 2026-12-06-12-50
+            write_new_automation(directory.path(), &path, i64::try_from(rank).unwrap(), &content).unwrap(); // iws-agent persist 99 live records before the race 2026-12-06-12-50
+        } // iws-agent finish one-slot-remaining setup 2026-12-06-12-50
+        let make_store = || AutomationStore { // iws-agent create separate handles with independent in-process locks 2026-12-06-12-50
+            path: directory.path().to_path_buf(), // iws-agent point both operations at the same automation directory 2026-12-06-12-50
+            individual_files: true, // iws-agent exercise production per-file storage 2026-12-06-12-50
+            workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-06-12-50
+            lock: Default::default(), // iws-agent ensure only cross-handle coordination protects the cap 2026-12-06-12-50
+        }; // iws-agent finish independent store construction 2026-12-06-12-50
+        let barrier = Arc::new(std::sync::Barrier::new(2)); // iws-agent ensure both writers read the same 99-record snapshot 2026-12-06-12-50
+        let first_store = make_store(); // iws-agent retain the first writer through its asynchronous access 2026-12-06-12-50
+        let first_barrier = Arc::clone(&barrier); // iws-agent share the snapshot rendezvous with the first writer 2026-12-06-12-50
+        let first = first_store.access( // iws-agent start the first independent record creation 2026-12-06-12-50
+            move |records| { // iws-agent mutate only after this access loaded its snapshot 2026-12-06-12-50
+                first_barrier.wait(); // iws-agent synchronize both snapshots before either new file is written 2026-12-06-12-50
+                records.push(stored_test_automation("race-first".into())); // iws-agent request a distinct automation in the last available slot 2026-12-06-12-50
+                Ok(()) // iws-agent finish the first collection mutation 2026-12-06-12-50
+            }, // iws-agent finish the first writer operation 2026-12-06-12-50
+            true, // iws-agent persist the first new record 2026-12-06-12-50
+        ); // iws-agent finish first access request 2026-12-06-12-50
+        let second_store = make_store(); // iws-agent retain the second independent writer 2026-12-06-12-50
+        let second_barrier = Arc::clone(&barrier); // iws-agent share the same snapshot rendezvous with the second writer 2026-12-06-12-50
+        let second = second_store.access( // iws-agent start the competing record creation 2026-12-06-12-50
+            move |records| { // iws-agent mutate only after this access loaded its snapshot 2026-12-06-12-50
+                second_barrier.wait(); // iws-agent synchronize both snapshots before either new file is written 2026-12-06-12-50
+                records.push(stored_test_automation("race-second".into())); // iws-agent request a second distinct automation for the same last slot 2026-12-06-12-50
+                Ok(()) // iws-agent finish the competing collection mutation 2026-12-06-12-50
+            }, // iws-agent finish the second writer operation 2026-12-06-12-50
+            true, // iws-agent persist the competing new record 2026-12-06-12-50
+        ); // iws-agent finish second access request 2026-12-06-12-50
+        let (first, second) = tokio::join!(first, second); // iws-agent await both operations that observed the same available slot 2026-12-06-12-50
+        assert!(matches!( // iws-agent require one creation and reject the stale over-cap request 2026-12-06-12-50
+            (&first, &second), // iws-agent inspect the outcomes of both independent store handles without moving them 2026-12-06-12-50
+            (Ok(()), Err(AutomationError::Invalid)) | (Err(AutomationError::Invalid), Ok(())) // iws-agent accept only one file-backed creation at the boundary 2026-12-06-12-50
+        ), "first: {first:?}; second: {second:?}"); // iws-agent expose incorrect race outcomes in the regression 2026-12-06-12-50
+        assert_eq!(make_store().list().await.unwrap().len(), RECORD_LIMIT); // iws-agent verify the persisted store remains at exactly its supported cap 2026-12-06-12-50
+    } // iws-agent finish concurrent capacity regression 2026-12-06-12-50
+
     #[tokio::test] // iws-agent reproduce stale deletion racing a newer record update 2026-12-06-10-21
     async fn concurrent_individual_file_delete_rejects_stale_snapshot() { // iws-agent prevent deleting a record changed by another store handle 2026-12-06-10-21
         let directory = tempfile::tempdir().unwrap(); // iws-agent isolate both store handles and their shared record 2026-12-06-10-21
@@ -1096,6 +1185,7 @@ mod tests {
             workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-06-11-46
             lock: Default::default(), // iws-agent isolate operation synchronization 2026-12-06-11-46
         }; // iws-agent finish exact-limit test store setup 2026-12-06-11-46
+        assert_eq!(count_live_automation_files(directory.path()).unwrap(), RECORD_LIMIT); // iws-agent exclude pending tombstones from concurrent creation capacity checks 2026-12-06-12-50
         assert_eq!(store.list().await.unwrap().len(), RECORD_LIMIT); // iws-agent accept exactly 100 live records despite the extra tombstone 2026-12-06-11-46
         assert!(!tombstone_path.exists()); // iws-agent verify interrupted tombstone cleanup completes 2026-12-06-11-46
     } // iws-agent finish tombstone-at-limit regression 2026-12-06-11-46
