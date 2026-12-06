@@ -510,11 +510,11 @@ impl WorkspaceTools {
         match action {
             Action::Read => {
                 let start = match request.get("start_line") { // iws-agent distinguish absent defaults from unrepresentable read bounds 2026-12-05-19-44
-                    Some(value) => value.as_u64().ok_or(ToolFault::InvalidRequest)?, // iws-agent reject invalid numeric values instead of reading from line one 2026-12-05-19-44
+                    Some(value) => unsigned_json_integer(value).ok_or(ToolFault::InvalidRequest)?, // iws-agent honor schema-valid integral JSON numbers 2026-12-05-22-06
                     None => 1, // iws-agent preserve the optional first-line default 2026-12-05-19-44
                 }; // iws-agent finish explicit start-line parsing 2026-12-05-19-44
                 let end = match request.get("end_line") { // iws-agent distinguish absent end bounds from malformed numeric values 2026-12-05-19-44
-                    Some(value) => value.as_u64().ok_or(ToolFault::InvalidRequest)?, // iws-agent reject values outside the supported integer range 2026-12-05-19-44
+                    Some(value) => unsigned_json_integer(value).ok_or(ToolFault::InvalidRequest)?, // iws-agent honor schema-valid integral JSON numbers 2026-12-05-22-06
                     None => start.saturating_add(399), // iws-agent preserve the bounded default read window 2026-12-05-19-44
                 }; // iws-agent finish explicit end-line parsing 2026-12-05-19-44
                 if start == 0 || end < start {
@@ -750,12 +750,7 @@ impl WorkspaceTools {
             Some(selector) => self.path(selector, false)?,
             None => self.root.as_ref().clone(),
         };
-        let timeout_ms = match request.get("timeout_ms").and_then(Value::as_u64) {
-            //DeepSeek-V4-flash
-            Some(value) if (SHELL_TIMEOUT_MIN_MS..=SHELL_TIMEOUT_MAX_MS).contains(&value) => value, //DeepSeek-V4-flash
-            Some(_) => return Err(ToolFault::InvalidRequest), //DeepSeek-V4-flash
-            None => SHELL_TIMEOUT_DEFAULT_MS,                 //DeepSeek-V4-flash
-        }; //DeepSeek-V4-flash
+        let timeout_ms = shell_timeout_ms(request)?; // iws-agent preserve schema-valid timeout values and absent-only defaults 2026-12-05-22-06
         let started = Instant::now();
         let child = self.spawn_shell(command_text, &cwd)?;
         let shell_pid = child.id();
@@ -1031,6 +1026,35 @@ where
 fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, ToolFault> {
     value[key].as_str().ok_or(ToolFault::InvalidRequest)
 }
+
+fn unsigned_json_integer(value: &Value) -> Option<u64> { // iws-agent align JSON Schema integer values with exact u64 parsing 2026-12-05-22-06
+    let number = value.as_number()?; // iws-agent reject nonnumeric JSON values 2026-12-05-22-06
+    if let Some(integer) = number.as_u64() { // iws-agent preserve exact unsigned integer values 2026-12-05-22-06
+        return Some(integer); // iws-agent return already exact u64 values 2026-12-05-22-06
+    } // iws-agent finish exact integer fast path 2026-12-05-22-06
+    let value = number.as_f64()?; // iws-agent inspect schema-valid decimal representations 2026-12-05-22-06
+    if !value.is_finite() // iws-agent reject non-finite numeric values 2026-12-05-22-06
+        || value < 0.0 // iws-agent reject negative integer values 2026-12-05-22-06
+        || value.fract() != 0.0 // iws-agent reject fractional values 2026-12-05-22-06
+        || value >= 18_446_744_073_709_551_616.0 // iws-agent exclude the first value above u64::MAX 2026-12-05-22-06
+    { // iws-agent begin bounded conversion rejection 2026-12-05-22-06
+        return None; // iws-agent reject unrepresentable integer values 2026-12-05-22-06
+    } // iws-agent finish bounded conversion rejection 2026-12-05-22-06
+    let integer = value as u64; // iws-agent convert only the validated exact integer 2026-12-05-22-06
+    (integer as f64 == value).then_some(integer) // iws-agent require a lossless numeric round trip 2026-12-05-22-06
+} // iws-agent finish exact unsigned JSON integer parsing 2026-12-05-22-06
+
+fn shell_timeout_ms(request: &Value) -> Result<u64, ToolFault> { // iws-agent distinguish missing timeout from invalid integer input 2026-12-05-22-06
+    let timeout_ms = match request.get("timeout_ms") { // iws-agent apply the timeout default only when omitted 2026-12-05-22-06
+        Some(value) => unsigned_json_integer(value).ok_or(ToolFault::InvalidRequest)?, // iws-agent parse schema-valid integer representations 2026-12-05-22-06
+        None => SHELL_TIMEOUT_DEFAULT_MS, // iws-agent preserve the documented omitted-timeout default 2026-12-05-22-06
+    }; // iws-agent finish timeout input parsing 2026-12-05-22-06
+    if (SHELL_TIMEOUT_MIN_MS..=SHELL_TIMEOUT_MAX_MS).contains(&timeout_ms) { // iws-agent enforce the documented timeout interval 2026-12-05-22-06
+        Ok(timeout_ms) // iws-agent return a validated shell timeout 2026-12-05-22-06
+    } else { // iws-agent handle out-of-range timeout values 2026-12-05-22-06
+        Err(ToolFault::InvalidRequest) // iws-agent reject out-of-range timeout values 2026-12-05-22-06
+    } // iws-agent finish shell timeout validation 2026-12-05-22-06
+} // iws-agent finish shell timeout parsing 2026-12-05-22-06
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)] //DeepSeek-V4-flash
 enum StopReason {
@@ -2460,6 +2484,30 @@ mod tests {
 
         assert_eq!(result, Err(ToolFault::InvalidRequest)); // iws-agent require invalid input to win over filesystem failure 2026-12-05-20-48
     } // iws-agent finish reversed-range validation regression 2026-12-05-20-48
+
+    #[tokio::test] // iws-agent verify schema-valid integral decimal read bounds 2026-12-05-22-02
+    async fn read_tool_accepts_integral_decimal_line_bounds() { // iws-agent keep read parsing aligned with JSON Schema integers 2026-12-05-22-02
+        let root = tempfile::tempdir().unwrap(); // iws-agent create a local read fixture 2026-12-05-22-02
+        std::fs::write(root.path().join("notes.txt"), "first\nsecond\n").unwrap(); // iws-agent provide two numbered lines 2026-12-05-22-02
+        let tools = WorkspaceTools::open(ToolSet::Codex, root.path(), ToolPermissions::default()) // iws-agent exercise the public Codex read binding 2026-12-05-22-02
+            .unwrap(); // iws-agent complete local workspace initialization 2026-12-05-22-02
+        let request = json!({"path": "notes.txt", "start_line": 2.0, "end_line": 2.0}); // iws-agent use mathematically integral JSON numbers 2026-12-05-22-02
+        let descriptor = tools.descriptors.iter().find(|item| item.tool_id == "read_file").unwrap(); // iws-agent locate the advertised request contract 2026-12-05-22-02
+        assert!(jsonschema::is_valid(&descriptor.request_schema, &request)); // iws-agent confirm the schema accepts the request 2026-12-05-22-02
+        assert_eq!(tools.invoke("read_file", request).await.unwrap()["content"], "second"); // iws-agent require runtime behavior to match schema acceptance 2026-12-05-22-02
+    } // iws-agent finish integral-decimal read regression 2026-12-05-22-02
+
+    #[test] // iws-agent verify shell timeout integer-schema parsing without process startup 2026-12-05-22-06
+    fn shell_timeout_parser_preserves_integer_schema_semantics() { // iws-agent prevent silent defaulting of integral decimal timeouts 2026-12-05-22-06
+        let descriptor = ToolSpec::new("run_in_terminal", Action::Shell).descriptor(); // iws-agent inspect the advertised shell request contract 2026-12-05-22-06
+        let request = json!({"command": "not executed", "timeout_ms": 1000.0}); // iws-agent use a schema-valid integral decimal timeout 2026-12-05-22-06
+        assert!(jsonschema::is_valid(&descriptor.request_schema, &request)); // iws-agent confirm schema acceptance without running a child 2026-12-05-22-06
+        assert_eq!(shell_timeout_ms(&request), Ok(SHELL_TIMEOUT_MIN_MS)); // iws-agent preserve the explicitly selected timeout value 2026-12-05-22-06
+        assert_eq!(shell_timeout_ms(&json!({"command": "not executed"})), Ok(SHELL_TIMEOUT_DEFAULT_MS)); // iws-agent retain default behavior only for omission 2026-12-05-22-06
+        assert_eq!(shell_timeout_ms(&json!({"timeout_ms": 1000.5})), Err(ToolFault::InvalidRequest)); // iws-agent reject fractional values rather than defaulting 2026-12-05-22-06
+        assert_eq!(unsigned_json_integer(&json!(u64::MAX)), Some(u64::MAX)); // iws-agent preserve the exact inclusive u64 boundary 2026-12-05-22-06
+        assert_eq!(unsigned_json_integer(&json!(18_446_744_073_709_551_616.0)), None); // iws-agent reject the first unrepresentable u64 value 2026-12-05-22-06
+    } // iws-agent finish shell timeout schema regression 2026-12-05-22-06
 
     #[test] //DeepSeek-V4-flash
     fn shell_request_schema_bounds_cwd_and_timeout() {
