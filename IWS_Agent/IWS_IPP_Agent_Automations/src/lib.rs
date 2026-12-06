@@ -816,6 +816,22 @@ fn validate_folder(root: &Path, relative: &str) -> Result<(), AutomationError> {
     Ok(())
 }
 
+fn collect_bounded_directory_entries<T>( // iws-agent cap automation directory-entry buffering and reads 2026-12-06-14-58
+    mut entries: impl Iterator<Item = std::io::Result<T>>, // iws-agent consume one directory iterator lazily 2026-12-06-14-58
+    limit: usize, // iws-agent enforce the remaining global entry allowance 2026-12-06-14-58
+) -> (Vec<T>, usize) { // iws-agent cap automation directory-entry buffering and reads 2026-12-06-14-57
+    let mut collected = Vec::new(); // iws-agent retain only successful entries within the supplied budget 2026-12-06-14-57
+    let mut consumed = 0usize; // iws-agent count every raw directory result against the global budget 2026-12-06-14-57
+    while consumed < limit { // iws-agent stop before requesting an entry beyond the remaining budget 2026-12-06-14-57
+        let Some(entry) = entries.next() else { break; }; // iws-agent stop cleanly when the directory is exhausted 2026-12-06-14-57
+        consumed += 1; // iws-agent account for each attempted directory entry 2026-12-06-14-57
+        if let Ok(entry) = entry { // iws-agent preserve the existing skip behavior for per-entry read errors 2026-12-06-14-57
+            collected.push(entry); // iws-agent keep the sortable batch within the global entry bound 2026-12-06-14-57
+        } // iws-agent finish bounded entry handling 2026-12-06-14-57
+    } // iws-agent stop iteration at the configured budget 2026-12-06-14-57
+    (collected, consumed) // iws-agent return bounded entries and exact iterator consumption 2026-12-06-14-57
+} // iws-agent finish bounded automation directory entry collection 2026-12-06-14-57
+
 fn discover_folders(root: &Path) -> Result<Vec<String>, AutomationError> {
     let root = root
         .canonicalize()
@@ -833,11 +849,12 @@ fn discover_folders(root: &Path) -> Result<Vec<String>, AutomationError> {
         let Ok(entries) = std::fs::read_dir(&parent) else {
             continue;
         };
-        let mut entries = entries.filter_map(Result::ok).collect::<Vec<_>>();
+        let remaining_entries = FOLDER_ENTRY_LIMIT - visited; // iws-agent compute the unspent global directory-entry budget 2026-12-06-14-57
+        let (mut entries, consumed) = collect_bounded_directory_entries(entries, remaining_entries); // iws-agent bound each materialized directory batch 2026-12-06-14-57
+        visited += consumed; // iws-agent count raw iterator results across the complete traversal 2026-12-06-14-57
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
-            visited += 1;
-            if visited > FOLDER_ENTRY_LIMIT || folders.len() >= FOLDER_RESULT_LIMIT {
+            if folders.len() >= FOLDER_RESULT_LIMIT { // iws-agent retain the existing folder result ceiling 2026-12-06-14-57
                 break;
             }
             let Ok(file_type) = entry.file_type() else {
@@ -866,6 +883,9 @@ fn discover_folders(root: &Path) -> Result<Vec<String>, AutomationError> {
             folders.push(relative.to_string_lossy().replace('\\', "/"));
             pending.push((path, depth + 1));
         }
+        if visited >= FOLDER_ENTRY_LIMIT { // iws-agent stop queued traversal once the global scan budget is exhausted 2026-12-06-14-57
+            break; // iws-agent avoid reading any later queued directory after the cap 2026-12-06-14-57
+        } // iws-agent finish global entry-budget termination 2026-12-06-14-57
     }
     folders.sort();
     if folders.first().is_none_or(|folder| folder != ".") {
@@ -1463,6 +1483,28 @@ mod tests {
             Err(AutomationError::Invalid)
         ));
     }
+
+    #[test] // iws-agent test the configured directory-entry ceiling 2026-12-06-14-58
+    fn folder_discovery_budget_counts_errors_without_overreading() { // iws-agent cover the exact global raw-entry budget 2026-12-06-14-58
+        let consumed = std::cell::Cell::new(0usize); // iws-agent observe how many directory results the helper requests 2026-12-06-14-58
+        let entries = std::iter::from_fn(|| { // iws-agent provide one result beyond the configured budget 2026-12-06-14-58
+            let index = consumed.get(); // iws-agent identify the next synthetic directory result 2026-12-06-14-58
+            if index > FOLDER_ENTRY_LIMIT { // iws-agent stop after producing one extra result 2026-12-06-14-58
+                return None; // iws-agent finish the finite test iterator 2026-12-06-14-58
+            } // iws-agent finish the iterator exhaustion guard 2026-12-06-14-58
+            consumed.set(index + 1); // iws-agent track every requested result 2026-12-06-14-58
+            Some(if index == 1 { // iws-agent insert a failed result within the counted budget 2026-12-06-14-58
+                Err(std::io::Error::other("simulated directory entry error")) // iws-agent verify failed reads still consume budget 2026-12-06-14-58
+            } else { // iws-agent include valid entries on either side of the failure 2026-12-06-14-58
+                Ok(index) // iws-agent retain successful entry payloads 2026-12-06-14-58
+            }) // iws-agent finish one raw directory result 2026-12-06-14-58
+        }); // iws-agent complete the instrumented directory iterator 2026-12-06-14-58
+        let (collected, visited) = collect_bounded_directory_entries(entries, FOLDER_ENTRY_LIMIT); // iws-agent enforce the configured global scan ceiling 2026-12-06-14-58
+        assert_eq!(collected.len(), FOLDER_ENTRY_LIMIT - 1); // iws-agent verify the failed result is skipped but still counted 2026-12-06-14-58
+        assert_eq!(collected[1], 2); // iws-agent verify a valid result after the failure is retained 2026-12-06-14-58
+        assert_eq!(visited, FOLDER_ENTRY_LIMIT); // iws-agent verify the exact configured number of raw results is consumed 2026-12-06-14-58
+        assert_eq!(consumed.get(), FOLDER_ENTRY_LIMIT); // iws-agent verify the extra result was never requested 2026-12-06-14-58
+    } // iws-agent finish bounded directory iterator regression 2026-12-06-14-58
 
     #[tokio::test]
     async fn shared_sqlite_records_move_to_independent_automation_files() {
