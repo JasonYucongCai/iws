@@ -97,6 +97,8 @@ pub enum AutomationError {
 
 const RECORD_LIMIT: usize = 100;
 const SIZE_LIMIT: u64 = 2 * 1024 * 1024;
+const AUTOMATION_DIRECTORY_ENTRY_LIMIT: usize = 10_000; // iws-agent bound raw persisted-store directory scans 2026-12-06-20-13
+const AUTOMATION_CREATE_DIRECTORY_ENTRY_LIMIT: usize = AUTOMATION_DIRECTORY_ENTRY_LIMIT - 1; // iws-agent reserve one entry for the newly published record 2026-12-06-20-17
 const FOLDER_DEPTH_LIMIT: usize = 4;
 const FOLDER_ENTRY_LIMIT: usize = 10_000;
 const FOLDER_RESULT_LIMIT: usize = 256;
@@ -642,7 +644,10 @@ fn with_automation_creation_lock<Output>( // iws-agent coordinate collection adm
 
 fn count_live_automation_files(directory: &Path) -> Result<usize, AutomationError> { // iws-agent recount the persisted live collection inside its creation lock 2026-12-06-12-50
     let mut count = 0usize; // iws-agent start a checked live-record count 2026-12-06-12-50
-    for entry in directory.read_dir().map_err(storage_error)? { // iws-agent inspect the current collection after serialized admission 2026-12-06-12-50
+    for (entry_index, entry) in directory.read_dir().map_err(storage_error)?.enumerate() { // iws-agent inspect collection and bound create-admission scan work 2026-12-06-20-17
+        if entry_index >= AUTOMATION_CREATE_DIRECTORY_ENTRY_LIMIT { // iws-agent reserve one entry for the record being admitted 2026-12-06-20-17
+            return Err(AutomationError::Unavailable); // iws-agent reject publication that would exceed the directory ceiling 2026-12-06-20-17
+        } // iws-agent finish create-scan boundary check 2026-12-06-20-17
         let path = entry.map_err(storage_error)?.path(); // iws-agent resolve each persisted entry before counting 2026-12-06-12-50
         let Some(id) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("automation-")).and_then(|name| name.strip_suffix(".db")) else { continue }; // iws-agent ignore lock and unrelated files 2026-12-06-12-50
         let snapshot = match read_automation_file(&path) { // iws-agent observe each existing file under its SQLite snapshot semantics 2026-12-06-12-50
@@ -678,7 +683,10 @@ fn write_new_automation(directory: &Path, path: &Path, rank: i64, content: &[u8]
 
 fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut Vec<Automation>) -> Result<Output, AutomationError>, write: bool) -> Result<Output, AutomationError> {
     let mut stored = Vec::new();
-    for entry in directory.read_dir().map_err(storage_error)? {
+    for (entry_index, entry) in directory.read_dir().map_err(storage_error)?.enumerate() { // iws-agent bound the complete raw-entry scan before exposing records 2026-12-06-20-17
+        if entry_index >= AUTOMATION_DIRECTORY_ENTRY_LIMIT { // iws-agent enforce the inclusive listing scan ceiling 2026-12-06-20-17
+            return Err(AutomationError::Unavailable); // iws-agent fail closed instead of returning a partial collection 2026-12-06-20-17
+        } // iws-agent finish file-backed listing scan boundary 2026-12-06-20-17
         let path = entry.map_err(storage_error)?.path();
         let Some(id) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("automation-")).and_then(|name| name.strip_suffix(".db")) else { continue };
         let Some((rank, record, content)) = read_automation_file(&path)? else { // iws-agent skip records already marked for deletion 2026-12-06-10-21
@@ -1705,6 +1713,29 @@ mod tests {
         assert_eq!(visited, FOLDER_ENTRY_LIMIT); // iws-agent verify the exact configured number of raw results is consumed 2026-12-06-14-58
         assert_eq!(consumed.get(), FOLDER_ENTRY_LIMIT); // iws-agent verify the extra result was never requested 2026-12-06-14-58
     } // iws-agent finish bounded directory iterator regression 2026-12-06-14-58
+
+    #[tokio::test] // iws-agent reject automation storage directories beyond the scan budget 2026-12-06-20-22
+    async fn automation_file_scans_enforce_raw_entry_limits() { // iws-agent cover exact listing and create-admission boundaries 2026-12-06-20-22
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate a file-backed automation collection fixture 2026-12-06-20-22
+        for index in 0..(AUTOMATION_CREATE_DIRECTORY_ENTRY_LIMIT - 1) { // iws-agent create entries leaving room for the lock and new record 2026-12-06-20-22
+            std::fs::write(directory.path().join(format!("unrelated-{index}")), b"").unwrap(); // iws-agent prove ignored entries consume scan capacity 2026-12-06-20-22
+        } // iws-agent finish the create-admission boundary fixture 2026-12-06-20-22
+        std::fs::write(directory.path().join(".iws_automation_creation_lock.db"), b"").unwrap(); // iws-agent include the lock database created before record admission 2026-12-06-20-22
+        assert_eq!(count_live_automation_files(directory.path()), Ok(0)); // iws-agent accept the exact create-admission boundary with its lock file 2026-12-06-20-22
+        let store = AutomationStore { // iws-agent exercise the production file-backed listing path 2026-12-06-20-22
+            path: directory.path().to_path_buf(), // iws-agent point the store at the temporary collection 2026-12-06-20-22
+            individual_files: true, // iws-agent select the per-automation file backend 2026-12-06-20-22
+            workspace_root: None, // iws-agent omit unrelated folder discovery configuration 2026-12-06-20-22
+            lock: Default::default(), // iws-agent isolate operation synchronization 2026-12-06-20-22
+        }; // iws-agent finish the test store setup 2026-12-06-20-22
+        let create_limit_entry = AUTOMATION_CREATE_DIRECTORY_ENTRY_LIMIT - 1; // iws-agent identify the first raw entry that leaves no room for publication 2026-12-06-20-22
+        std::fs::write(directory.path().join(format!("unrelated-{create_limit_entry}")), b"").unwrap(); // iws-agent fill the directory to the inclusive listing limit 2026-12-06-20-22
+        assert!(matches!(count_live_automation_files(directory.path()), Err(AutomationError::Unavailable))); // iws-agent reject create admission when no room remains for its new database 2026-12-06-20-22
+        assert_eq!(store.list().await.unwrap().len(), 0); // iws-agent allow complete listing at the inclusive scan limit 2026-12-06-20-22
+        let listing_overflow_entry = AUTOMATION_DIRECTORY_ENTRY_LIMIT - 1; // iws-agent identify the next entry beyond the inclusive listing budget 2026-12-06-20-22
+        std::fs::write(directory.path().join(format!("unrelated-{listing_overflow_entry}")), b"").unwrap(); // iws-agent add one raw entry beyond the listing budget 2026-12-06-20-22
+        assert!(matches!(store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject over-limit collections rather than return partial records 2026-12-06-20-22
+    } // iws-agent finish bounded automation storage scans regression 2026-12-06-20-22
 
     #[tokio::test]
     async fn shared_sqlite_records_move_to_independent_automation_files() {
