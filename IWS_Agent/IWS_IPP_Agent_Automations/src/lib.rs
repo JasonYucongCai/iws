@@ -103,6 +103,7 @@ const FOLDER_DEPTH_LIMIT: usize = 4;
 const FOLDER_ENTRY_LIMIT: usize = 10_000;
 const FOLDER_RESULT_LIMIT: usize = 256;
 const RUN_HISTORY_LIMIT: usize = 50;
+const RUN_SUMMARY_CHARACTER_LIMIT: usize = 512; // iws-agent share the run-summary character bound across writes and reads 2026-12-07-07-18
 const SQLITE_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5); // iws-agent share the bounded lock wait across automation database connections 2026-12-06-18-59
 const SESSION_ID_LIMIT: usize = 128; // iws-agent align automation run references with history IDs 2026-12-06-15-55
 const DELETED_AUTOMATION_RECORD: &[u8] = b"__iws_automation_deleted_v1__"; // iws-agent distinguish pending deletion cleanup from a live record 2026-12-06-10-21
@@ -168,6 +169,7 @@ impl AutomationStore {
                 validate_record_count(&records)?; // iws-agent reject oversized migration input before publishing files 2026-12-06-01-09
                 validate_run_history_limit(&records)?; // iws-agent enforce the existing history cap before migration publication 2026-12-06-06-01
                 validate_persisted_run_lifecycle(&records)?; // iws-agent reject persisted status and finish-time mismatches before migration 2026-12-07-02-25
+                validate_persisted_run_summaries(&records)?; // iws-agent reject over-limit migration summaries before publishing files 2026-12-07-07-18
                 validate_persisted_schedule_dates(&records)?; // iws-agent reject malformed daily de-duplication markers before migration 2026-12-07-03-26
                 validate_persisted_daily_schedules(&records)?; // iws-agent reject invalid daily execution definitions before migration 2026-12-07-04-36
                 validate_persisted_automation_text_fields(&records)?; // iws-agent reject malformed saved names and prompts before migration 2026-12-07-05-42
@@ -339,7 +341,7 @@ impl AutomationStore {
                 run.finished_at_unix_ms = Some(finished_at); // iws-agent persist only a checked run finish time 2026-12-05-23-52
                 run.status = status;
                 run.session_id = session_id;
-                run.summary = summary.map(|value| value.chars().take(512).collect());
+                run.summary = summary.map(|value| value.chars().take(RUN_SUMMARY_CHARACTER_LIMIT).collect()); // iws-agent retain completion-time truncation under the shared summary bound 2026-12-07-07-18
                 Ok(run.clone())
             },
             true,
@@ -528,6 +530,22 @@ fn validate_persisted_run_lifecycle(records: &[Automation]) -> Result<(), Automa
     } // iws-agent finish persisted run lifecycle validation 2026-12-07-02-25
 } // iws-agent finish shared run status and timestamp guard 2026-12-07-02-25
 
+fn validate_persisted_run_summaries(records: &[Automation]) -> Result<(), AutomationError> { // iws-agent keep persisted run summaries within the completion-time text bound 2026-12-07-07-18
+    let oversized_summary = records // iws-agent inspect all run summaries before exposure or migration 2026-12-07-07-18
+        .iter() // iws-agent traverse the bounded automation collection 2026-12-07-07-18
+        .flat_map(|record| record.run_history.iter()) // iws-agent inspect each run within the existing history limit 2026-12-07-07-18
+        .any(|run| { // iws-agent reject the collection when any summary exceeds the writer contract 2026-12-07-07-18
+            run.summary.as_deref().is_some_and(|summary| { // iws-agent allow absent summaries and validate present text 2026-12-07-07-18
+                summary.chars().take(RUN_SUMMARY_CHARACTER_LIMIT + 1).count() > RUN_SUMMARY_CHARACTER_LIMIT // iws-agent bound scanning and count Unicode characters like finish_run 2026-12-07-07-18
+            }) // iws-agent finish one summary boundary check 2026-12-07-07-18
+        }); // iws-agent finish collection-wide run-summary validation 2026-12-07-07-18
+    if oversized_summary { // iws-agent fail closed for malformed persisted history 2026-12-07-07-18
+        Err(AutomationError::Unavailable) // iws-agent classify invalid stored summaries as unavailable 2026-12-07-07-18
+    } else { // iws-agent preserve missing and in-limit summaries 2026-12-07-07-18
+        Ok(()) // iws-agent retain run details accepted by normal completion writes 2026-12-07-07-18
+    } // iws-agent finish persisted summary validation 2026-12-07-07-18
+} // iws-agent finish shared persisted run-summary guard 2026-12-07-07-18
+
 fn validate_persisted_schedule_dates(records: &[Automation]) -> Result<(), AutomationError> { // iws-agent protect daily de-duplication with canonical persisted dates 2026-12-07-03-26
     if records.iter().any(|record| record.last_scheduled_date.as_deref().is_some_and(|date| !valid_local_date(date))) { // iws-agent reject any stored marker the scheduler would not produce 2026-12-07-03-26
         Err(AutomationError::Unavailable) // iws-agent fail closed before malformed state can bypass duplicate suppression 2026-12-07-03-26
@@ -650,6 +668,7 @@ fn read_automation_file(path: &Path) -> Result<Option<(i64, Automation, Vec<u8>)
     let mut records = serde_json::from_slice::<Vec<Automation>>(&bytes).map_err(storage_error)?;
     validate_run_history_limit(&records)?; // iws-agent bound persisted history in every individual automation file 2026-12-06-06-01
     validate_persisted_run_lifecycle(&records)?; // iws-agent reject stored status and finish-time mismatches before returning records 2026-12-07-02-25
+    validate_persisted_run_summaries(&records)?; // iws-agent reject over-limit run summaries before exposing file records 2026-12-07-07-18
     validate_persisted_schedule_dates(&records)?; // iws-agent reject malformed daily de-duplication markers before file records are exposed 2026-12-07-03-26
     validate_persisted_daily_schedules(&records)?; // iws-agent reject invalid daily definitions before file records are exposed 2026-12-07-04-36
     validate_persisted_automation_text_fields(&records)?; // iws-agent reject invalid saved text before file records are exposed 2026-12-07-05-42
@@ -1059,6 +1078,7 @@ fn read(path: &Path) -> Result<Vec<Automation>, AutomationError> {
     } // iws-agent finish legacy automation ID validation 2026-12-07-00-46
     validate_run_history_limit(&records)?; // iws-agent bound each legacy automation history before returning it 2026-12-06-06-01
     validate_persisted_run_lifecycle(&records)?; // iws-agent reject legacy status and finish-time mismatches before exposure 2026-12-07-02-25
+    validate_persisted_run_summaries(&records)?; // iws-agent reject over-limit run summaries before exposing legacy records 2026-12-07-07-18
     validate_persisted_schedule_dates(&records)?; // iws-agent reject malformed daily de-duplication markers before legacy records are exposed 2026-12-07-03-26
     validate_persisted_daily_schedules(&records)?; // iws-agent reject invalid daily definitions before legacy records are exposed 2026-12-07-04-36
     validate_persisted_automation_text_fields(&records)?; // iws-agent reject invalid saved text before legacy records are exposed 2026-12-07-05-42
@@ -2060,6 +2080,75 @@ mod tests {
         assert!(matches!(AutomationStore::open_sqlite(database_path, legacy_fallback).await, Err(AutomationError::Unavailable))); // iws-agent reject invalid input before publishing migrated records 2026-12-07-05-42
         assert!(!automation_path(migration_directory.path(), &record.id).unwrap().exists()); // iws-agent verify migration rejection leaves no record file 2026-12-07-05-42
     } // iws-agent finish persisted prompt validation regression 2026-12-07-05-42
+
+    #[tokio::test] // iws-agent reproduce persisted summaries beyond the write cap 2026-12-07-07-18
+    async fn persisted_automation_rejects_oversized_run_summaries() { // iws-agent prevent over-limit run summaries from being exposed or migrated 2026-12-07-07-18
+        let mut record = stored_test_automation("oversized-summary".into()); // iws-agent keep the automation identity and definition valid 2026-12-07-07-18
+        record.run_history = vec![AutomationRun { // iws-agent persist one otherwise-valid terminal run 2026-12-07-07-18
+            id: "run-1".into(), // iws-agent provide a unique run identity 2026-12-07-07-18
+            started_at_unix_ms: 1, // iws-agent use a representable start timestamp 2026-12-07-07-18
+            finished_at_unix_ms: Some(2), // iws-agent keep the terminal lifecycle shape valid 2026-12-07-07-18
+            status: AutomationRunStatus::Completed, // iws-agent keep the run state terminal 2026-12-07-07-18
+            session_id: None, // iws-agent omit unrelated history references 2026-12-07-07-18
+            summary: Some("s".repeat(RUN_SUMMARY_CHARACTER_LIMIT + 1)), // iws-agent exceed the normal summary bound by one character 2026-12-07-07-18
+        }]; // iws-agent finish the oversized summary fixture 2026-12-07-07-18
+        let legacy_directory = tempfile::tempdir().unwrap(); // iws-agent isolate the legacy JSON reader fixture 2026-12-07-07-18
+        let legacy_path = legacy_directory.path().join("automations.json"); // iws-agent select the legacy collection file 2026-12-07-07-18
+        std::fs::write(&legacy_path, serde_json::to_vec(std::slice::from_ref(&record)).unwrap()).unwrap(); // iws-agent bypass normal summary truncation with persisted bytes 2026-12-07-07-18
+        let legacy_store = AutomationStore::new(legacy_path); // iws-agent exercise persisted legacy data through the public API 2026-12-07-07-18
+        assert!(matches!(legacy_store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject oversized legacy summaries before exposure 2026-12-07-07-18
+
+        let file_directory = tempfile::tempdir().unwrap(); // iws-agent isolate per-automation SQLite storage 2026-12-07-07-18
+        let file_path = automation_path(file_directory.path(), &record.id).unwrap(); // iws-agent resolve the canonical record database 2026-12-07-07-18
+        let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent encode one bounded malformed record 2026-12-07-07-18
+        write_new_automation(file_directory.path(), &file_path, 0, &content).unwrap(); // iws-agent persist the summary outside normal writers 2026-12-07-07-18
+        let file_store = AutomationStore { // iws-agent exercise per-file exposure through the public API 2026-12-07-07-18
+            path: file_directory.path().to_path_buf(), // iws-agent bind the isolated automation directory 2026-12-07-07-18
+            individual_files: true, // iws-agent select independent record storage 2026-12-07-07-18
+            workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-07-07-18
+            lock: Default::default(), // iws-agent isolate operation synchronization 2026-12-07-07-18
+        }; // iws-agent finish file-backed store setup 2026-12-07-07-18
+        assert!(matches!(file_store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject oversized per-file summaries before exposure 2026-12-07-07-18
+
+        let migration_directory = tempfile::tempdir().unwrap(); // iws-agent isolate the shared-SQLite migration fixture 2026-12-07-07-18
+        let database_path = migration_directory.path().join("automation.db"); // iws-agent select the source snapshot database 2026-12-07-07-18
+        let legacy_fallback = migration_directory.path().join("automations.json"); // iws-agent provide the normal legacy fallback location 2026-12-07-07-18
+        let connection = Connection::open(&database_path).unwrap(); // iws-agent create the shared migration source 2026-12-07-07-18
+        connection.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent define the supported snapshot schema 2026-12-07-07-18
+        connection.execute("INSERT INTO automation_state VALUES (1, ?1)", params![serde_json::to_vec(std::slice::from_ref(&record)).unwrap()]).unwrap(); // iws-agent persist over-limit content in the migration snapshot 2026-12-07-07-18
+        drop(connection); // iws-agent close the snapshot before production migration 2026-12-07-07-18
+        assert!(matches!(AutomationStore::open_sqlite(database_path, legacy_fallback).await, Err(AutomationError::Unavailable))); // iws-agent reject invalid input before publishing migrated records 2026-12-07-07-18
+        assert!(!automation_path(migration_directory.path(), &record.id).unwrap().exists()); // iws-agent verify migration rejection leaves no record file 2026-12-07-07-18
+    } // iws-agent finish persisted summary validation regression 2026-12-07-07-18
+
+    #[test] // iws-agent verify persisted summaries use the writer's character boundary 2026-12-07-07-18
+    fn persisted_run_summary_validation_preserves_character_boundary() { // iws-agent retain exact multi-byte summary limits 2026-12-07-07-18
+        let mut record = stored_test_automation("summary-boundary".into()); // iws-agent keep unrelated automation fields valid 2026-12-07-07-18
+        record.run_history = vec![AutomationRun { // iws-agent build one valid terminal run at the limit 2026-12-07-07-18
+            id: "run-1".into(), // iws-agent provide a unique run identity 2026-12-07-07-18
+            started_at_unix_ms: 1, // iws-agent use a representable start timestamp 2026-12-07-07-18
+            finished_at_unix_ms: Some(2), // iws-agent keep the terminal lifecycle shape valid 2026-12-07-07-18
+            status: AutomationRunStatus::Completed, // iws-agent keep the run state terminal 2026-12-07-07-18
+            session_id: None, // iws-agent omit unrelated history references 2026-12-07-07-18
+            summary: Some("é".repeat(RUN_SUMMARY_CHARACTER_LIMIT)), // iws-agent verify multibyte text counts as characters, not bytes 2026-12-07-07-18
+        }]; // iws-agent finish the exact-boundary run fixture 2026-12-07-07-18
+        assert!(validate_persisted_run_summaries(std::slice::from_ref(&record)).is_ok()); // iws-agent preserve the inclusive exact summary limit 2026-12-07-07-18
+        record.run_history[0].summary = Some("é".repeat(RUN_SUMMARY_CHARACTER_LIMIT + 1)); // iws-agent exceed the shared character limit by one 2026-12-07-07-18
+        assert!(matches!(validate_persisted_run_summaries(std::slice::from_ref(&record)), Err(AutomationError::Unavailable))); // iws-agent reject a multibyte summary one character over the limit 2026-12-07-07-18
+    } // iws-agent finish persisted summary boundary test 2026-12-07-07-18
+
+    #[tokio::test] // iws-agent verify completion writes remain readable under the shared summary limit 2026-12-07-07-18
+    async fn finish_run_truncates_summaries_at_persisted_character_limit() { // iws-agent preserve the normal run-summary write contract 2026-12-07-07-18
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the run-history store 2026-12-07-07-18
+        let path = directory.path().join("automations.json"); // iws-agent select the legacy JSON store fixture 2026-12-07-07-18
+        let store = AutomationStore::new(path).with_workspace_root(directory.path().into()); // iws-agent allow the standard automation fixture folder 2026-12-07-07-18
+        let task = store.save(None, input("summary-limit")).await.unwrap(); // iws-agent create a valid automation using the regular writer 2026-12-07-07-18
+        let (_, run) = store.begin_run(task.id.clone()).await.unwrap(); // iws-agent reserve a run before completing it 2026-12-07-07-18
+        let summary = "é".repeat(RUN_SUMMARY_CHARACTER_LIMIT + 1); // iws-agent provide one Unicode character beyond the limit 2026-12-07-07-18
+        let finished = store.finish_run(task.id, run.id, AutomationRunStatus::Completed, None, Some(summary)).await.unwrap(); // iws-agent complete the run through the production path 2026-12-07-07-18
+        assert_eq!(finished.summary.as_deref().map(|value| value.chars().count()), Some(RUN_SUMMARY_CHARACTER_LIMIT)); // iws-agent preserve the exact writer-side character cap 2026-12-07-07-18
+        assert!(store.list().await.is_ok()); // iws-agent ensure the bounded record passes persisted-read validation 2026-12-07-07-18
+    } // iws-agent finish completion-summary write regression 2026-12-07-07-18
 
     #[tokio::test] // iws-agent reject inconsistent run states across persisted storage formats 2026-12-07-02-17
     async fn persisted_automation_rejects_run_status_timestamp_mismatches() { // iws-agent prevent malformed run outcomes from being exposed or migrated 2026-12-07-02-17
