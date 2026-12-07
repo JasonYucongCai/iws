@@ -101,6 +101,7 @@ const FOLDER_DEPTH_LIMIT: usize = 4;
 const FOLDER_ENTRY_LIMIT: usize = 10_000;
 const FOLDER_RESULT_LIMIT: usize = 256;
 const RUN_HISTORY_LIMIT: usize = 50;
+const SQLITE_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5); // iws-agent share the bounded lock wait across automation database connections 2026-12-06-18-59
 const SESSION_ID_LIMIT: usize = 128; // iws-agent align automation run references with history IDs 2026-12-06-15-55
 const DELETED_AUTOMATION_RECORD: &[u8] = b"__iws_automation_deleted_v1__"; // iws-agent distinguish pending deletion cleanup from a live record 2026-12-06-10-21
 const BLOCKED_FOLDER_NAMES: [&str; 5] = [".git", ".ssh", "target", "node_modules", ".venv"];
@@ -474,7 +475,7 @@ impl AutomationStore {
 
 fn automation_connection(path: &Path) -> Result<Connection, AutomationError> {
     let connection = Connection::open(path).map_err(|_| AutomationError::Unavailable)?;
-    connection.busy_timeout(std::time::Duration::from_secs(5)).map_err(|_| AutomationError::Unavailable)?;
+    connection.busy_timeout(SQLITE_BUSY_TIMEOUT).map_err(|_| AutomationError::Unavailable)?; // iws-agent use the shared bounded SQLite lock wait 2026-12-06-18-59
     Ok(connection)
 }
 
@@ -550,6 +551,7 @@ fn read_automation_file(path: &Path) -> Result<Option<(i64, Automation, Vec<u8>)
             return Err(storage_error(error)); // iws-agent retain explicit failures for existing unreadable files 2026-12-06-13-57
         } // iws-agent finish SQLite open error handling 2026-12-06-13-57
     }; // iws-agent finish race-aware read-only open 2026-12-06-13-57
+    database.busy_timeout(SQLITE_BUSY_TIMEOUT).map_err(storage_error)?; // iws-agent explicitly share the bounded timeout used by automation writers 2026-12-06-18-59
     let (rank, bytes): (i64, Vec<u8>) = database.query_row(
         "SELECT sort_order, record_json FROM automation WHERE singleton = 1 AND length(record_json) <= ?1",
         [SIZE_LIMIT as i64], |row| Ok((row.get(0)?, row.get(1)?)),
@@ -576,7 +578,7 @@ fn open_automation_write_connection(path: &Path) -> Result<Connection, Automatio
             return Err(storage_error(error)); // iws-agent preserve explicit unavailable errors for other open failures 2026-12-06-10-21
         } // iws-agent finish existing-database open handling 2026-12-06-10-21
     }; // iws-agent finish no-create write connection setup 2026-12-06-10-21
-    connection.busy_timeout(std::time::Duration::from_secs(5)).map_err(storage_error)?; // iws-agent preserve the established SQLite writer wait 2026-12-06-10-21
+    connection.busy_timeout(SQLITE_BUSY_TIMEOUT).map_err(storage_error)?; // iws-agent share the bounded lock wait across read and write connections 2026-12-06-18-59
     Ok(connection) // iws-agent return a bounded-wait existing database connection 2026-12-06-10-21
 } // iws-agent finish shared automation write connection helper 2026-12-06-10-21
 
@@ -1073,6 +1075,37 @@ mod tests {
             } // iws-agent finish selected file-history boundary check 2026-12-06-05-59
         } // iws-agent finish exact and over-limit per-file cases 2026-12-06-05-59
     } // iws-agent finish file-backed run-history retention regression 2026-12-06-05-59
+
+    #[test] // iws-agent verify the per-file read contention contract 2026-12-06-18-59
+    fn individual_automation_reads_wait_for_sqlite_writer() { // iws-agent preserve bounded read behavior during concurrent writes 2026-12-06-18-59
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the SQLite lock fixture 2026-12-06-18-59
+        let record = stored_test_automation("locked-read".into()); // iws-agent create one valid stored automation 2026-12-06-18-59
+        let path = automation_path(directory.path(), &record.id).unwrap(); // iws-agent resolve its per-automation database path 2026-12-06-18-59
+        let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize the valid record snapshot 2026-12-06-18-59
+        write_new_automation(directory.path(), &path, 0, &content).unwrap(); // iws-agent publish the initial automation record 2026-12-06-18-59
+        let writer = Connection::open(&path).unwrap(); // iws-agent hold a second connection as the competing writer 2026-12-06-18-59
+        writer.execute_batch("BEGIN EXCLUSIVE; UPDATE automation SET sort_order = 1 WHERE singleton = 1;").unwrap(); // iws-agent acquire and hold the exclusive SQLite write lock 2026-12-06-18-59
+        let reader_path = path.clone(); // iws-agent move an independent path into the read worker 2026-12-06-18-59
+        let (started_tx, started_rx) = std::sync::mpsc::channel(); // iws-agent synchronize the reader start with the lock holder 2026-12-06-18-59
+        let (result_tx, result_rx) = std::sync::mpsc::channel(); // iws-agent observe whether the read fails before lock release 2026-12-06-18-59
+        let reader = std::thread::spawn(move || { // iws-agent run the SQLite read concurrently with the exclusive transaction 2026-12-06-18-59
+            let probe = Connection::open_with_flags(&reader_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap(); // iws-agent verify the lock blocks a zero-timeout read 2026-12-06-18-59
+            probe.busy_timeout(std::time::Duration::ZERO).unwrap(); // iws-agent disable lock waiting for the contention probe 2026-12-06-18-59
+            assert!(probe.query_row::<i64, _, _>("SELECT sort_order FROM automation WHERE singleton = 1", [], |row| row.get(0)).is_err()); // iws-agent require the exclusive writer to block this probe 2026-12-06-18-59
+            drop(probe); // iws-agent close the contention probe before exercising the store reader 2026-12-06-18-59
+            started_tx.send(()).unwrap(); // iws-agent confirm the exclusive lock is active before the production read 2026-12-06-18-59
+            result_tx.send(read_automation_file(&reader_path)).unwrap(); // iws-agent return the read outcome to the lock holder 2026-12-06-18-59
+        }); // iws-agent finish the concurrent read worker 2026-12-06-18-59
+        started_rx.recv().unwrap(); // iws-agent wait until the read worker starts 2026-12-06-18-59
+        assert!(matches!( // iws-agent require the bounded read to remain pending while the writer holds its lock 2026-12-06-18-59
+            result_rx.recv_timeout(std::time::Duration::from_millis(100)), // iws-agent give an unbounded immediate-failure path time to surface 2026-12-06-18-59
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) // iws-agent distinguish waiting from a fast unavailable result 2026-12-06-18-59
+        )); // iws-agent finish the pre-release wait assertion 2026-12-06-18-59
+        writer.execute_batch("COMMIT;").unwrap(); // iws-agent release the read-only connection after the bounded wait check 2026-12-06-18-59
+        let result = result_rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap(); // iws-agent require the read to finish after the writer releases its lock 2026-12-06-18-59
+        reader.join().unwrap(); // iws-agent ensure the concurrent read worker has terminated 2026-12-06-18-59
+        assert!(matches!(result, Ok(Some(_)))); // iws-agent preserve the stored automation after transient lock contention 2026-12-06-18-59
+    } // iws-agent finish per-file SQLite lock regression 2026-12-06-18-59
 
     #[tokio::test] // iws-agent reproduce stale concurrent file-backed updates 2026-12-06-08-05
     async fn concurrent_individual_file_updates_reject_stale_snapshots() { // iws-agent prevent concurrent writers from overwriting newer run state 2026-12-06-08-05
