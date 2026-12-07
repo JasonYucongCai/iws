@@ -169,8 +169,10 @@ impl AutomationStore {
                 validate_run_history_limit(&records)?; // iws-agent enforce the existing history cap before migration publication 2026-12-06-06-01
                 validate_persisted_references(&records)?; // iws-agent reject malformed project and session references before migration writes 2026-12-06-18-02
                 validate_persisted_identities(&records)?; // iws-agent reject ambiguous automation and run keys before migration writes 2026-12-06-21-02
-                for (rank, record) in records.iter().enumerate() {
-                    let file = automation_path(&database_directory, &record.id)?;
+                let migration_paths = records.iter() // iws-agent preflight all destination IDs before publishing any migration file 2026-12-06-22-15
+                    .map(|record| automation_path(&database_directory, &record.id)) // iws-agent validate every imported record filename up front 2026-12-06-22-15
+                    .collect::<Result<Vec<_>, _>>()?; // iws-agent reject invalid later paths before writing earlier records 2026-12-06-22-15
+                for (rank, (record, file)) in records.iter().zip(migration_paths).enumerate() { // iws-agent use the fully validated paths for migration publication 2026-12-06-22-15
                     let content = automation_bytes(std::slice::from_ref(record))?;
                     let rank = rank as i64;
                     if file.exists() {
@@ -1715,6 +1717,27 @@ mod tests {
             .count(); // iws-agent finish migration artifact counting 2026-12-06-21-02
         assert_eq!(published_files, 0); // iws-agent require rejection before partial migration writes 2026-12-06-21-02
     } // iws-agent finish duplicate automation-key persistence regression 2026-12-06-21-02
+
+    #[tokio::test] // iws-agent verify invalid migration IDs fail before record publication 2026-12-06-22-15
+    async fn sqlite_automation_migration_preflights_destination_paths() { // iws-agent prevent partial publication from a late invalid ID 2026-12-06-22-15
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the shared source and destination files 2026-12-06-22-15
+        let database_path = directory.path().join("projects_and_automations.db"); // iws-agent select the SQLite migration source 2026-12-06-22-15
+        let legacy_path = directory.path().join("automations.json"); // iws-agent retain the ordinary legacy fallback path 2026-12-06-22-15
+        let records = vec![ // iws-agent place a valid destination before an invalid one 2026-12-06-22-15
+            stored_test_automation("valid-first".into()), // iws-agent create a destination that would expose partial writes 2026-12-06-22-15
+            stored_test_automation("../invalid-second".into()), // iws-agent trigger the existing path-safety validation later in migration 2026-12-06-22-15
+        ]; // iws-agent finish the ordered migration snapshot 2026-12-06-22-15
+        let connection = Connection::open(&database_path).unwrap(); // iws-agent create an isolated SQLite source database 2026-12-06-22-15
+        connection.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent provide the supported migration source schema 2026-12-06-22-15
+        connection.execute("INSERT INTO automation_state VALUES (1, ?1)", params![serde_json::to_vec(&records).unwrap()]).unwrap(); // iws-agent persist both valid and invalid destination IDs 2026-12-06-22-15
+        drop(connection); // iws-agent close the source before migration 2026-12-06-22-15
+        assert!(matches!(AutomationStore::open_sqlite(database_path, legacy_path).await, Err(AutomationError::Invalid))); // iws-agent preserve the typed path-validation error 2026-12-06-22-15
+        let published_files = directory.path().read_dir().unwrap() // iws-agent inspect migration output after rejection 2026-12-06-22-15
+            .filter_map(Result::ok) // iws-agent ignore only unrelated source and lock entries 2026-12-06-22-15
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("automation-")) // iws-agent count only newly published record databases 2026-12-06-22-15
+            .count(); // iws-agent complete the persisted record-file count 2026-12-06-22-15
+        assert_eq!(published_files, 0); // iws-agent require destination validation before any file is published 2026-12-06-22-15
+    } // iws-agent finish migration destination preflight regression 2026-12-06-22-15
 
     #[tokio::test] // iws-agent reject duplicate run keys in persisted histories 2026-12-06-21-02
     async fn persisted_automation_rejects_duplicate_run_ids() { // iws-agent keep run finalization unambiguous across storage formats 2026-12-06-21-02
