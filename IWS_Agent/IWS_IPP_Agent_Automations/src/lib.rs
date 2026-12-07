@@ -168,6 +168,7 @@ impl AutomationStore {
                 validate_record_count(&records)?; // iws-agent reject oversized migration input before publishing files 2026-12-06-01-09
                 validate_run_history_limit(&records)?; // iws-agent enforce the existing history cap before migration publication 2026-12-06-06-01
                 validate_persisted_run_lifecycle(&records)?; // iws-agent reject persisted status and finish-time mismatches before migration 2026-12-07-02-25
+                validate_persisted_schedule_dates(&records)?; // iws-agent reject malformed daily de-duplication markers before migration 2026-12-07-03-26
                 validate_persisted_references(&records)?; // iws-agent reject malformed project and session references before migration writes 2026-12-06-18-02
                 validate_persisted_identities(&records)?; // iws-agent reject ambiguous automation and run keys before migration writes 2026-12-06-21-02
                 let migration_paths = records.iter() // iws-agent preflight all destination IDs before publishing any migration file 2026-12-06-22-15
@@ -530,6 +531,14 @@ fn validate_persisted_run_lifecycle(records: &[Automation]) -> Result<(), Automa
     } // iws-agent finish persisted run lifecycle validation 2026-12-07-02-25
 } // iws-agent finish shared run status and timestamp guard 2026-12-07-02-25
 
+fn validate_persisted_schedule_dates(records: &[Automation]) -> Result<(), AutomationError> { // iws-agent protect daily de-duplication with canonical persisted dates 2026-12-07-03-26
+    if records.iter().any(|record| record.last_scheduled_date.as_deref().is_some_and(|date| !valid_local_date(date))) { // iws-agent reject any stored marker the scheduler would not produce 2026-12-07-03-26
+        Err(AutomationError::Unavailable) // iws-agent fail closed before malformed state can bypass duplicate suppression 2026-12-07-03-26
+    } else { // iws-agent retain absent and canonical schedule markers 2026-12-07-03-26
+        Ok(()) // iws-agent preserve supported schedule history 2026-12-07-03-26
+    } // iws-agent finish persisted scheduler-date validation 2026-12-07-03-26
+} // iws-agent finish shared schedule-marker guard 2026-12-07-03-26
+
 fn validate_persisted_references(records: &[Automation]) -> Result<(), AutomationError> { // iws-agent enforce history ID contracts after persisted data is loaded 2026-12-06-18-02
     if records // iws-agent inspect all persisted automation references before exposing records 2026-12-06-18-02
         .iter() // iws-agent validate every automation in the loaded collection 2026-12-06-18-02
@@ -610,6 +619,7 @@ fn read_automation_file(path: &Path) -> Result<Option<(i64, Automation, Vec<u8>)
     let mut records = serde_json::from_slice::<Vec<Automation>>(&bytes).map_err(storage_error)?;
     validate_run_history_limit(&records)?; // iws-agent bound persisted history in every individual automation file 2026-12-06-06-01
     validate_persisted_run_lifecycle(&records)?; // iws-agent reject stored status and finish-time mismatches before returning records 2026-12-07-02-25
+    validate_persisted_schedule_dates(&records)?; // iws-agent reject malformed daily de-duplication markers before file records are exposed 2026-12-07-03-26
     validate_persisted_references(&records)?; // iws-agent reject malformed references in individual automation files 2026-12-06-18-02
     validate_persisted_identities(&records)?; // iws-agent reject duplicate automation or run keys in individual files 2026-12-06-21-02
     match records.len() {
@@ -1016,6 +1026,7 @@ fn read(path: &Path) -> Result<Vec<Automation>, AutomationError> {
     } // iws-agent finish legacy automation ID validation 2026-12-07-00-46
     validate_run_history_limit(&records)?; // iws-agent bound each legacy automation history before returning it 2026-12-06-06-01
     validate_persisted_run_lifecycle(&records)?; // iws-agent reject legacy status and finish-time mismatches before exposure 2026-12-07-02-25
+    validate_persisted_schedule_dates(&records)?; // iws-agent reject malformed daily de-duplication markers before legacy records are exposed 2026-12-07-03-26
     validate_persisted_references(&records)?; // iws-agent reject invalid legacy project and session references before returning records 2026-12-06-18-02
     validate_persisted_identities(&records)?; // iws-agent reject duplicate automation and run keys in legacy data 2026-12-06-21-02
     Ok(records) // iws-agent return the validated automation collection 2026-12-06-01-09
@@ -1858,6 +1869,51 @@ mod tests {
         }; // iws-agent finish file-backed store setup 2026-12-06-21-02
         assert!(matches!(file_store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject ambiguous run keys from per-record storage 2026-12-06-21-02
     } // iws-agent finish duplicate run-key persistence regression 2026-12-06-21-02
+
+    #[tokio::test] // iws-agent validate stored daily scheduler markers before execution 2026-12-07-03-26
+    async fn persisted_automation_rejects_invalid_last_scheduled_dates() { // iws-agent prevent malformed markers from bypassing daily de-duplication 2026-12-07-03-26
+        let mut record = stored_test_automation("invalid-schedule-date".into()); // iws-agent keep the persisted automation identity valid 2026-12-07-03-26
+        record.input.enabled = true; // iws-agent make the stored automation eligible for daily scheduling 2026-12-07-03-26
+        record.input.trigger = AutomationTrigger::Daily; // iws-agent select the existing daily scheduling path 2026-12-07-03-26
+        record.input.schedule_time = Some("09:00".into()); // iws-agent make the automation due at the test clock time 2026-12-07-03-26
+        record.input.mode = AutomationMode::Autopilot; // iws-agent satisfy the daily-mode admission contract 2026-12-07-03-26
+        record.input.permission_mode = AutomationPermissionMode::AllowAll; // iws-agent satisfy the daily permission admission contract 2026-12-07-03-26
+        record.last_scheduled_date = Some("2026-12-07".into()); // iws-agent establish a canonical same-day duplicate-prevention marker 2026-12-07-03-26
+
+        let legacy_directory = tempfile::tempdir().unwrap(); // iws-agent isolate the legacy JSON scheduler fixture 2026-12-07-03-26
+        let legacy_path = legacy_directory.path().join("automations.json"); // iws-agent select the legacy collection file 2026-12-07-03-26
+        std::fs::write(&legacy_path, serde_json::to_vec(std::slice::from_ref(&record)).unwrap()).unwrap(); // iws-agent persist the valid same-day marker 2026-12-07-03-26
+        let legacy_store = AutomationStore::new(legacy_path.clone()); // iws-agent exercise scheduling through the production JSON reader 2026-12-07-03-26
+        assert!(matches!(legacy_store.claim_next_daily_due("2026-12-07".into(), "10:00".into()).await, Ok(None))); // iws-agent preserve the valid marker's duplicate-run protection 2026-12-07-03-26
+        record.last_scheduled_date = Some("2026-12-7".into()); // iws-agent replace only the persisted marker with a noncanonical date 2026-12-07-03-26
+        std::fs::write(&legacy_path, serde_json::to_vec(std::slice::from_ref(&record)).unwrap()).unwrap(); // iws-agent persist malformed state outside the normal writer 2026-12-07-03-26
+        assert!(matches!(legacy_store.claim_next_daily_due("2026-12-07".into(), "10:00".into()).await, Err(AutomationError::Unavailable))); // iws-agent fail closed instead of claiming a duplicate daily run 2026-12-07-03-26
+        let legacy_records = serde_json::from_slice::<Vec<Automation>>(&std::fs::read(&legacy_path).unwrap()).unwrap(); // iws-agent inspect the raw JSON after rejected scheduling 2026-12-07-03-26
+        assert!(legacy_records[0].run_history.is_empty()); // iws-agent verify rejection left run history unchanged 2026-12-07-03-26
+        assert_eq!(legacy_records[0].last_scheduled_date.as_deref(), Some("2026-12-7")); // iws-agent preserve malformed evidence for explicit repair 2026-12-07-03-26
+
+        let file_directory = tempfile::tempdir().unwrap(); // iws-agent isolate the per-automation SQLite scheduler fixture 2026-12-07-03-26
+        let file_path = automation_path(file_directory.path(), &record.id).unwrap(); // iws-agent resolve the canonical per-record database path 2026-12-07-03-26
+        let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize the bounded malformed-marker fixture 2026-12-07-03-26
+        write_new_automation(file_directory.path(), &file_path, 0, &content).unwrap(); // iws-agent persist the invalid marker through the per-file format 2026-12-07-03-26
+        let file_store = AutomationStore { // iws-agent exercise the production per-file scheduler path 2026-12-07-03-26
+            path: file_directory.path().to_path_buf(), // iws-agent bind the isolated automation collection 2026-12-07-03-26
+            individual_files: true, // iws-agent select independently persisted records 2026-12-07-03-26
+            workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-07-03-26
+            lock: Default::default(), // iws-agent isolate operation synchronization 2026-12-07-03-26
+        }; // iws-agent finish per-file store setup 2026-12-07-03-26
+        assert!(matches!(file_store.claim_next_daily_due("2026-12-07".into(), "10:00".into()).await, Err(AutomationError::Unavailable))); // iws-agent reject malformed file-backed state before creating a run 2026-12-07-03-26
+
+        let migration_directory = tempfile::tempdir().unwrap(); // iws-agent isolate the shared-SQLite migration fixture 2026-12-07-03-26
+        let database_path = migration_directory.path().join("automation.db"); // iws-agent select the shared snapshot database 2026-12-07-03-26
+        let legacy_fallback = migration_directory.path().join("automations.json"); // iws-agent provide the normal legacy fallback path 2026-12-07-03-26
+        let connection = Connection::open(&database_path).unwrap(); // iws-agent create the shared migration source 2026-12-07-03-26
+        connection.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent declare the supported snapshot table 2026-12-07-03-26
+        connection.execute("INSERT INTO automation_state VALUES (1, ?1)", params![serde_json::to_vec(std::slice::from_ref(&record)).unwrap()]).unwrap(); // iws-agent persist malformed schedule state in the source snapshot 2026-12-07-03-26
+        drop(connection); // iws-agent close the snapshot before migration opens it 2026-12-07-03-26
+        assert!(matches!(AutomationStore::open_sqlite(database_path, legacy_fallback).await, Err(AutomationError::Unavailable))); // iws-agent reject malformed imported state before publication 2026-12-07-03-26
+        assert!(!automation_path(migration_directory.path(), &record.id).unwrap().exists()); // iws-agent ensure rejected migration leaves no per-record file 2026-12-07-03-26
+    } // iws-agent finish invalid persisted schedule-date regression 2026-12-07-03-26
 
     #[tokio::test] // iws-agent reject inconsistent run states across persisted storage formats 2026-12-07-02-17
     async fn persisted_automation_rejects_run_status_timestamp_mismatches() { // iws-agent prevent malformed run outcomes from being exposed or migrated 2026-12-07-02-17
