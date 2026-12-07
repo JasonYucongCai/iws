@@ -170,6 +170,7 @@ impl AutomationStore {
                 validate_persisted_run_lifecycle(&records)?; // iws-agent reject persisted status and finish-time mismatches before migration 2026-12-07-02-25
                 validate_persisted_schedule_dates(&records)?; // iws-agent reject malformed daily de-duplication markers before migration 2026-12-07-03-26
                 validate_persisted_daily_schedules(&records)?; // iws-agent reject invalid daily execution definitions before migration 2026-12-07-04-36
+                validate_persisted_automation_text_fields(&records)?; // iws-agent reject malformed saved names and prompts before migration 2026-12-07-05-42
                 validate_persisted_references(&records)?; // iws-agent reject malformed project and session references before migration writes 2026-12-06-18-02
                 validate_persisted_identities(&records)?; // iws-agent reject ambiguous automation and run keys before migration writes 2026-12-06-21-02
                 let migration_paths = records.iter() // iws-agent preflight all destination IDs before publishing any migration file 2026-12-06-22-15
@@ -380,12 +381,7 @@ impl AutomationStore {
     ) -> Result<Automation, AutomationError> {
         input.name = input.name.trim().to_owned();
         input.prompt = input.prompt.trim().to_owned();
-        if input.name.is_empty()
-            || input.name.chars().count() > 100
-            || input.name.chars().any(char::is_control)
-            || input.prompt.is_empty()
-            || input.prompt.len() > 8192
-        {
+        if !valid_automation_text_fields(&input) { // iws-agent share normalized name and prompt limits with persisted validation 2026-12-07-05-42
             return Err(AutomationError::Invalid);
         }
         match input.trigger {
@@ -556,6 +552,24 @@ fn validate_persisted_daily_schedules(records: &[Automation]) -> Result<(), Auto
     } // iws-agent finish persisted daily schedule validation 2026-12-07-04-36
 } // iws-agent finish shared daily schedule guard 2026-12-07-04-36
 
+fn valid_automation_text_fields(input: &AutomationInput) -> bool { // iws-agent share save-time text constraints with persisted-state checks 2026-12-07-05-42
+    let name = input.name.trim(); // iws-agent apply the same trimming used before automation writes 2026-12-07-05-42
+    let prompt = input.prompt.trim(); // iws-agent validate the effective prompt after save-time trimming 2026-12-07-05-42
+    !name.is_empty() // iws-agent require a usable automation name 2026-12-07-05-42
+        && name.chars().count() <= 100 // iws-agent retain the inclusive display-name character limit 2026-12-07-05-42
+        && !name.chars().any(char::is_control) // iws-agent reject control-bearing persisted names 2026-12-07-05-42
+        && !prompt.is_empty() // iws-agent prevent blank automation instructions 2026-12-07-05-42
+        && prompt.len() <= 8192 // iws-agent retain the inclusive prompt UTF-8 byte limit 2026-12-07-05-42
+} // iws-agent finish shared automation text checks 2026-12-07-05-42
+
+fn validate_persisted_automation_text_fields(records: &[Automation]) -> Result<(), AutomationError> { // iws-agent reject stored text that normal writes would refuse 2026-12-07-05-42
+    if records.iter().any(|record| !valid_automation_text_fields(&record.input)) { // iws-agent validate every bounded persisted automation 2026-12-07-05-42
+        Err(AutomationError::Unavailable) // iws-agent classify malformed stored definitions as unavailable 2026-12-07-05-42
+    } else { // iws-agent preserve stored definitions within the shared contract 2026-12-07-05-42
+        Ok(()) // iws-agent retain valid automation text and exact limits 2026-12-07-05-42
+    } // iws-agent finish persisted text-field validation 2026-12-07-05-42
+} // iws-agent finish shared persisted automation text guard 2026-12-07-05-42
+
 fn validate_persisted_references(records: &[Automation]) -> Result<(), AutomationError> { // iws-agent enforce history ID contracts after persisted data is loaded 2026-12-06-18-02
     if records // iws-agent inspect all persisted automation references before exposing records 2026-12-06-18-02
         .iter() // iws-agent validate every automation in the loaded collection 2026-12-06-18-02
@@ -638,6 +652,7 @@ fn read_automation_file(path: &Path) -> Result<Option<(i64, Automation, Vec<u8>)
     validate_persisted_run_lifecycle(&records)?; // iws-agent reject stored status and finish-time mismatches before returning records 2026-12-07-02-25
     validate_persisted_schedule_dates(&records)?; // iws-agent reject malformed daily de-duplication markers before file records are exposed 2026-12-07-03-26
     validate_persisted_daily_schedules(&records)?; // iws-agent reject invalid daily definitions before file records are exposed 2026-12-07-04-36
+    validate_persisted_automation_text_fields(&records)?; // iws-agent reject invalid saved text before file records are exposed 2026-12-07-05-42
     validate_persisted_references(&records)?; // iws-agent reject malformed references in individual automation files 2026-12-06-18-02
     validate_persisted_identities(&records)?; // iws-agent reject duplicate automation or run keys in individual files 2026-12-06-21-02
     match records.len() {
@@ -1046,6 +1061,7 @@ fn read(path: &Path) -> Result<Vec<Automation>, AutomationError> {
     validate_persisted_run_lifecycle(&records)?; // iws-agent reject legacy status and finish-time mismatches before exposure 2026-12-07-02-25
     validate_persisted_schedule_dates(&records)?; // iws-agent reject malformed daily de-duplication markers before legacy records are exposed 2026-12-07-03-26
     validate_persisted_daily_schedules(&records)?; // iws-agent reject invalid daily definitions before legacy records are exposed 2026-12-07-04-36
+    validate_persisted_automation_text_fields(&records)?; // iws-agent reject invalid saved text before legacy records are exposed 2026-12-07-05-42
     validate_persisted_references(&records)?; // iws-agent reject invalid legacy project and session references before returning records 2026-12-06-18-02
     validate_persisted_identities(&records)?; // iws-agent reject duplicate automation and run keys in legacy data 2026-12-06-21-02
     Ok(records) // iws-agent return the validated automation collection 2026-12-06-01-09
@@ -1990,6 +2006,60 @@ mod tests {
         record.input.permission_mode = AutomationPermissionMode::Assisted; // iws-agent supply a permission the writer forbids for daily schedules 2026-12-07-04-36
         assert!(matches!(validate_persisted_daily_schedules(std::slice::from_ref(&record)), Err(AutomationError::Unavailable))); // iws-agent reject daily schedules without allow-all permission 2026-12-07-04-36
     } // iws-agent finish daily schedule constraint regression 2026-12-07-04-36
+
+    #[test] // iws-agent verify the automation text boundary shared by writes and reads 2026-12-07-05-42
+    fn automation_text_validation_preserves_save_time_bounds() { // iws-agent check normalized name and prompt constraints 2026-12-07-05-42
+        let mut input = AutomationInput::default(); // iws-agent isolate text-only validation from schedule and path fields 2026-12-07-05-42
+        input.name = "n".repeat(100); // iws-agent provide the exact display-name character limit 2026-12-07-05-42
+        input.prompt = "p".repeat(8192); // iws-agent provide the exact prompt byte limit 2026-12-07-05-42
+        assert!(valid_automation_text_fields(&input)); // iws-agent preserve the inclusive exact limits 2026-12-07-05-42
+        input.name = "n".repeat(101); // iws-agent exceed the display-name character limit by one 2026-12-07-05-42
+        assert!(!valid_automation_text_fields(&input)); // iws-agent reject overlong names 2026-12-07-05-42
+        input.name = "n".repeat(100); // iws-agent restore the valid name before prompt checks 2026-12-07-05-42
+        input.prompt = "p".repeat(8193); // iws-agent exceed the prompt byte limit by one 2026-12-07-05-42
+        assert!(!valid_automation_text_fields(&input)); // iws-agent reject oversized prompts 2026-12-07-05-42
+        input.name = " \t ".into(); // iws-agent test a name that becomes empty after writer trimming 2026-12-07-05-42
+        input.prompt = "valid prompt".into(); // iws-agent restore a valid prompt for the name check 2026-12-07-05-42
+        assert!(!valid_automation_text_fields(&input)); // iws-agent reject whitespace-only names 2026-12-07-05-42
+        input.name = "valid\u{7f}name".into(); // iws-agent test a control character within a normalized name 2026-12-07-05-42
+        assert!(!valid_automation_text_fields(&input)); // iws-agent reject control-bearing names 2026-12-07-05-42
+        input.name = "valid name".into(); // iws-agent restore a valid display name for the blank-prompt check 2026-12-07-05-42
+        input.prompt = " \n ".into(); // iws-agent test a prompt that becomes empty after writer trimming 2026-12-07-05-42
+        assert!(!valid_automation_text_fields(&input)); // iws-agent reject whitespace-only prompts 2026-12-07-05-42
+    } // iws-agent finish shared automation text boundary test 2026-12-07-05-42
+
+    #[tokio::test] // iws-agent reproduce blank persisted prompt admission 2026-12-07-05-42
+    async fn persisted_automation_rejects_blank_prompt_before_exposure_or_migration() { // iws-agent require stored prompts to meet the writer contract 2026-12-07-05-42
+        let mut record = stored_test_automation("blank-prompt".into()); // iws-agent keep the persisted ID and remaining fields valid 2026-12-07-05-42
+        record.input.prompt = " \n ".into(); // iws-agent bypass save-time trimming with whitespace-only stored content 2026-12-07-05-42
+        let legacy_directory = tempfile::tempdir().unwrap(); // iws-agent isolate the legacy JSON reader fixture 2026-12-07-05-42
+        let legacy_path = legacy_directory.path().join("automations.json"); // iws-agent select the legacy collection file 2026-12-07-05-42
+        std::fs::write(&legacy_path, serde_json::to_vec(std::slice::from_ref(&record)).unwrap()).unwrap(); // iws-agent persist invalid content outside the normal writer 2026-12-07-05-42
+        let legacy_store = AutomationStore::new(legacy_path); // iws-agent exercise legacy exposure through the public API 2026-12-07-05-42
+        assert!(matches!(legacy_store.list().await, Err(AutomationError::Unavailable))); // iws-agent prevent malformed prompts from being exposed 2026-12-07-05-42
+
+        let file_directory = tempfile::tempdir().unwrap(); // iws-agent isolate per-automation SQLite storage 2026-12-07-05-42
+        let file_path = automation_path(file_directory.path(), &record.id).unwrap(); // iws-agent resolve the canonical record database 2026-12-07-05-42
+        let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent encode one bounded malformed record 2026-12-07-05-42
+        write_new_automation(file_directory.path(), &file_path, 0, &content).unwrap(); // iws-agent persist invalid content outside the normal writer 2026-12-07-05-42
+        let file_store = AutomationStore { // iws-agent exercise per-file exposure through the public API 2026-12-07-05-42
+            path: file_directory.path().to_path_buf(), // iws-agent bind the isolated automation directory 2026-12-07-05-42
+            individual_files: true, // iws-agent select independent record storage 2026-12-07-05-42
+            workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-07-05-42
+            lock: Default::default(), // iws-agent isolate operation synchronization 2026-12-07-05-42
+        }; // iws-agent finish file-backed store setup 2026-12-07-05-42
+        assert!(matches!(file_store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject malformed per-file records before exposure 2026-12-07-05-42
+
+        let migration_directory = tempfile::tempdir().unwrap(); // iws-agent isolate the shared-SQLite migration fixture 2026-12-07-05-42
+        let database_path = migration_directory.path().join("automation.db"); // iws-agent select the source snapshot database 2026-12-07-05-42
+        let legacy_fallback = migration_directory.path().join("automations.json"); // iws-agent provide the normal legacy fallback location 2026-12-07-05-42
+        let connection = Connection::open(&database_path).unwrap(); // iws-agent create the shared migration source 2026-12-07-05-42
+        connection.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent define the supported snapshot schema 2026-12-07-05-42
+        connection.execute("INSERT INTO automation_state VALUES (1, ?1)", params![serde_json::to_vec(std::slice::from_ref(&record)).unwrap()]).unwrap(); // iws-agent persist malformed input in the migration snapshot 2026-12-07-05-42
+        drop(connection); // iws-agent close the snapshot before production migration 2026-12-07-05-42
+        assert!(matches!(AutomationStore::open_sqlite(database_path, legacy_fallback).await, Err(AutomationError::Unavailable))); // iws-agent reject invalid input before publishing migrated records 2026-12-07-05-42
+        assert!(!automation_path(migration_directory.path(), &record.id).unwrap().exists()); // iws-agent verify migration rejection leaves no record file 2026-12-07-05-42
+    } // iws-agent finish persisted prompt validation regression 2026-12-07-05-42
 
     #[tokio::test] // iws-agent reject inconsistent run states across persisted storage formats 2026-12-07-02-17
     async fn persisted_automation_rejects_run_status_timestamp_mismatches() { // iws-agent prevent malformed run outcomes from being exposed or migrated 2026-12-07-02-17
