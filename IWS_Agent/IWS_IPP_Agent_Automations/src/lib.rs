@@ -168,6 +168,7 @@ impl AutomationStore {
                 validate_record_count(&records)?; // iws-agent reject oversized migration input before publishing files 2026-12-06-01-09
                 validate_run_history_limit(&records)?; // iws-agent enforce the existing history cap before migration publication 2026-12-06-06-01
                 validate_persisted_references(&records)?; // iws-agent reject malformed project and session references before migration writes 2026-12-06-18-02
+                validate_persisted_identities(&records)?; // iws-agent reject ambiguous automation and run keys before migration writes 2026-12-06-21-02
                 for (rank, record) in records.iter().enumerate() {
                     let file = automation_path(&database_directory, &record.id)?;
                     let content = automation_bytes(std::slice::from_ref(record))?;
@@ -520,6 +521,20 @@ fn validate_persisted_references(records: &[Automation]) -> Result<(), Automatio
     } // iws-agent finish persisted reference validation 2026-12-06-18-02
 } // iws-agent finish stored project and session reference guard 2026-12-06-18-02
 
+fn validate_persisted_identities(records: &[Automation]) -> Result<(), AutomationError> { // iws-agent reject ambiguous keys in persisted automation state 2026-12-06-21-02
+    let mut automation_ids = std::collections::HashSet::with_capacity(records.len()); // iws-agent track collection keys without rewriting persisted order 2026-12-06-21-02
+    for record in records { // iws-agent validate every automation before exposing or migrating it 2026-12-06-21-02
+        if !automation_ids.insert(record.id.as_str()) { // iws-agent detect a repeated key used by ID-based mutations 2026-12-06-21-02
+            return Err(AutomationError::Unavailable); // iws-agent fail closed for an ambiguous automation collection 2026-12-06-21-02
+        } // iws-agent finish automation key uniqueness check 2026-12-06-21-02
+        let mut run_ids = std::collections::HashSet::with_capacity(record.run_history.len()); // iws-agent scope run keys to their owning automation 2026-12-06-21-02
+        if record.run_history.iter().any(|run| !run_ids.insert(run.id.as_str())) { // iws-agent detect runs that ID-based finalization cannot distinguish 2026-12-06-21-02
+            return Err(AutomationError::Unavailable); // iws-agent reject ambiguous run history before state access 2026-12-06-21-02
+        } // iws-agent finish run key uniqueness check 2026-12-06-21-02
+    } // iws-agent finish validation across the bounded automation collection 2026-12-06-21-02
+    Ok(()) // iws-agent preserve valid collections and empty run histories 2026-12-06-21-02
+} // iws-agent finish persisted identity validation 2026-12-06-21-02
+
 fn automation_path(directory: &Path, id: &str) -> Result<PathBuf, AutomationError> {
     if id.is_empty() || id.len() > 128 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
         return Err(AutomationError::Invalid);
@@ -564,6 +579,7 @@ fn read_automation_file(path: &Path) -> Result<Option<(i64, Automation, Vec<u8>)
     let mut records = serde_json::from_slice::<Vec<Automation>>(&bytes).map_err(storage_error)?;
     validate_run_history_limit(&records)?; // iws-agent bound persisted history in every individual automation file 2026-12-06-06-01
     validate_persisted_references(&records)?; // iws-agent reject malformed references in individual automation files 2026-12-06-18-02
+    validate_persisted_identities(&records)?; // iws-agent reject duplicate automation or run keys in individual files 2026-12-06-21-02
     match records.len() {
         1 => Ok(Some((rank, records.remove(0), bytes))), // iws-agent return the stored bytes as the compare-and-set version 2026-12-06-10-21
         _ => Err(AutomationError::Unavailable),
@@ -965,6 +981,7 @@ fn read(path: &Path) -> Result<Vec<Automation>, AutomationError> {
     validate_record_count(&records)?; // iws-agent reject over-limit legacy data before callers receive it 2026-12-06-01-09
     validate_run_history_limit(&records)?; // iws-agent bound each legacy automation history before returning it 2026-12-06-06-01
     validate_persisted_references(&records)?; // iws-agent reject invalid legacy project and session references before returning records 2026-12-06-18-02
+    validate_persisted_identities(&records)?; // iws-agent reject duplicate automation and run keys in legacy data 2026-12-06-21-02
     Ok(records) // iws-agent return the validated automation collection 2026-12-06-01-09
 }
 
@@ -1670,6 +1687,75 @@ mod tests {
         assert!(matches!(AutomationStore::open_sqlite(shared_path, legacy_fallback).await, Err(AutomationError::Unavailable))); // iws-agent reject invalid references before publishing migrated records 2026-12-06-18-02
         assert!(!automation_path(migration_directory.path(), "invalid-session").unwrap().exists()); // iws-agent avoid publishing malformed records before migration validation 2026-12-06-18-04
     } // iws-agent finish persisted reference validation regression 2026-12-06-18-02
+
+    #[tokio::test] // iws-agent reject duplicate automation keys in persisted collections 2026-12-06-21-02
+    async fn persisted_automation_rejects_duplicate_record_ids() { // iws-agent prevent ambiguous updates by automation ID 2026-12-06-21-02
+        let first = stored_test_automation("duplicate-record".into()); // iws-agent create the first persisted automation key 2026-12-06-21-02
+        let mut second = stored_test_automation("duplicate-record".into()); // iws-agent create a conflicting record with the same key 2026-12-06-21-02
+        second.input.name = "Conflicting duplicate".into(); // iws-agent ensure the conflicting records have distinct content 2026-12-06-21-02
+        let records = vec![first, second]; // iws-agent retain both duplicate automation records 2026-12-06-21-02
+
+        let legacy_directory = tempfile::tempdir().unwrap(); // iws-agent isolate the legacy JSON reader fixture 2026-12-06-21-02
+        let legacy_path = legacy_directory.path().join("automations.json"); // iws-agent select the legacy collection path 2026-12-06-21-02
+        std::fs::write(&legacy_path, serde_json::to_vec(&records).unwrap()).unwrap(); // iws-agent persist duplicate IDs outside the normal create API 2026-12-06-21-02
+        let legacy_store = AutomationStore::new(legacy_path); // iws-agent exercise the public legacy read path 2026-12-06-21-02
+        assert!(matches!(legacy_store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject ambiguous persisted automation keys 2026-12-06-21-02
+
+        let migration_directory = tempfile::tempdir().unwrap(); // iws-agent isolate shared-SQLite migration artifacts 2026-12-06-21-02
+        let database_path = migration_directory.path().join("projects_and_automations.db"); // iws-agent select the persisted snapshot source 2026-12-06-21-02
+        let connection = Connection::open(&database_path).unwrap(); // iws-agent create the shared automation snapshot database 2026-12-06-21-02
+        connection.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent define the supported snapshot table 2026-12-06-21-02
+        connection.execute("INSERT INTO automation_state VALUES (1, ?1)", params![serde_json::to_vec(&records).unwrap()]).unwrap(); // iws-agent persist the duplicate-key snapshot 2026-12-06-21-02
+        drop(connection); // iws-agent close the snapshot before migration 2026-12-06-21-02
+        let legacy_fallback = migration_directory.path().join("automations.json"); // iws-agent provide the normal legacy fallback path 2026-12-06-21-02
+        assert!(matches!(AutomationStore::open_sqlite(database_path, legacy_fallback).await, Err(AutomationError::Unavailable))); // iws-agent reject duplicate IDs before migration publication 2026-12-06-21-02
+        let published_files = migration_directory.path().read_dir().unwrap() // iws-agent inspect files after failed migration 2026-12-06-21-02
+            .filter_map(Result::ok) // iws-agent ignore only unreadable fixture entries 2026-12-06-21-02
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("automation-")) // iws-agent count only migrated per-automation files 2026-12-06-21-02
+            .count(); // iws-agent finish migration artifact counting 2026-12-06-21-02
+        assert_eq!(published_files, 0); // iws-agent require rejection before partial migration writes 2026-12-06-21-02
+    } // iws-agent finish duplicate automation-key persistence regression 2026-12-06-21-02
+
+    #[tokio::test] // iws-agent reject duplicate run keys in persisted histories 2026-12-06-21-02
+    async fn persisted_automation_rejects_duplicate_run_ids() { // iws-agent keep run finalization unambiguous across storage formats 2026-12-06-21-02
+        let mut record = stored_test_automation("duplicate-run-record".into()); // iws-agent create one valid automation with ambiguous run keys 2026-12-06-21-02
+        record.run_history = vec![ // iws-agent give two different run states the same lookup key 2026-12-06-21-02
+            AutomationRun { // iws-agent create a running instance addressed by the duplicated key 2026-12-06-21-02
+                id: "duplicate-run".into(), // iws-agent assign the first run identity 2026-12-06-21-02
+                started_at_unix_ms: 1, // iws-agent provide a valid run start timestamp 2026-12-06-21-02
+                finished_at_unix_ms: None, // iws-agent keep the first run eligible for finalization 2026-12-06-21-02
+                status: AutomationRunStatus::Running, // iws-agent model an active run sharing its ID 2026-12-06-21-02
+                session_id: None, // iws-agent omit unrelated session metadata 2026-12-06-21-02
+                summary: None, // iws-agent omit unrelated run details 2026-12-06-21-02
+            }, // iws-agent finish first duplicated run state 2026-12-06-21-02
+            AutomationRun { // iws-agent create a terminal run with the same lookup key 2026-12-06-21-02
+                id: "duplicate-run".into(), // iws-agent repeat the first run identity 2026-12-06-21-02
+                started_at_unix_ms: 2, // iws-agent provide a distinct valid start timestamp 2026-12-06-21-02
+                finished_at_unix_ms: Some(3), // iws-agent provide a valid terminal timestamp 2026-12-06-21-02
+                status: AutomationRunStatus::Completed, // iws-agent preserve a different state behind the duplicate key 2026-12-06-21-02
+                session_id: None, // iws-agent omit unrelated session metadata 2026-12-06-21-02
+                summary: None, // iws-agent omit unrelated run details 2026-12-06-21-02
+            }, // iws-agent finish conflicting duplicated run state 2026-12-06-21-02
+        ]; // iws-agent finish duplicate run history fixture 2026-12-06-21-02
+
+        let legacy_directory = tempfile::tempdir().unwrap(); // iws-agent isolate the legacy run-history reader 2026-12-06-21-02
+        let legacy_path = legacy_directory.path().join("automations.json"); // iws-agent select the legacy JSON collection path 2026-12-06-21-02
+        std::fs::write(&legacy_path, serde_json::to_vec(std::slice::from_ref(&record)).unwrap()).unwrap(); // iws-agent persist duplicate run IDs outside the finalization API 2026-12-06-21-02
+        let legacy_store = AutomationStore::new(legacy_path); // iws-agent exercise legacy persisted-history validation 2026-12-06-21-02
+        assert!(matches!(legacy_store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject ambiguous run keys from legacy JSON 2026-12-06-21-02
+
+        let file_directory = tempfile::tempdir().unwrap(); // iws-agent isolate per-automation history storage 2026-12-06-21-02
+        let file_path = automation_path(file_directory.path(), &record.id).unwrap(); // iws-agent resolve the canonical database path 2026-12-06-21-02
+        let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize the bounded duplicate-run fixture 2026-12-06-21-02
+        write_new_automation(file_directory.path(), &file_path, 0, &content).unwrap(); // iws-agent publish one file with ambiguous run identifiers 2026-12-06-21-02
+        let file_store = AutomationStore { // iws-agent exercise the production per-file reader 2026-12-06-21-02
+            path: file_directory.path().to_path_buf(), // iws-agent point the store to its isolated collection 2026-12-06-21-02
+            individual_files: true, // iws-agent select independently persisted automation records 2026-12-06-21-02
+            workspace_root: None, // iws-agent omit unrelated workspace validation 2026-12-06-21-02
+            lock: Default::default(), // iws-agent isolate in-process access synchronization 2026-12-06-21-02
+        }; // iws-agent finish file-backed store setup 2026-12-06-21-02
+        assert!(matches!(file_store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject ambiguous run keys from per-record storage 2026-12-06-21-02
+    } // iws-agent finish duplicate run-key persistence regression 2026-12-06-21-02
 
     #[tokio::test]
     async fn folder_selection_is_workspace_relative_and_skips_private_directories() {
