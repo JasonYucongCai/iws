@@ -98,7 +98,6 @@ pub enum AutomationError {
 const RECORD_LIMIT: usize = 100;
 const SIZE_LIMIT: u64 = 2 * 1024 * 1024;
 const AUTOMATION_DIRECTORY_ENTRY_LIMIT: usize = 10_000; // iws-agent bound raw persisted-store directory scans 2026-12-06-20-13
-const AUTOMATION_CREATE_DIRECTORY_ENTRY_LIMIT: usize = AUTOMATION_DIRECTORY_ENTRY_LIMIT - 1; // iws-agent reserve one entry for the newly published record 2026-12-06-20-17
 const FOLDER_DEPTH_LIMIT: usize = 4;
 const FOLDER_ENTRY_LIMIT: usize = 10_000;
 const FOLDER_RESULT_LIMIT: usize = 256;
@@ -175,33 +174,7 @@ impl AutomationStore {
                 validate_persisted_automation_text_fields(&records)?; // iws-agent reject malformed saved names and prompts before migration 2026-12-07-05-42
                 validate_persisted_references(&records)?; // iws-agent reject malformed project and session references before migration writes 2026-12-06-18-02
                 validate_persisted_identities(&records)?; // iws-agent reject ambiguous automation and run keys before migration writes 2026-12-06-21-02
-                let migration_paths = records.iter() // iws-agent preflight all destination IDs before publishing any migration file 2026-12-06-22-15
-                    .map(|record| automation_path(&database_directory, &record.id)) // iws-agent validate every imported record filename up front 2026-12-06-22-15
-                    .collect::<Result<Vec<_>, _>>()?; // iws-agent reject invalid later paths before writing earlier records 2026-12-06-22-15
-                for (rank, (record, file)) in records.iter().zip(&migration_paths).enumerate() { // iws-agent detect existing destination conflicts before publishing missing records 2026-12-06-23-07
-                    if file.exists() { // iws-agent validate every currently present migration destination 2026-12-06-23-07
-                        let Some((existing_rank, existing, _)) = read_automation_file(file)? else { // iws-agent reject tombstoned destinations before writing any record 2026-12-06-23-07
-                            return Err(AutomationError::Conflict); // iws-agent preserve deletion state and avoid partial migration publication 2026-12-06-23-07
-                        }; // iws-agent finish existing destination snapshot lookup 2026-12-06-23-07
-                        if existing_rank != rank as i64 || automation_bytes(&[existing])? != automation_bytes(std::slice::from_ref(record))? { // iws-agent reject rank or content conflicts before migration writes 2026-12-06-23-07
-                            return Err(AutomationError::Conflict); // iws-agent keep the existing destination conflict contract 2026-12-06-23-07
-                        } // iws-agent finish pre-publication conflict check 2026-12-06-23-07
-                    } // iws-agent finish existing-file preflight 2026-12-06-23-07
-                } // iws-agent finish preflight of all existing migration destinations 2026-12-06-23-07
-                for (rank, (record, file)) in records.iter().zip(migration_paths).enumerate() { // iws-agent use the fully validated paths for migration publication 2026-12-06-22-15
-                    let content = automation_bytes(std::slice::from_ref(record))?;
-                    let rank = rank as i64;
-                    if file.exists() {
-                        let Some((existing_rank, existing, _)) = read_automation_file(&file)? else { // iws-agent avoid treating a deleted migration record as an existing live record 2026-12-06-10-21
-                            return Err(AutomationError::Conflict); // iws-agent prevent migration from restoring a tombstoned record 2026-12-06-10-21
-                        }; // iws-agent finish existing migration-record lookup 2026-12-06-10-21
-                        if existing_rank != rank || automation_bytes(&[existing])? != content {
-                            return Err(AutomationError::Conflict);
-                        }
-                    } else {
-                        write_new_automation(&database_directory, &file, rank, &content)?;
-                    }
-                }
+                publish_migration_records(&database_directory, &records)?; // iws-agent validate the merged collection before publishing migrated records 2026-12-07-12-46
                 transaction.execute("INSERT INTO history_migrations VALUES ('automation-files-v1')", []).map_err(storage_error)?;
             }
             transaction.commit().map_err(storage_error)
@@ -756,13 +729,14 @@ fn with_automation_collection_lock<Output>( // iws-agent serialize collection mu
     Ok(output) // iws-agent return only after the directory-scoped lock is released 2026-12-07-10-08
 } // iws-agent finish shared collection mutation lock 2026-12-07-10-08
 
-fn count_live_automation_files(directory: &Path) -> Result<(usize, Option<i64>), AutomationError> { // iws-agent recount live capacity and ordering inside the creation lock 2026-12-07-11-06
+fn count_live_automation_files(directory: &Path, reserved_entries: usize) -> Result<(usize, Option<i64>), AutomationError> { // iws-agent bound live capacity and projected directory entries while locked 2026-12-07-12-46
     let mut count = 0usize; // iws-agent start a checked live-record count 2026-12-06-12-50
     let mut minimum_rank = None; // iws-agent derive new ordering from the current locked collection 2026-12-07-11-06
-    for (entry_index, entry) in directory.read_dir().map_err(storage_error)?.enumerate() { // iws-agent inspect collection and bound create-admission scan work 2026-12-06-20-17
-        if entry_index >= AUTOMATION_CREATE_DIRECTORY_ENTRY_LIMIT { // iws-agent reserve one entry for the record being admitted 2026-12-06-20-17
-            return Err(AutomationError::Unavailable); // iws-agent reject publication that would exceed the directory ceiling 2026-12-06-20-17
-        } // iws-agent finish create-scan boundary check 2026-12-06-20-17
+    let maximum_existing_entries = AUTOMATION_DIRECTORY_ENTRY_LIMIT.checked_sub(reserved_entries).ok_or(AutomationError::Unavailable)?; // iws-agent reserve enough directory capacity for every pending file 2026-12-07-12-46
+    for (entry_index, entry) in directory.read_dir().map_err(storage_error)?.enumerate() { // iws-agent inspect collection and bound admission or migration scans 2026-12-07-12-46
+        if entry_index >= maximum_existing_entries { // iws-agent reject projected raw-entry overflow before publishing files 2026-12-07-12-46
+            return Err(AutomationError::Unavailable); // iws-agent fail closed when current plus reserved entries exceed the cap 2026-12-07-12-46
+        } // iws-agent finish projected directory-capacity check 2026-12-07-12-46
         let path = entry.map_err(storage_error)?.path(); // iws-agent resolve each persisted entry before counting 2026-12-06-12-50
         let Some(id) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("automation-")).and_then(|name| name.strip_suffix(".db")) else { continue }; // iws-agent ignore lock and unrelated files 2026-12-06-12-50
         let snapshot = match read_automation_file(&path) { // iws-agent observe each existing file under its SQLite snapshot semantics 2026-12-06-12-50
@@ -797,6 +771,45 @@ fn write_new_automation(directory: &Path, path: &Path, rank: i64, content: &[u8]
     Ok(())
 }
 
+fn publish_migration_records(directory: &Path, records: &[Automation]) -> Result<(), AutomationError> { // iws-agent serialize migration publication with collection writers 2026-12-07-12-46
+    with_automation_collection_lock(directory, || { // iws-agent keep capacity validation and file publication in one locked operation 2026-12-07-12-46
+        let migration_paths = records.iter() // iws-agent resolve every source destination before publishing files 2026-12-07-12-46
+            .map(|record| automation_path(directory, &record.id)) // iws-agent validate the canonical filename for each source record 2026-12-07-12-46
+            .collect::<Result<Vec<_>, _>>()?; // iws-agent reject an invalid later ID before any file is written 2026-12-07-12-46
+        let missing_count = migration_paths.iter().filter(|file| !file.exists()).count(); // iws-agent reserve space only for files migration will create 2026-12-07-12-46
+        let (live_count, _) = count_live_automation_files(directory, missing_count)?; // iws-agent validate existing files and projected directory capacity under lock 2026-12-07-12-46
+        let projected_count = live_count.checked_add(missing_count).ok_or(AutomationError::Unavailable)?; // iws-agent guard merged live-record count arithmetic 2026-12-07-12-46
+        if projected_count > RECORD_LIMIT { // iws-agent enforce the read-time cap on the merged migration collection 2026-12-07-12-46
+            return Err(AutomationError::Unavailable); // iws-agent reject migration before adding an unreadable extra record 2026-12-07-12-46
+        } // iws-agent finish merged record-cap validation 2026-12-07-12-46
+        for (rank, (record, file)) in records.iter().zip(&migration_paths).enumerate() { // iws-agent detect existing destination conflicts before publishing missing records 2026-12-07-12-46
+            if file.exists() { // iws-agent validate every currently present migration destination 2026-12-07-12-46
+                let Some((existing_rank, existing, _)) = read_automation_file(file)? else { // iws-agent reject tombstoned destinations before writing any record 2026-12-07-12-46
+                    return Err(AutomationError::Conflict); // iws-agent preserve deletion state and avoid partial migration publication 2026-12-07-12-46
+                }; // iws-agent finish existing destination snapshot lookup 2026-12-07-12-46
+                if existing_rank != rank as i64 || automation_bytes(&[existing])? != automation_bytes(std::slice::from_ref(record))? { // iws-agent reject rank or content conflicts before migration writes 2026-12-07-12-46
+                    return Err(AutomationError::Conflict); // iws-agent retain the existing destination conflict contract 2026-12-07-12-46
+                } // iws-agent finish pre-publication conflict check 2026-12-07-12-46
+            } // iws-agent finish existing-file preflight 2026-12-07-12-46
+        } // iws-agent finish preflight of all existing migration destinations 2026-12-07-12-46
+        for (rank, (record, file)) in records.iter().zip(migration_paths).enumerate() { // iws-agent publish only after validating the merged collection 2026-12-07-12-46
+            let content = automation_bytes(std::slice::from_ref(record))?; // iws-agent serialize each validated source record 2026-12-07-12-48
+            let rank = rank as i64; // iws-agent preserve the source snapshot's ordering 2026-12-07-12-46
+            if file.exists() { // iws-agent retain idempotent migration handling 2026-12-07-12-46
+                let Some((existing_rank, existing, _)) = read_automation_file(&file)? else { // iws-agent detect a deletion race before re-publication 2026-12-07-12-46
+                    return Err(AutomationError::Conflict); // iws-agent never restore a destination deleted during migration 2026-12-07-12-46
+                }; // iws-agent finish existing migration-record lookup 2026-12-07-12-46
+                if existing_rank != rank || automation_bytes(&[existing])? != content { // iws-agent recheck the preflighted content for external changes 2026-12-07-12-46
+                    return Err(AutomationError::Conflict); // iws-agent preserve the existing conflict contract 2026-12-07-12-46
+                } // iws-agent finish migration destination recheck 2026-12-07-12-46
+            } else { // iws-agent create a destination only after all preflight checks pass 2026-12-07-12-46
+                write_new_automation(directory, &file, rank, &content)?; // iws-agent publish the validated record with its source rank 2026-12-07-12-46
+            } // iws-agent finish one migration destination 2026-12-07-12-46
+        } // iws-agent finish migration file publication 2026-12-07-12-46
+        Ok(()) // iws-agent release the collection lock after all records are published 2026-12-07-12-46
+    }) // iws-agent finish locked migration publication 2026-12-07-12-46
+} // iws-agent finish bounded automation migration publisher 2026-12-07-12-46
+
 fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut Vec<Automation>) -> Result<Output, AutomationError>, write: bool) -> Result<Output, AutomationError> {
     let mut stored = Vec::new();
     for (entry_index, entry) in directory.read_dir().map_err(storage_error)?.enumerate() { // iws-agent bound the complete raw-entry scan before exposing records 2026-12-06-20-17
@@ -830,7 +843,7 @@ fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut
                 }
             } else {
                 with_automation_collection_lock(directory, || { // iws-agent preserve serialized capacity admission before publishing a new record 2026-12-07-10-08
-                    let (live_count, minimum_rank) = count_live_automation_files(directory)?; // iws-agent read current capacity and rank after acquiring the collection lock 2026-12-07-11-06
+                    let (live_count, minimum_rank) = count_live_automation_files(directory, 1)?; // iws-agent reserve one raw entry and read rank after acquiring the collection lock 2026-12-07-12-46
                     if live_count >= RECORD_LIMIT { // iws-agent recheck live persisted count after acquiring the creation lock 2026-12-06-12-50
                         return Err(AutomationError::Invalid); // iws-agent reject a stale create that would exceed the supported collection size 2026-12-06-12-50
                     } // iws-agent finish serialized record-cap check 2026-12-06-12-50
@@ -1484,7 +1497,7 @@ mod tests {
             workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-06-11-46
             lock: Default::default(), // iws-agent isolate operation synchronization 2026-12-06-11-46
         }; // iws-agent finish exact-limit test store setup 2026-12-06-11-46
-        assert_eq!(count_live_automation_files(directory.path()).unwrap().0, RECORD_LIMIT); // iws-agent preserve the live-count assertion with rank summary data 2026-12-07-11-06
+        assert_eq!(count_live_automation_files(directory.path(), 0).unwrap().0, RECORD_LIMIT); // iws-agent count live records without reserving another directory entry 2026-12-07-12-48
         assert_eq!(store.list().await.unwrap().len(), RECORD_LIMIT); // iws-agent accept exactly 100 live records despite the extra tombstone 2026-12-06-11-46
         assert!(!tombstone_path.exists()); // iws-agent verify interrupted tombstone cleanup completes 2026-12-06-11-46
     } // iws-agent finish tombstone-at-limit regression 2026-12-06-11-46
@@ -2319,25 +2332,55 @@ mod tests {
     #[tokio::test] // iws-agent reject automation storage directories beyond the scan budget 2026-12-06-20-22
     async fn automation_file_scans_enforce_raw_entry_limits() { // iws-agent cover exact listing and create-admission boundaries 2026-12-06-20-22
         let directory = tempfile::tempdir().unwrap(); // iws-agent isolate a file-backed automation collection fixture 2026-12-06-20-22
-        for index in 0..(AUTOMATION_CREATE_DIRECTORY_ENTRY_LIMIT - 1) { // iws-agent create entries leaving room for the lock and new record 2026-12-06-20-22
+        for index in 0..(AUTOMATION_DIRECTORY_ENTRY_LIMIT - 2) { // iws-agent create entries leaving room for the lock and new record 2026-12-07-12-48
             std::fs::write(directory.path().join(format!("unrelated-{index}")), b"").unwrap(); // iws-agent prove ignored entries consume scan capacity 2026-12-06-20-22
         } // iws-agent finish the create-admission boundary fixture 2026-12-06-20-22
         std::fs::write(directory.path().join(".iws_automation_creation_lock.db"), b"").unwrap(); // iws-agent include the lock database created before record admission 2026-12-06-20-22
-        assert_eq!(count_live_automation_files(directory.path()), Ok((0, None))); // iws-agent accept the exact create-admission boundary with rank summary data 2026-12-07-11-06
+        assert_eq!(count_live_automation_files(directory.path(), 1), Ok((0, None))); // iws-agent accept the exact create-admission boundary with a single reserved entry 2026-12-07-12-48
+        assert!(matches!(count_live_automation_files(directory.path(), 2), Err(AutomationError::Unavailable))); // iws-agent reject migration when two new files would exceed the raw-entry cap 2026-12-07-12-50
         let store = AutomationStore { // iws-agent exercise the production file-backed listing path 2026-12-06-20-22
             path: directory.path().to_path_buf(), // iws-agent point the store at the temporary collection 2026-12-06-20-22
             individual_files: true, // iws-agent select the per-automation file backend 2026-12-06-20-22
             workspace_root: None, // iws-agent omit unrelated folder discovery configuration 2026-12-06-20-22
             lock: Default::default(), // iws-agent isolate operation synchronization 2026-12-06-20-22
         }; // iws-agent finish the test store setup 2026-12-06-20-22
-        let create_limit_entry = AUTOMATION_CREATE_DIRECTORY_ENTRY_LIMIT - 1; // iws-agent identify the first raw entry that leaves no room for publication 2026-12-06-20-22
+        let create_limit_entry = AUTOMATION_DIRECTORY_ENTRY_LIMIT - 2; // iws-agent identify the first raw entry that leaves no room for publication 2026-12-07-12-48
         std::fs::write(directory.path().join(format!("unrelated-{create_limit_entry}")), b"").unwrap(); // iws-agent fill the directory to the inclusive listing limit 2026-12-06-20-22
-        assert!(matches!(count_live_automation_files(directory.path()), Err(AutomationError::Unavailable))); // iws-agent reject create admission when no room remains for its new database 2026-12-06-20-22
+        assert!(matches!(count_live_automation_files(directory.path(), 1), Err(AutomationError::Unavailable))); // iws-agent reject create admission when no room remains for its new database 2026-12-07-12-48
         assert_eq!(store.list().await.unwrap().len(), 0); // iws-agent allow complete listing at the inclusive scan limit 2026-12-06-20-22
         let listing_overflow_entry = AUTOMATION_DIRECTORY_ENTRY_LIMIT - 1; // iws-agent identify the next entry beyond the inclusive listing budget 2026-12-06-20-22
         std::fs::write(directory.path().join(format!("unrelated-{listing_overflow_entry}")), b"").unwrap(); // iws-agent add one raw entry beyond the listing budget 2026-12-06-20-22
         assert!(matches!(store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject over-limit collections rather than return partial records 2026-12-06-20-22
     } // iws-agent finish bounded automation storage scans regression 2026-12-06-20-22
+
+    #[tokio::test] // iws-agent verify migration capacity includes pre-existing automation files 2026-12-07-12-43
+    async fn sqlite_automation_migration_enforces_merged_record_limit_before_publication() { // iws-agent reject migration that would make the merged collection unreadable 2026-12-07-12-43
+        for (existing_count, accepted) in [(RECORD_LIMIT - 1, true), (RECORD_LIMIT, false)] { // iws-agent cover the exact merged cap and first excess record 2026-12-07-12-43
+            let directory = tempfile::tempdir().unwrap(); // iws-agent isolate each migration capacity boundary 2026-12-07-12-43
+            let database_path = directory.path().join("projects_and_automations.db"); // iws-agent select the shared snapshot database 2026-12-07-12-43
+            let legacy_path = directory.path().join("automations.json"); // iws-agent retain the standard fallback path 2026-12-07-12-43
+            for index in 0..existing_count { // iws-agent seed distinct per-automation files already present in the collection 2026-12-07-12-43
+                let record = stored_test_automation(format!("existing-{index}")); // iws-agent create a valid independent record outside the migration snapshot 2026-12-07-12-43
+                let file = automation_path(directory.path(), &record.id).unwrap(); // iws-agent resolve the record's canonical destination 2026-12-07-12-43
+                let bytes = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize one valid record within the storage bound 2026-12-07-12-43
+                write_new_automation(directory.path(), &file, i64::try_from(index + 1).unwrap(), &bytes).unwrap(); // iws-agent persist existing records with distinct ranks 2026-12-07-12-43
+            } // iws-agent finish existing collection setup 2026-12-07-12-43
+            let incoming = stored_test_automation("migration-record".into()); // iws-agent create one new record from the shared snapshot 2026-12-07-12-43
+            let shared = Connection::open(&database_path).unwrap(); // iws-agent initialize the shared SQLite migration source 2026-12-07-12-43
+            shared.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent provide the supported legacy snapshot schema 2026-12-07-12-43
+            shared.execute("INSERT INTO automation_state VALUES (1, ?1)", params![serde_json::to_vec(std::slice::from_ref(&incoming)).unwrap()]).unwrap(); // iws-agent persist one valid incoming automation 2026-12-07-12-43
+            drop(shared); // iws-agent close the snapshot before migration 2026-12-07-12-43
+            let result = AutomationStore::open_sqlite(database_path, legacy_path).await; // iws-agent exercise the production migration path 2026-12-07-12-43
+            if accepted { // iws-agent preserve the inclusive exact-cap migration 2026-12-07-12-43
+                let store = result.expect("the merged collection is within its limit"); // iws-agent require successful migration at the exact boundary 2026-12-07-12-43
+                assert_eq!(store.list().await.unwrap().len(), RECORD_LIMIT); // iws-agent confirm every migrated and pre-existing record remains readable 2026-12-07-12-43
+            } else { // iws-agent reject a migration that would exceed the supported collection size 2026-12-07-12-43
+                assert!(matches!(result, Err(AutomationError::Unavailable))); // iws-agent classify the over-limit persisted collection explicitly 2026-12-07-12-43
+                let incoming_file = automation_path(directory.path(), "migration-record").unwrap(); // iws-agent identify the destination that must not be partially published 2026-12-07-12-43
+                assert!(!incoming_file.exists()); // iws-agent require capacity rejection before migration writes 2026-12-07-12-43
+            } // iws-agent finish accepted and rejected migration boundary assertions 2026-12-07-12-43
+        } // iws-agent finish exact and over-limit migration cases 2026-12-07-12-43
+    } // iws-agent finish merged migration record-limit regression 2026-12-07-12-43
 
     #[tokio::test]
     async fn shared_sqlite_records_move_to_independent_automation_files() {
