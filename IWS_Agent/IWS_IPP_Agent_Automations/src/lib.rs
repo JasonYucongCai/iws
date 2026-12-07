@@ -547,8 +547,14 @@ fn validate_persisted_identities(records: &[Automation]) -> Result<(), Automatio
     Ok(()) // iws-agent preserve valid collections and empty run histories 2026-12-06-21-02
 } // iws-agent finish persisted identity validation 2026-12-06-21-02
 
+fn valid_automation_id(id: &str) -> bool { // iws-agent share path-safe ID validation across automation storage formats 2026-12-07-00-46
+    !id.is_empty() // iws-agent reject empty persisted or path identities 2026-12-07-00-46
+        && id.len() <= 128 // iws-agent retain the inclusive byte bound used for filenames 2026-12-07-00-46
+        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) // iws-agent allow only the existing safe ASCII filename alphabet 2026-12-07-00-46
+} // iws-agent finish shared automation ID validation 2026-12-07-00-46
+
 fn automation_path(directory: &Path, id: &str) -> Result<PathBuf, AutomationError> {
-    if id.is_empty() || id.len() > 128 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+    if !valid_automation_id(id) { // iws-agent reuse the shared path-safe automation ID contract 2026-12-07-00-46
         return Err(AutomationError::Invalid);
     }
     Ok(directory.join(format!("automation-{id}.db")))
@@ -991,6 +997,9 @@ fn read(path: &Path) -> Result<Vec<Automation>, AutomationError> {
     }
     let records: Vec<Automation> = serde_json::from_slice(&data).map_err(|_| AutomationError::Unavailable)?; // iws-agent decode only within the stored collection contract 2026-12-06-01-09
     validate_record_count(&records)?; // iws-agent reject over-limit legacy data before callers receive it 2026-12-06-01-09
+    if records.iter().any(|record| !valid_automation_id(&record.id)) { // iws-agent reject malformed legacy automation identities before exposure 2026-12-07-00-46
+        return Err(AutomationError::Unavailable); // iws-agent classify invalid persisted identity as unavailable storage 2026-12-07-00-46
+    } // iws-agent finish legacy automation ID validation 2026-12-07-00-46
     validate_run_history_limit(&records)?; // iws-agent bound each legacy automation history before returning it 2026-12-06-06-01
     validate_persisted_references(&records)?; // iws-agent reject invalid legacy project and session references before returning records 2026-12-06-18-02
     validate_persisted_identities(&records)?; // iws-agent reject duplicate automation and run keys in legacy data 2026-12-06-21-02
@@ -1699,6 +1708,26 @@ mod tests {
         assert!(matches!(AutomationStore::open_sqlite(shared_path, legacy_fallback).await, Err(AutomationError::Unavailable))); // iws-agent reject invalid references before publishing migrated records 2026-12-06-18-02
         assert!(!automation_path(migration_directory.path(), "invalid-session").unwrap().exists()); // iws-agent avoid publishing malformed records before migration validation 2026-12-06-18-04
     } // iws-agent finish persisted reference validation regression 2026-12-06-18-02
+
+    #[tokio::test] // iws-agent reject malformed persisted automation IDs in legacy collections 2026-12-07-00-35
+    async fn legacy_automation_rejects_invalid_record_ids() { // iws-agent enforce the shared path-safe ID contract before exposing legacy records 2026-12-07-00-35
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the legacy automation fixture 2026-12-07-00-35
+        let legacy_path = directory.path().join("automations.json"); // iws-agent select the legacy collection file 2026-12-07-00-35
+        let store = AutomationStore::new(legacy_path.clone()); // iws-agent exercise the public legacy read path 2026-12-07-00-35
+        for invalid_id in ["", "../escape", "has/slash", "has\ncontrol", "\u{e9}"] { // iws-agent cover empty, traversal-like, separator, control, and non-ASCII IDs 2026-12-07-00-46
+            let record = stored_test_automation(invalid_id.to_owned()); // iws-agent persist one malformed identity outside the normal API 2026-12-07-00-35
+            std::fs::write(&legacy_path, serde_json::to_vec(&[record]).unwrap()).unwrap(); // iws-agent replace the isolated legacy fixture 2026-12-07-00-35
+            assert!(matches!(store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject malformed persisted identity before exposing it 2026-12-07-00-35
+        } // iws-agent finish malformed identity cases 2026-12-07-00-35
+        let over_limit_id = "x".repeat(129); // iws-agent test the first byte beyond the persisted filename limit 2026-12-07-00-46
+        let record = stored_test_automation(over_limit_id); // iws-agent persist the over-limit identity outside the normal API 2026-12-07-00-46
+        std::fs::write(&legacy_path, serde_json::to_vec(&[record]).unwrap()).unwrap(); // iws-agent replace the isolated legacy fixture with an over-limit ID 2026-12-07-00-46
+        assert!(matches!(store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject over-limit persisted identity before exposure 2026-12-07-00-46
+        let valid_id = "a".repeat(128); // iws-agent test the inclusive persisted identifier boundary 2026-12-07-00-35
+        let record = stored_test_automation(valid_id.clone()); // iws-agent create a valid maximum-length automation identity 2026-12-07-00-35
+        std::fs::write(&legacy_path, serde_json::to_vec(&[record]).unwrap()).unwrap(); // iws-agent persist the valid boundary fixture 2026-12-07-00-35
+        assert_eq!(store.list().await.unwrap()[0].id, valid_id); // iws-agent preserve the exact supported ID boundary 2026-12-07-00-35
+    } // iws-agent finish persisted automation ID validation regression 2026-12-07-00-35
 
     #[tokio::test] // iws-agent reject duplicate automation keys in persisted collections 2026-12-06-21-02
     async fn persisted_automation_rejects_duplicate_record_ids() { // iws-agent prevent ambiguous updates by automation ID 2026-12-06-21-02
