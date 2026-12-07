@@ -172,6 +172,16 @@ impl AutomationStore {
                 let migration_paths = records.iter() // iws-agent preflight all destination IDs before publishing any migration file 2026-12-06-22-15
                     .map(|record| automation_path(&database_directory, &record.id)) // iws-agent validate every imported record filename up front 2026-12-06-22-15
                     .collect::<Result<Vec<_>, _>>()?; // iws-agent reject invalid later paths before writing earlier records 2026-12-06-22-15
+                for (rank, (record, file)) in records.iter().zip(&migration_paths).enumerate() { // iws-agent detect existing destination conflicts before publishing missing records 2026-12-06-23-07
+                    if file.exists() { // iws-agent validate every currently present migration destination 2026-12-06-23-07
+                        let Some((existing_rank, existing, _)) = read_automation_file(file)? else { // iws-agent reject tombstoned destinations before writing any record 2026-12-06-23-07
+                            return Err(AutomationError::Conflict); // iws-agent preserve deletion state and avoid partial migration publication 2026-12-06-23-07
+                        }; // iws-agent finish existing destination snapshot lookup 2026-12-06-23-07
+                        if existing_rank != rank as i64 || automation_bytes(&[existing])? != automation_bytes(std::slice::from_ref(record))? { // iws-agent reject rank or content conflicts before migration writes 2026-12-06-23-07
+                            return Err(AutomationError::Conflict); // iws-agent keep the existing destination conflict contract 2026-12-06-23-07
+                        } // iws-agent finish pre-publication conflict check 2026-12-06-23-07
+                    } // iws-agent finish existing-file preflight 2026-12-06-23-07
+                } // iws-agent finish preflight of all existing migration destinations 2026-12-06-23-07
                 for (rank, (record, file)) in records.iter().zip(migration_paths).enumerate() { // iws-agent use the fully validated paths for migration publication 2026-12-06-22-15
                     let content = automation_bytes(std::slice::from_ref(record))?;
                     let rank = rank as i64;
@@ -1738,6 +1748,31 @@ mod tests {
             .count(); // iws-agent complete the persisted record-file count 2026-12-06-22-15
         assert_eq!(published_files, 0); // iws-agent require destination validation before any file is published 2026-12-06-22-15
     } // iws-agent finish migration destination preflight regression 2026-12-06-22-15
+
+    #[tokio::test] // iws-agent verify existing migration conflicts are checked before writes 2026-12-06-23-06
+    async fn sqlite_automation_migration_preflights_existing_conflicts() { // iws-agent avoid partial publication when a later destination conflicts 2026-12-06-23-06
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the SQLite source and destination files 2026-12-06-23-06
+        let database_path = directory.path().join("projects_and_automations.db"); // iws-agent select the shared migration source 2026-12-06-23-06
+        let legacy_path = directory.path().join("automations.json"); // iws-agent retain the normal legacy fallback path 2026-12-06-23-06
+        let records = vec![ // iws-agent place a missing destination before a conflicting existing one 2026-12-06-23-06
+            stored_test_automation("valid-first".into()), // iws-agent detect whether an earlier record is published before conflict 2026-12-06-23-06
+            stored_test_automation("conflicting-existing".into()), // iws-agent include the later pre-existing destination in the snapshot 2026-12-06-23-06
+        ]; // iws-agent finish the migration source records 2026-12-06-23-06
+        let mut conflicting = stored_test_automation("conflicting-existing".into()); // iws-agent create persisted destination state that differs from the snapshot 2026-12-06-23-06
+        conflicting.input.name = "Different destination state".into(); // iws-agent ensure migration detects the later content conflict 2026-12-06-23-06
+        let conflicting_path = automation_path(directory.path(), &conflicting.id).unwrap(); // iws-agent resolve the valid later destination path 2026-12-06-23-06
+        let conflicting_bytes = automation_bytes(std::slice::from_ref(&conflicting)).unwrap(); // iws-agent serialize the conflicting destination record 2026-12-06-23-06
+        write_new_automation(directory.path(), &conflicting_path, 1, &conflicting_bytes).unwrap(); // iws-agent seed a conflict at the expected second rank 2026-12-06-23-06
+        let connection = Connection::open(&database_path).unwrap(); // iws-agent create the shared migration database 2026-12-06-23-06
+        connection.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent provide the supported legacy snapshot schema 2026-12-06-23-06
+        connection.execute("INSERT INTO automation_state VALUES (1, ?1)", params![serde_json::to_vec(&records).unwrap()]).unwrap(); // iws-agent persist the incoming migration snapshot 2026-12-06-23-06
+        drop(connection); // iws-agent close the snapshot before migration opens it 2026-12-06-23-06
+        assert!(matches!(AutomationStore::open_sqlite(database_path, legacy_path).await, Err(AutomationError::Conflict))); // iws-agent preserve the existing conflict contract 2026-12-06-23-06
+        let first_path = automation_path(directory.path(), "valid-first").unwrap(); // iws-agent resolve the earlier destination that must remain unpublished 2026-12-06-23-06
+        assert!(!first_path.exists()); // iws-agent require later conflicts to be found before new files are written 2026-12-06-23-06
+        let persisted = read_automation_file(&conflicting_path).unwrap().unwrap().1; // iws-agent verify migration did not replace the conflicting destination 2026-12-06-23-06
+        assert_eq!(persisted.input.name, "Different destination state"); // iws-agent preserve pre-existing data on migration rejection 2026-12-06-23-06
+    } // iws-agent finish existing-destination conflict regression 2026-12-06-23-06
 
     #[tokio::test] // iws-agent reject duplicate run keys in persisted histories 2026-12-06-21-02
     async fn persisted_automation_rejects_duplicate_run_ids() { // iws-agent keep run finalization unambiguous across storage formats 2026-12-06-21-02
