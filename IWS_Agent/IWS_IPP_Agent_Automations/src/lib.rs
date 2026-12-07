@@ -756,8 +756,9 @@ fn with_automation_collection_lock<Output>( // iws-agent serialize collection mu
     Ok(output) // iws-agent return only after the directory-scoped lock is released 2026-12-07-10-08
 } // iws-agent finish shared collection mutation lock 2026-12-07-10-08
 
-fn count_live_automation_files(directory: &Path) -> Result<usize, AutomationError> { // iws-agent recount the persisted live collection inside its creation lock 2026-12-06-12-50
+fn count_live_automation_files(directory: &Path) -> Result<(usize, Option<i64>), AutomationError> { // iws-agent recount live capacity and ordering inside the creation lock 2026-12-07-11-06
     let mut count = 0usize; // iws-agent start a checked live-record count 2026-12-06-12-50
+    let mut minimum_rank = None; // iws-agent derive new ordering from the current locked collection 2026-12-07-11-06
     for (entry_index, entry) in directory.read_dir().map_err(storage_error)?.enumerate() { // iws-agent inspect collection and bound create-admission scan work 2026-12-06-20-17
         if entry_index >= AUTOMATION_CREATE_DIRECTORY_ENTRY_LIMIT { // iws-agent reserve one entry for the record being admitted 2026-12-06-20-17
             return Err(AutomationError::Unavailable); // iws-agent reject publication that would exceed the directory ceiling 2026-12-06-20-17
@@ -769,7 +770,7 @@ fn count_live_automation_files(directory: &Path) -> Result<usize, AutomationErro
             Err(AutomationError::Unavailable) if matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound) => continue, // iws-agent ignore a record concurrently removed by tombstone cleanup 2026-12-06-12-50
             Err(error) => return Err(error), // iws-agent surface malformed or inaccessible persisted records 2026-12-06-12-50
         }; // iws-agent finish race-aware file snapshot lookup 2026-12-06-12-50
-        let Some((_, record, _)) = snapshot else { continue }; // iws-agent do not count tombstones awaiting cleanup 2026-12-06-12-50
+        let Some((rank, record, _)) = snapshot else { continue }; // iws-agent exclude tombstones while retaining live sort ranks 2026-12-07-11-06
         if record.id != id || automation_path(directory, id)? != path { // iws-agent reject malformed filenames rather than counting ambiguous records 2026-12-06-12-50
             return Err(AutomationError::Unavailable); // iws-agent preserve the file-store identity invariant 2026-12-06-12-50
         } // iws-agent finish persisted filename validation 2026-12-06-12-50
@@ -777,8 +778,9 @@ fn count_live_automation_files(directory: &Path) -> Result<usize, AutomationErro
         if count > RECORD_LIMIT { // iws-agent fail closed if persisted state already exceeds the supported cap 2026-12-06-12-50
             return Err(AutomationError::Unavailable); // iws-agent reject existing over-limit storage explicitly 2026-12-06-12-50
         } // iws-agent finish existing collection-cap validation 2026-12-06-12-50
+        minimum_rank = Some(minimum_rank.map_or(rank, |current: i64| current.min(rank))); // iws-agent keep the lowest rank observed for the next ordered insertion 2026-12-07-11-06
     } // iws-agent finish the live automation scan 2026-12-06-12-50
-    Ok(count) // iws-agent return the count excluding deletion tombstones 2026-12-06-12-50
+    Ok((count, minimum_rank)) // iws-agent return live capacity and rank bounds excluding tombstones 2026-12-07-11-06
 } // iws-agent finish live automation file count 2026-12-06-12-50
 
 fn write_new_automation(directory: &Path, path: &Path, rank: i64, content: &[u8]) -> Result<(), AutomationError> {
@@ -819,7 +821,6 @@ fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut
     let mut records = stored.iter().map(|(_, record, _)| record.clone()).collect::<Vec<_>>(); // iws-agent expose decoded records to the existing store operation 2026-12-06-08-05
     let output = operation(&mut records)?;
     if write {
-        let mut next_rank = stored.first().map_or(0, |(rank, _, _)| *rank); // iws-agent preserve rank allocation for new records 2026-12-06-08-05
         for record in &records {
             let content = automation_bytes(std::slice::from_ref(record))?;
             let path = automation_path(directory, &record.id)?;
@@ -828,12 +829,13 @@ fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut
                     update_automation_file(&path, *rank, previous_bytes, &content)?; // iws-agent reject stale writers atomically rather than overwrite newer state 2026-12-06-08-05
                 }
             } else {
-                next_rank = next_rank.checked_sub(1).ok_or(AutomationError::Unavailable)?;
                 with_automation_collection_lock(directory, || { // iws-agent preserve serialized capacity admission before publishing a new record 2026-12-07-10-08
-                    if count_live_automation_files(directory)? >= RECORD_LIMIT { // iws-agent recheck live persisted count after acquiring the creation lock 2026-12-06-12-50
+                    let (live_count, minimum_rank) = count_live_automation_files(directory)?; // iws-agent read current capacity and rank after acquiring the collection lock 2026-12-07-11-06
+                    if live_count >= RECORD_LIMIT { // iws-agent recheck live persisted count after acquiring the creation lock 2026-12-06-12-50
                         return Err(AutomationError::Invalid); // iws-agent reject a stale create that would exceed the supported collection size 2026-12-06-12-50
                     } // iws-agent finish serialized record-cap check 2026-12-06-12-50
-                    write_new_automation(directory, &path, next_rank, &content) // iws-agent publish only after confirming one live slot remains 2026-12-06-12-50
+                    let next_rank = minimum_rank.unwrap_or(0).checked_sub(1).ok_or(AutomationError::Unavailable)?; // iws-agent allocate a unique new rank from the locked live collection 2026-12-07-11-06
+                    write_new_automation(directory, &path, next_rank, &content) // iws-agent publish after locked capacity and rank preflight 2026-12-07-11-06
                 })?; // iws-agent release the cross-process lock after the new file is durable 2026-12-06-12-50
             }
         }
@@ -1321,6 +1323,36 @@ mod tests {
         assert_eq!(records[0].run_history.iter().filter(|run| run.status == AutomationRunStatus::Running).count(), 1); // iws-agent verify no concurrent active run was lost or duplicated 2026-12-07-09-58
     } // iws-agent finish legacy cross-handle concurrency regression 2026-12-07-09-58
 
+    #[tokio::test] // iws-agent reproduce duplicate per-file sort ranks from concurrent snapshots 2026-12-07-11-06
+    async fn concurrent_individual_file_creations_use_distinct_order_ranks() { // iws-agent preserve create ordering across independent file stores 2026-12-07-11-06
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the per-automation database collection 2026-12-07-11-06
+        let shared_path = directory.path().join("projects_and_automations.db"); // iws-agent select the migration marker database 2026-12-07-11-06
+        let legacy_path = directory.path().join("automations.json"); // iws-agent retain the standard legacy fallback path 2026-12-07-11-06
+        let first_store = AutomationStore::open_sqlite(shared_path.clone(), legacy_path.clone()).await.unwrap(); // iws-agent initialize the file-backed store before concurrency 2026-12-07-11-06
+        let second_store = AutomationStore::open_sqlite(shared_path, legacy_path).await.unwrap(); // iws-agent use an independent handle for the concurrent writer 2026-12-07-11-06
+        let barrier = Arc::new(std::sync::Barrier::new(2)); // iws-agent force both writers to snapshot the empty collection 2026-12-07-11-06
+        let first_barrier = barrier.clone(); // iws-agent share the snapshot gate with the first store 2026-12-07-11-06
+        let first = tokio::spawn(async move { // iws-agent execute one independent file-backed mutation 2026-12-07-11-06
+            first_store.access(move |records| { // iws-agent exercise the production collection read-modify-write path 2026-12-07-11-06
+                records.insert(0, stored_test_automation("first".into())); // iws-agent add a valid first automation to its snapshot 2026-12-07-11-06
+                first_barrier.wait(); // iws-agent align rank allocation after both snapshots are loaded 2026-12-07-11-06
+                Ok(()) // iws-agent allow the first snapshot to publish 2026-12-07-11-06
+            }, true).await // iws-agent persist the first concurrent creation 2026-12-07-11-06
+        }); // iws-agent finish first writer setup 2026-12-07-11-06
+        let second = tokio::spawn(async move { // iws-agent execute the competing independent mutation 2026-12-07-11-06
+            second_store.access(move |records| { // iws-agent exercise a separate store's production write path 2026-12-07-11-06
+                records.insert(0, stored_test_automation("second".into())); // iws-agent add a distinct valid automation to its snapshot 2026-12-07-11-06
+                barrier.wait(); // iws-agent ensure both writers use the same empty-store rank baseline 2026-12-07-11-06
+                Ok(()) // iws-agent allow the competing snapshot to publish 2026-12-07-11-06
+            }, true).await // iws-agent persist the second concurrent creation 2026-12-07-11-06
+        }); // iws-agent finish competing writer setup 2026-12-07-11-06
+        first.await.unwrap().unwrap(); // iws-agent require the first independent creation to succeed 2026-12-07-11-06
+        second.await.unwrap().unwrap(); // iws-agent require the second independent creation to succeed 2026-12-07-11-06
+        let first_rank = read_automation_file(&automation_path(directory.path(), "first").unwrap()).unwrap().unwrap().0; // iws-agent inspect the first record's persisted ordering key 2026-12-07-11-06
+        let second_rank = read_automation_file(&automation_path(directory.path(), "second").unwrap()).unwrap().unwrap().0; // iws-agent inspect the competing record's persisted ordering key 2026-12-07-11-06
+        assert_ne!(first_rank, second_rank); // iws-agent prevent concurrent creations from collapsing into ID-based order 2026-12-07-11-06
+    } // iws-agent finish concurrent file-backed ordering regression 2026-12-07-11-06
+
     #[tokio::test] // iws-agent reproduce concurrent creation beyond the collection cap 2026-12-06-12-50
     async fn concurrent_individual_file_creations_preserve_record_limit() { // iws-agent serialize capacity checks across independent store handles 2026-12-06-12-50
         let directory = tempfile::tempdir().unwrap(); // iws-agent isolate concurrent writers and their shared collection 2026-12-06-12-50
@@ -1452,7 +1484,7 @@ mod tests {
             workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-06-11-46
             lock: Default::default(), // iws-agent isolate operation synchronization 2026-12-06-11-46
         }; // iws-agent finish exact-limit test store setup 2026-12-06-11-46
-        assert_eq!(count_live_automation_files(directory.path()).unwrap(), RECORD_LIMIT); // iws-agent exclude pending tombstones from concurrent creation capacity checks 2026-12-06-12-50
+        assert_eq!(count_live_automation_files(directory.path()).unwrap().0, RECORD_LIMIT); // iws-agent preserve the live-count assertion with rank summary data 2026-12-07-11-06
         assert_eq!(store.list().await.unwrap().len(), RECORD_LIMIT); // iws-agent accept exactly 100 live records despite the extra tombstone 2026-12-06-11-46
         assert!(!tombstone_path.exists()); // iws-agent verify interrupted tombstone cleanup completes 2026-12-06-11-46
     } // iws-agent finish tombstone-at-limit regression 2026-12-06-11-46
@@ -2291,7 +2323,7 @@ mod tests {
             std::fs::write(directory.path().join(format!("unrelated-{index}")), b"").unwrap(); // iws-agent prove ignored entries consume scan capacity 2026-12-06-20-22
         } // iws-agent finish the create-admission boundary fixture 2026-12-06-20-22
         std::fs::write(directory.path().join(".iws_automation_creation_lock.db"), b"").unwrap(); // iws-agent include the lock database created before record admission 2026-12-06-20-22
-        assert_eq!(count_live_automation_files(directory.path()), Ok(0)); // iws-agent accept the exact create-admission boundary with its lock file 2026-12-06-20-22
+        assert_eq!(count_live_automation_files(directory.path()), Ok((0, None))); // iws-agent accept the exact create-admission boundary with rank summary data 2026-12-07-11-06
         let store = AutomationStore { // iws-agent exercise the production file-backed listing path 2026-12-06-20-22
             path: directory.path().to_path_buf(), // iws-agent point the store at the temporary collection 2026-12-06-20-22
             individual_files: true, // iws-agent select the per-automation file backend 2026-12-06-20-22
