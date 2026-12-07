@@ -469,20 +469,24 @@ impl AutomationStore {
             if individual_files {
                 return access_automation_files(&path, operation, write);
             }
-            let mut records = read(&path)?;
-            let output = operation(&mut records)?;
-            if write {
-                let parent = path.parent().ok_or(AutomationError::Unavailable)?;
-                let mut file = tempfile::NamedTempFile::new_in(parent)
-                    .map_err(|_| AutomationError::Unavailable)?;
-                let bytes = automation_bytes(&records)?;
-                file.write_all(&bytes)
-                    .and_then(|()| file.as_file().sync_all())
-                    .map_err(|_| AutomationError::Unavailable)?;
-                file.persist(path)
-                    .map_err(|_| AutomationError::Unavailable)?;
-            }
-            Ok(output)
+            if !write { // iws-agent preserve lock-free reads of atomic legacy snapshots 2026-12-07-10-08
+                let mut records = read(&path)?; // iws-agent read a complete old or new snapshot without mutation 2026-12-07-10-08
+                return operation(&mut records); // iws-agent return the read result without acquiring the writer lock 2026-12-07-10-08
+            } // iws-agent finish legacy read-only access 2026-12-07-10-08
+            let directory = path.parent().ok_or(AutomationError::Unavailable)?; // iws-agent scope the cross-process lock to the legacy collection directory 2026-12-07-10-08
+            with_automation_collection_lock(directory, || { // iws-agent serialize legacy read-modify-write across store handles and processes 2026-12-07-10-08
+                let mut records = read(&path)?; // iws-agent load the current JSON only after acquiring the shared writer lock 2026-12-07-10-08
+                let output = operation(&mut records)?; // iws-agent apply the mutation to the latest serialized snapshot 2026-12-07-10-08
+                let mut file = tempfile::NamedTempFile::new_in(directory) // iws-agent stage the updated legacy snapshot beside its destination 2026-12-07-10-08
+                    .map_err(|_| AutomationError::Unavailable)?; // iws-agent keep failed temporary-file creation explicit 2026-12-07-10-08
+                let bytes = automation_bytes(&records)?; // iws-agent serialize only the bounded updated collection 2026-12-07-10-08
+                file.write_all(&bytes) // iws-agent write the complete next snapshot before publication 2026-12-07-10-08
+                    .and_then(|()| file.as_file().sync_all()) // iws-agent flush staged JSON before atomic replacement 2026-12-07-10-08
+                    .map_err(|_| AutomationError::Unavailable)?; // iws-agent surface staging and durability failures 2026-12-07-10-08
+                file.persist(&path) // iws-agent atomically replace the legacy snapshot while holding the collection lock 2026-12-07-10-08
+                    .map_err(|_| AutomationError::Unavailable)?; // iws-agent preserve the prior snapshot if publication fails 2026-12-07-10-08
+                Ok(output) // iws-agent release the lock only after the replacement is published 2026-12-07-10-08
+            }) // iws-agent finish the serialized legacy read-modify-write transaction 2026-12-07-10-08
         })
         .await
         .map_err(|_| AutomationError::Unavailable)?
@@ -735,22 +739,22 @@ fn remove_deleted_automation_file(path: &Path) -> Result<(), AutomationError> { 
     } // iws-agent finish idempotent deletion cleanup 2026-12-06-10-21
 } // iws-agent finish tombstoned file removal helper 2026-12-06-10-21
 
-fn with_automation_creation_lock<Output>( // iws-agent coordinate collection admission across independently opened stores 2026-12-06-12-50
-    directory: &Path, // iws-agent scope the lock database to the automation collection 2026-12-06-12-50
-    operation: impl FnOnce() -> Result<Output, AutomationError>, // iws-agent run one bounded create while collection admission is exclusive 2026-12-06-12-50
-) -> Result<Output, AutomationError> { // iws-agent return the create result or a storage/capacity error 2026-12-06-12-50
-    let path = directory.join(".iws_automation_creation_lock.db"); // iws-agent share creation admission across store handles and processes 2026-12-06-12-50
-    let mut connection = automation_connection(&path)?; // iws-agent use the existing bounded SQLite connection policy 2026-12-06-12-50
-    connection // iws-agent initialize the lock database before any automation file is written 2026-12-06-12-50
-        .execute_batch("CREATE TABLE IF NOT EXISTS automation_creation_lock (singleton INTEGER PRIMARY KEY CHECK (singleton = 1));") // iws-agent persist a dedicated collection lock schema 2026-12-06-12-50
-        .map_err(storage_error)?; // iws-agent do not mutate collection data if lock initialization fails 2026-12-06-12-50
-    let transaction = connection // iws-agent hold a database-level collection lock while checking and creating 2026-12-06-12-50
-        .transaction_with_behavior(TransactionBehavior::Immediate) // iws-agent acquire the lock before recounting live records 2026-12-06-12-50
-        .map_err(storage_error)?; // iws-agent report lock acquisition failures explicitly 2026-12-06-12-50
-    let output = operation()?; // iws-agent perform the bounded count and new-file write while holding the lock 2026-12-06-12-50
-    drop(transaction); // iws-agent release the collection lock only after the new record is durable 2026-12-06-12-50
-    Ok(output) // iws-agent return the creation result after releasing the lock 2026-12-06-12-50
-} // iws-agent finish cross-process creation lock 2026-12-06-12-50
+fn with_automation_collection_lock<Output>( // iws-agent serialize collection mutations across independently opened stores 2026-12-07-10-08
+    directory: &Path, // iws-agent scope the shared SQLite lock database to one automation collection 2026-12-07-10-08
+    operation: impl FnOnce() -> Result<Output, AutomationError>, // iws-agent run one collection mutation while other writers are excluded 2026-12-07-10-08
+) -> Result<Output, AutomationError> { // iws-agent return the mutation result or an explicit storage error 2026-12-07-10-08
+    let path = directory.join(".iws_automation_creation_lock.db"); // iws-agent reuse the existing on-disk collection lock location 2026-12-07-10-08
+    let mut connection = automation_connection(&path)?; // iws-agent use the existing bounded SQLite connection policy 2026-12-07-10-08
+    connection // iws-agent initialize the shared lock database before collection mutation 2026-12-07-10-08
+        .execute_batch("CREATE TABLE IF NOT EXISTS automation_creation_lock (singleton INTEGER PRIMARY KEY CHECK (singleton = 1));") // iws-agent retain the established lock table without a storage migration 2026-12-07-10-08
+        .map_err(storage_error)?; // iws-agent do not mutate collection data if lock initialization fails 2026-12-07-10-08
+    let transaction = connection // iws-agent hold a database-level lock across the collection mutation 2026-12-07-10-08
+        .transaction_with_behavior(TransactionBehavior::Immediate) // iws-agent acquire exclusive write admission before reading mutable state 2026-12-07-10-08
+        .map_err(storage_error)?; // iws-agent report lock acquisition failures explicitly 2026-12-07-10-08
+    let output = operation()?; // iws-agent perform the caller's mutation while holding the shared lock 2026-12-07-10-08
+    drop(transaction); // iws-agent release collection writers after the mutation completes 2026-12-07-10-08
+    Ok(output) // iws-agent return only after the directory-scoped lock is released 2026-12-07-10-08
+} // iws-agent finish shared collection mutation lock 2026-12-07-10-08
 
 fn count_live_automation_files(directory: &Path) -> Result<usize, AutomationError> { // iws-agent recount the persisted live collection inside its creation lock 2026-12-06-12-50
     let mut count = 0usize; // iws-agent start a checked live-record count 2026-12-06-12-50
@@ -825,7 +829,7 @@ fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut
                 }
             } else {
                 next_rank = next_rank.checked_sub(1).ok_or(AutomationError::Unavailable)?;
-                with_automation_creation_lock(directory, || { // iws-agent serialize cross-handle capacity admission before publishing a new record 2026-12-06-12-50
+                with_automation_collection_lock(directory, || { // iws-agent preserve serialized capacity admission before publishing a new record 2026-12-07-10-08
                     if count_live_automation_files(directory)? >= RECORD_LIMIT { // iws-agent recheck live persisted count after acquiring the creation lock 2026-12-06-12-50
                         return Err(AutomationError::Invalid); // iws-agent reject a stale create that would exceed the supported collection size 2026-12-06-12-50
                     } // iws-agent finish serialized record-cap check 2026-12-06-12-50
@@ -1276,6 +1280,46 @@ mod tests {
         let (_, updated, _) = read_automation_file(&path).unwrap().unwrap(); // iws-agent read the live record after the update race 2026-12-06-10-21
         assert!(matches!(updated.input.name.as_str(), "First writer" | "Second writer")); // iws-agent preserve the winning writer's complete value 2026-12-06-08-05
     } // iws-agent finish stale concurrent-update regression 2026-12-06-08-05
+
+    #[tokio::test] // iws-agent verify legacy JSON writers share the directory-scoped lock 2026-12-07-09-58
+    async fn concurrent_legacy_run_reservations_serialize_across_store_handles() { // iws-agent prevent independent legacy stores from admitting duplicate active runs 2026-12-07-09-58
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the legacy file and cross-handle lock 2026-12-07-09-58
+        let path = directory.path().join("automations.json"); // iws-agent select the legacy JSON collection 2026-12-07-09-58
+        let seed_store = AutomationStore::new(path.clone()).with_workspace_root(directory.path().to_path_buf()); // iws-agent create a valid legacy automation through the public writer 2026-12-07-09-58
+        let automation = seed_store.save(None, input("legacy concurrency")).await.unwrap(); // iws-agent seed one automation with no running history 2026-12-07-09-58
+        let lock_path = directory.path().join(".iws_automation_creation_lock.db"); // iws-agent hold the same SQLite lock used for collection admission 2026-12-07-09-58
+        let mut lock_connection = automation_connection(&lock_path).unwrap(); // iws-agent initialize the shared lock database with its normal timeout 2026-12-07-09-58
+        lock_connection.execute_batch("CREATE TABLE IF NOT EXISTS automation_creation_lock (singleton INTEGER PRIMARY KEY CHECK (singleton = 1));").unwrap(); // iws-agent create the existing collection-lock table 2026-12-07-09-58
+        let lock_transaction = lock_connection.transaction_with_behavior(TransactionBehavior::Immediate).unwrap(); // iws-agent keep a writer lock while independent stores attempt admission 2026-12-07-09-58
+
+        let first_store = AutomationStore::new(path.clone()); // iws-agent open a first independent legacy store handle 2026-12-07-09-58
+        let first_id = automation.id.clone(); // iws-agent retain the shared automation identity for the first reservation 2026-12-07-09-58
+        let (first_started_tx, first_started_rx) = tokio::sync::oneshot::channel(); // iws-agent observe when the first async request is scheduled 2026-12-07-09-58
+        let mut first_task = tokio::spawn(async move { // iws-agent run the first public reservation independently 2026-12-07-09-58
+            let _ = first_started_tx.send(()); // iws-agent signal before entering the legacy store operation 2026-12-07-09-58
+            first_store.begin_run(first_id).await // iws-agent attempt to reserve the automation while the shared lock is held 2026-12-07-09-58
+        }); // iws-agent finish first reservation task setup 2026-12-07-09-58
+        first_started_rx.await.unwrap(); // iws-agent wait until the first request reaches its operation boundary 2026-12-07-09-58
+
+        let second_store = AutomationStore::new(path.clone()); // iws-agent open a second independent legacy store handle 2026-12-07-09-58
+        let second_id = automation.id.clone(); // iws-agent retain the shared automation identity for the competing reservation 2026-12-07-09-58
+        let (second_started_tx, second_started_rx) = tokio::sync::oneshot::channel(); // iws-agent observe when the second async request is scheduled 2026-12-07-09-58
+        let mut second_task = tokio::spawn(async move { // iws-agent run the competing public reservation independently 2026-12-07-09-58
+            let _ = second_started_tx.send(()); // iws-agent signal before entering the legacy store operation 2026-12-07-09-58
+            second_store.begin_run(second_id).await // iws-agent attempt the same reservation while the shared lock is held 2026-12-07-09-58
+        }); // iws-agent finish second reservation task setup 2026-12-07-09-58
+        second_started_rx.await.unwrap(); // iws-agent wait until the competing request reaches its operation boundary 2026-12-07-09-58
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), &mut first_task).await.is_err()); // iws-agent require the first legacy write to wait for the collection lock 2026-12-07-09-58
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), &mut second_task).await.is_err()); // iws-agent require the second legacy write to wait for the same lock 2026-12-07-09-58
+
+        lock_transaction.commit().unwrap(); // iws-agent release the test-held writer lock so reservations can proceed 2026-12-07-09-58
+        let (first_result, second_result) = tokio::join!(first_task, second_task); // iws-agent collect both independent reservation outcomes 2026-12-07-09-58
+        let first_result = first_result.unwrap(); // iws-agent unwrap only the first task join result 2026-12-07-09-58
+        let second_result = second_result.unwrap(); // iws-agent unwrap only the second task join result 2026-12-07-09-58
+        assert!(matches!((first_result, second_result), (Ok(_), Err(AutomationError::Conflict)) | (Err(AutomationError::Conflict), Ok(_)))); // iws-agent allow exactly one reservation after serialized reads 2026-12-07-09-58
+        let records = AutomationStore::new(path).list().await.unwrap(); // iws-agent read the final legacy state after both writers settle 2026-12-07-09-58
+        assert_eq!(records[0].run_history.iter().filter(|run| run.status == AutomationRunStatus::Running).count(), 1); // iws-agent verify no concurrent active run was lost or duplicated 2026-12-07-09-58
+    } // iws-agent finish legacy cross-handle concurrency regression 2026-12-07-09-58
 
     #[tokio::test] // iws-agent reproduce concurrent creation beyond the collection cap 2026-12-06-12-50
     async fn concurrent_individual_file_creations_preserve_record_limit() { // iws-agent serialize capacity checks across independent store handles 2026-12-06-12-50
