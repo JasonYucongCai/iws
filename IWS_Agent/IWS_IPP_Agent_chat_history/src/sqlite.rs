@@ -21,6 +21,7 @@ const PROJECT_FILE_SCHEMA: &str = "
         session_id TEXT PRIMARY KEY,
         project_id TEXT NOT NULL REFERENCES agent_projects(project_id) ON DELETE CASCADE
     );";
+const PROJECT_DIRECTORY_ENTRY_LIMIT: usize = 10_000; // iws-agent cap raw project-history directory scans 2026-12-08-10-25
 
 #[derive(Clone)]
 pub struct ProjectFiles(PathBuf);
@@ -36,8 +37,11 @@ impl ProjectFiles {
 
     fn entries(&self) -> Result<Vec<(SessionId, PathBuf)>, HistoryError> {
         let mut files = Vec::new();
-        for entry in self.0.read_dir().map_err(unavailable)? {
-            let entry = entry.map_err(unavailable)?;
+        for (entry_index, entry) in self.0.read_dir().map_err(unavailable)?.enumerate() { // iws-agent bound every raw entry inspected during project discovery 2026-12-08-10-25
+            if entry_index >= PROJECT_DIRECTORY_ENTRY_LIMIT { // iws-agent accept exactly the configured scan budget 2026-12-08-10-25
+                return Err(HistoryError::Unavailable); // iws-agent reject overflow instead of returning partial project data 2026-12-08-10-25
+            } // iws-agent finish project directory scan admission 2026-12-08-10-25
+            let entry = entry.map_err(unavailable)?; // iws-agent count failed iterator entries inside the raw scan budget 2026-12-08-10-25
             let name = entry.file_name();
             let Some(id) = name.to_str().and_then(|name| name.strip_prefix("project-")).and_then(|name| name.strip_suffix(".db")) else { continue };
             if !entry.file_type().map_err(unavailable)?.is_file() {
@@ -370,3 +374,23 @@ fn changed(result: rusqlite::Result<usize>) -> Result<(), HistoryError> {
         _ => Ok(()),
     }
 }
+
+#[cfg(test)] // iws-agent exercise bounded project-history storage behavior 2026-12-08-10-25
+mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-10-25
+    use super::{HistoryError, ProjectFiles}; // iws-agent test the public project-file collection through its owner module 2026-12-08-10-25
+
+    #[test] // iws-agent verify project scans accept the exact entry ceiling and reject overflow 2026-12-08-10-25
+    fn project_directory_scan_rejects_raw_entry_overflow() { // iws-agent guard project scans against oversized directories 2026-12-08-10-25
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate raw entries in temporary storage 2026-12-08-10-25
+        for index in 0..10_000 { // iws-agent populate the inclusive raw-entry scan boundary 2026-12-08-10-25
+            std::fs::create_dir(directory.path().join(format!("unrelated-{index}"))).unwrap(); // iws-agent count unrelated entries as part of the scan budget 2026-12-08-10-25
+        } // iws-agent finish exact-boundary directory setup 2026-12-08-10-25
+        let projects = ProjectFiles::new(directory.path().to_path_buf()); // iws-agent use the project store on the isolated directory 2026-12-08-10-25
+        assert!(projects.list().unwrap().is_empty()); // iws-agent preserve the inclusive exact raw-entry limit 2026-12-08-10-25
+        std::fs::create_dir(directory.path().join("unrelated-overflow")).unwrap(); // iws-agent add one raw entry beyond the scan budget 2026-12-08-10-25
+        assert_eq!( // iws-agent require over-limit project scans to fail closed 2026-12-08-10-25
+            projects.list().unwrap_err(), // iws-agent inspect the bounded public list result 2026-12-08-10-25
+            HistoryError::Unavailable // iws-agent retain the established storage failure type 2026-12-08-10-25
+        ); // iws-agent finish overflow rejection assertion 2026-12-08-10-25
+    } // iws-agent finish project directory scan regression 2026-12-08-10-25
+} // iws-agent finish project history storage tests 2026-12-08-10-25
