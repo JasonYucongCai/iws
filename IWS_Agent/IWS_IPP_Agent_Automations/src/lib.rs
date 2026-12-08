@@ -875,13 +875,46 @@ fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut
     Ok(output)
 }
 
-fn automation_bytes(records: &[Automation]) -> Result<Vec<u8>, AutomationError> {
-    let bytes = serde_json::to_vec(records).map_err(|_| AutomationError::Unavailable)?;
-    if bytes.len() as u64 > SIZE_LIMIT {
-        return Err(AutomationError::Invalid);
-    }
-    Ok(bytes)
-}
+struct CappedJsonWriter { // iws-agent cap automation snapshot buffering during serialization 2026-12-08-08-06
+    bytes: Vec<u8>, // iws-agent retain only encoded data within the store limit 2026-12-08-08-06
+    max_bytes: usize, // iws-agent enforce the existing serialized-store ceiling 2026-12-08-08-06
+    exceeded: bool, // iws-agent distinguish size rejection from serializer failures 2026-12-08-08-06
+} // iws-agent finish bounded automation JSON writer state 2026-12-08-08-06
+
+impl CappedJsonWriter { // iws-agent construct the bounded store serializer 2026-12-08-08-06
+    fn new(max_bytes: usize) -> Self { // iws-agent set the inclusive encoded-byte ceiling 2026-12-08-08-06
+        Self { // iws-agent initialize an empty bounded output buffer 2026-12-08-08-06
+            bytes: Vec::new(), // iws-agent avoid reserving from untrusted serialization size hints 2026-12-08-08-06
+            max_bytes, // iws-agent preserve the configured storage byte limit 2026-12-08-08-06
+            exceeded: false, // iws-agent track whether serialization crossed the cap 2026-12-08-08-06
+        } // iws-agent finish capped writer initialization 2026-12-08-08-06
+    } // iws-agent finish bounded writer constructor 2026-12-08-08-06
+} // iws-agent finish bounded automation JSON writer implementation 2026-12-08-08-06
+
+impl Write for CappedJsonWriter { // iws-agent stop JSON output before exceeding the stored snapshot limit 2026-12-08-08-06
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> { // iws-agent accept only bytes that fit the remaining capacity 2026-12-08-08-06
+        if buffer.len() > self.max_bytes.saturating_sub(self.bytes.len()) { // iws-agent reject an overflowing chunk without copying it 2026-12-08-08-06
+            self.exceeded = true; // iws-agent preserve a typed size-limit distinction 2026-12-08-08-06
+            return Err(std::io::Error::other("automation JSON exceeds its storage limit")); // iws-agent stop serde serialization at the configured ceiling 2026-12-08-08-06
+        } // iws-agent finish pre-copy size check 2026-12-08-08-06
+        self.bytes.extend_from_slice(buffer); // iws-agent append only a chunk proven to fit 2026-12-08-08-06
+        Ok(buffer.len()) // iws-agent report the complete accepted chunk 2026-12-08-08-06
+    } // iws-agent finish bounded writer write operation 2026-12-08-08-06
+
+    fn flush(&mut self) -> std::io::Result<()> { // iws-agent satisfy the writer interface without external buffering 2026-12-08-08-06
+        Ok(()) // iws-agent retain all accepted JSON bytes in the capped buffer 2026-12-08-08-06
+    } // iws-agent finish bounded writer flush operation 2026-12-08-08-06
+} // iws-agent finish automation JSON writer contract 2026-12-08-08-06
+
+fn automation_bytes(records: &[Automation]) -> Result<Vec<u8>, AutomationError> { // iws-agent enforce the serialized-store cap while encoding 2026-12-08-08-06
+    let max_bytes = usize::try_from(SIZE_LIMIT).map_err(|_| AutomationError::Unavailable)?; // iws-agent convert the shared limit without narrowing 2026-12-08-08-06
+    let mut writer = CappedJsonWriter::new(max_bytes); // iws-agent bound additional snapshot memory before serialization 2026-12-08-08-06
+    match serde_json::to_writer(&mut writer, records) { // iws-agent serialize directly into the bounded snapshot buffer 2026-12-08-08-06
+        Ok(()) => Ok(writer.bytes), // iws-agent return exact-limit or smaller valid snapshots 2026-12-08-08-06
+        Err(_) if writer.exceeded => Err(AutomationError::Invalid), // iws-agent preserve the existing over-limit write error 2026-12-08-08-06
+        Err(_) => Err(AutomationError::Unavailable), // iws-agent preserve explicit serializer-failure handling 2026-12-08-08-06
+    } // iws-agent finish bounded automation serialization result 2026-12-08-08-06
+} // iws-agent finish bounded automation snapshot serialization 2026-12-08-08-06
 
 fn has_running_run(record: &Automation) -> bool {
     record.run_history.iter().any(|run| run.status == AutomationRunStatus::Running)
@@ -1143,6 +1176,27 @@ mod tests {
             run_history: Vec::new(), // iws-agent keep each fixture minimal 2026-12-06-01-09
         } // iws-agent finish valid automation fixture 2026-12-06-01-09
     } // iws-agent finish storage fixture helper 2026-12-06-01-09
+
+    #[test] // iws-agent verify automation serialization respects the inclusive storage cap 2026-12-08-08-06
+    fn automation_serialization_accepts_exact_limit_and_rejects_one_byte_over() { // iws-agent pin the bounded writer's persisted JSON contract 2026-12-08-08-06
+        let mut record = stored_test_automation("size-limit".into()); // iws-agent begin from a valid minimal record 2026-12-08-08-06
+        let base_length = automation_bytes(std::slice::from_ref(&record)).unwrap().len(); // iws-agent measure the serialized null channel field 2026-12-08-08-06
+        let exact_field_length = usize::try_from(SIZE_LIMIT).unwrap() - base_length + 2; // iws-agent account for replacing null with a JSON string 2026-12-08-08-06
+        record.input.channel_id = Some("x".repeat(exact_field_length)); // iws-agent produce a record whose encoded form reaches the exact cap 2026-12-08-08-06
+        let exact = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent retain compatibility at the inclusive boundary 2026-12-08-08-06
+        assert_eq!(exact.len(), usize::try_from(SIZE_LIMIT).unwrap()); // iws-agent verify exact-size snapshots remain accepted 2026-12-08-08-06
+        record.input.channel_id.as_mut().unwrap().push('x'); // iws-agent extend the serialized value by exactly one byte 2026-12-08-08-06
+        assert!(matches!(automation_bytes(std::slice::from_ref(&record)), Err(AutomationError::Invalid))); // iws-agent preserve typed rejection for over-limit writes 2026-12-08-08-06
+    } // iws-agent finish automation storage-byte boundary regression 2026-12-08-08-06
+
+    #[test] // iws-agent verify the serialization buffer itself cannot grow beyond its configured ceiling 2026-12-08-08-06
+    fn capped_automation_writer_does_not_buffer_past_its_limit() { // iws-agent test the memory bound independently of persisted output shape 2026-12-08-08-06
+        let mut writer = CappedJsonWriter::new(8); // iws-agent use a small deterministic writer boundary 2026-12-08-08-06
+        let value = serde_json::Value::String("x".repeat(64)); // iws-agent supply an encoded value larger than the writer cap 2026-12-08-08-06
+        assert!(serde_json::to_writer(&mut writer, &value).is_err()); // iws-agent stop JSON serialization once the next bytes exceed the limit 2026-12-08-08-06
+        assert!(writer.exceeded); // iws-agent distinguish the expected size error from other serializer failures 2026-12-08-08-06
+        assert!(writer.bytes.len() <= writer.max_bytes); // iws-agent prove buffered output never passes the configured cap 2026-12-08-08-06
+    } // iws-agent finish capped automation writer regression 2026-12-08-08-06
 
     fn automation_with_run_history(count: usize) -> Automation { // iws-agent build a bounded persisted run-history fixture 2026-12-06-05-59
         let mut record = stored_test_automation("history-limit".into()); // iws-agent keep the automation identity valid 2026-12-06-05-59
