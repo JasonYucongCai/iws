@@ -101,6 +101,7 @@ impl ProjectFiles {
         if projects.len() > PROJECT_LIMIT { // iws-agent reject oversized source collections before any destination publication 2026-12-08-13-15
             return Err(HistoryError::Unavailable); // iws-agent preserve the shared and file-store project ceiling 2026-12-08-13-15
         } // iws-agent finish source project-count validation 2026-12-08-13-15
+        validate_project_file_identities(&projects)?; // iws-agent reject filename aliases before project-history migration publication 2026-12-08-18-22
         self.with_project_file_collection_lock(|| { // iws-agent serialize projected capacity checks with concurrent project creation 2026-12-08-12-45
             let mut additional_files = 0usize; // iws-agent count only missing destinations in the bounded import set 2026-12-08-12-45
             for project in &projects { // iws-agent preflight all import destinations before publishing any file 2026-12-08-12-45
@@ -118,6 +119,19 @@ impl ProjectFiles {
             for session in sessions { // iws-agent validate each imported membership in the source query stream 2026-12-08-16-20
                 SessionId::parse(session.map_err(unavailable)?)?; // iws-agent reject malformed persisted IDs before any project file is published 2026-12-08-16-20
             } // iws-agent finish streaming validation of every imported membership 2026-12-08-16-20
+            for project in &projects { // iws-agent validate every existing destination before publishing missing project files 2026-12-08-18-22
+                let path = match self.existing_path(&project.project_id) { // iws-agent resolve existing destination files after source identity preflight 2026-12-08-18-22
+                    Ok(path) => path, // iws-agent retain the existing file for content compatibility checks 2026-12-08-18-22
+                    Err(HistoryError::SessionNotFound) => continue, // iws-agent skip destinations already counted as missing 2026-12-08-18-22
+                    Err(error) => return Err(error), // iws-agent preserve fail-closed handling for inaccessible destinations 2026-12-08-18-22
+                }; // iws-agent finish destination-path preflight 2026-12-08-18-22
+                let existing = open_project(&path, false)?; // iws-agent inspect existing project content without mutation 2026-12-08-18-22
+                let mut query = source.prepare("SELECT session_id FROM agent_project_sessions WHERE project_id = ?1").map_err(unavailable)?; // iws-agent stream source membership for existing-destination validation 2026-12-08-18-22
+                let sessions = query.query_map([project.project_id.as_str()], |row| row.get::<_, String>(0)) // iws-agent compare source membership without materializing a project-sized list 2026-12-08-18-22
+                    .map_err(unavailable)? // iws-agent surface source-query setup failures before publication 2026-12-08-18-22
+                    .map(|session| session.map_err(unavailable)); // iws-agent preserve typed source-row errors during preflight 2026-12-08-18-22
+                validate_existing_project(&existing, project, sessions)?; // iws-agent reject conflicting persisted metadata or memberships before publication 2026-12-08-18-22
+            } // iws-agent finish preflight of all existing destination contents 2026-12-08-18-22
             for project in projects { // iws-agent publish only after source and destination capacity preflight 2026-12-08-12-45
                 let mut query = source.prepare("SELECT session_id FROM agent_project_sessions WHERE project_id = ?1").map_err(unavailable)?; // iws-agent preserve source session membership for each imported project 2026-12-08-12-45
                 let sessions = query.query_map([project.project_id.as_str()], |row| row.get::<_, String>(0)) // iws-agent preserve the source membership query for each imported project 2026-12-08-14-18
@@ -136,28 +150,15 @@ impl ProjectFiles {
         importing: bool, // iws-agent preserve separate create and idempotent-import behavior 2026-12-08-15-17
     ) -> Result<(), HistoryError> { // iws-agent consume membership rows incrementally instead of retaining a project-sized Vec 2026-12-08-15-17
         let path = self.path(&project.project_id);
-        if importing && self.existing_path(&project.project_id).is_ok() {
-            let existing = open_project(&path, false)?;
-            if list_projects(&existing)? != [project.clone()] { // iws-agent preserve exact destination-project validation before streamed comparison 2026-12-08-15-17
-                return Err(HistoryError::Unavailable); // iws-agent reject conflicting project metadata without modifying the destination 2026-12-08-15-17
-            } // iws-agent finish existing project metadata validation 2026-12-08-15-17
-            let existing_membership_count = existing.query_row("SELECT COUNT(*) FROM agent_project_sessions", [], |row| row.get::<_, i64>(0)).map_err(unavailable)?; // iws-agent compare membership cardinality without allocating a destination vector 2026-12-08-15-17
-            let mut contains_session = existing.prepare("SELECT EXISTS(SELECT 1 FROM agent_project_sessions WHERE session_id = ?1)").map_err(unavailable)?; // iws-agent check source members against the destination primary-key index one at a time 2026-12-08-15-17
-            let mut imported_membership_count = 0i64; // iws-agent count consumed rows with constant additional memory 2026-12-08-15-17
-            for session in sessions { // iws-agent validate and compare one source membership at a time 2026-12-08-15-17
-                let session = session?; // iws-agent surface lazy source decoding failures during comparison 2026-12-08-15-17
-                SessionId::parse(session.clone())?; // iws-agent reject persisted IDs that later history reads cannot represent 2026-12-08-15-17
-                let exists = contains_session.query_row([&session], |row| row.get::<_, bool>(0)).map_err(unavailable)?; // iws-agent preserve set-equality checks without sorting or collecting source IDs 2026-12-08-15-17
-                if !exists { // iws-agent detect a changed source membership before accepting an idempotent import 2026-12-08-15-17
-                    return Err(HistoryError::Unavailable); // iws-agent leave a conflicting published project untouched 2026-12-08-15-17
-                } // iws-agent finish per-member destination match validation 2026-12-08-15-17
-                imported_membership_count = imported_membership_count.checked_add(1).ok_or(HistoryError::Unavailable)?; // iws-agent reject count overflow without changing persisted state 2026-12-08-15-17
-            } // iws-agent finish constant-memory idempotency comparison 2026-12-08-15-17
-            return if imported_membership_count == existing_membership_count { // iws-agent require source and destination membership cardinality to match 2026-12-08-15-17
-                Ok(()) // iws-agent accept only an unchanged imported project 2026-12-08-15-17
-            } else { // iws-agent reject source membership removals that were not present in the destination 2026-12-08-15-17
-                Err(HistoryError::Unavailable) // iws-agent preserve the previous conflict result without materializing either set 2026-12-08-15-17
-            }; // iws-agent finish streamed membership-set comparison 2026-12-08-15-17
+        if importing { // iws-agent preserve idempotent import checks while surfacing destination path errors 2026-12-08-18-22
+            match self.existing_path(&project.project_id) { // iws-agent distinguish an absent destination from other storage failures 2026-12-08-18-22
+                Ok(existing_path) => { // iws-agent validate an existing file before accepting the import 2026-12-08-18-22
+                    let existing = open_project(&existing_path, false)?; // iws-agent keep existing project state read-only during migration 2026-12-08-18-22
+                    return validate_existing_project(&existing, project, sessions); // iws-agent require metadata and streamed membership equality 2026-12-08-18-22
+                } // iws-agent finish existing destination validation 2026-12-08-18-22
+                Err(HistoryError::SessionNotFound) => {} // iws-agent allow the caller to stage a genuinely new project file 2026-12-08-18-22
+                Err(error) => return Err(error), // iws-agent do not mask inaccessible or malformed destination paths 2026-12-08-18-22
+            } // iws-agent finish import destination classification 2026-12-08-18-22
         }
         let temporary = tempfile::NamedTempFile::new_in(&self.0).map_err(unavailable)?;
         let mut database = open_project(temporary.path(), true)?;
@@ -271,6 +272,43 @@ impl ProjectFiles {
         }) // iws-agent release shared project-file admission after deletion completes 2026-12-08-17-21
     }
 }
+
+fn validate_project_file_identities(projects: &[Project]) -> Result<(), HistoryError> { // iws-agent reject case aliases that cannot be represented portably as project filenames 2026-12-08-18-22
+    let mut identities = std::collections::HashSet::with_capacity(projects.len()); // iws-agent bound identity tracking by the already-capped project collection 2026-12-08-18-22
+    for project in projects { // iws-agent validate every imported project before destination publication 2026-12-08-18-22
+        if !identities.insert(project.project_id.as_str().to_ascii_lowercase()) { // iws-agent detect IDs that alias on case-insensitive filesystems 2026-12-08-18-22
+            return Err(HistoryError::Unavailable); // iws-agent fail closed before colliding files can be published 2026-12-08-18-22
+        } // iws-agent finish per-project filename uniqueness check 2026-12-08-18-22
+    } // iws-agent finish bounded identity validation 2026-12-08-18-22
+    Ok(()) // iws-agent accept only uniquely representable project paths 2026-12-08-18-22
+} // iws-agent finish project filename identity validation 2026-12-08-18-22
+
+fn validate_existing_project( // iws-agent share idempotent destination validation between preflight and publication 2026-12-08-18-22
+    existing: &Connection, // iws-agent inspect the existing project file without changing it 2026-12-08-18-22
+    project: &Project, // iws-agent compare the imported project metadata 2026-12-08-18-22
+    sessions: impl IntoIterator<Item = Result<String, HistoryError>>, // iws-agent consume source memberships incrementally 2026-12-08-18-22
+) -> Result<(), HistoryError> { // iws-agent reject inconsistent destinations without allocating a project-sized list 2026-12-08-18-22
+    if list_projects(existing)? != [project.clone()] { // iws-agent require exact destination metadata before treating import as idempotent 2026-12-08-18-22
+        return Err(HistoryError::Unavailable); // iws-agent preserve conflicting destination state 2026-12-08-18-22
+    } // iws-agent finish existing project metadata validation 2026-12-08-18-22
+    let existing_membership_count = existing.query_row("SELECT COUNT(*) FROM agent_project_sessions", [], |row| row.get::<_, i64>(0)).map_err(unavailable)?; // iws-agent compare membership cardinality without allocating a destination vector 2026-12-08-18-22
+    let mut contains_session = existing.prepare("SELECT EXISTS(SELECT 1 FROM agent_project_sessions WHERE session_id = ?1)").map_err(unavailable)?; // iws-agent check source members against the destination primary-key index one at a time 2026-12-08-18-22
+    let mut imported_membership_count = 0i64; // iws-agent count consumed rows with constant additional memory 2026-12-08-18-22
+    for session in sessions { // iws-agent validate and compare one source membership at a time 2026-12-08-18-22
+        let session = session?; // iws-agent surface lazy source decoding failures during comparison 2026-12-08-18-22
+        SessionId::parse(session.clone())?; // iws-agent reject persisted IDs that later history reads cannot represent 2026-12-08-18-22
+        let exists = contains_session.query_row([&session], |row| row.get::<_, bool>(0)).map_err(unavailable)?; // iws-agent preserve set-equality checks without sorting or collecting source IDs 2026-12-08-18-22
+        if !exists { // iws-agent detect a changed source membership before accepting an idempotent import 2026-12-08-18-22
+            return Err(HistoryError::Unavailable); // iws-agent leave a conflicting published project untouched 2026-12-08-18-22
+        } // iws-agent finish per-member destination match validation 2026-12-08-18-22
+        imported_membership_count = imported_membership_count.checked_add(1).ok_or(HistoryError::Unavailable)?; // iws-agent reject count overflow without changing persisted state 2026-12-08-18-22
+    } // iws-agent finish constant-memory idempotency comparison 2026-12-08-18-22
+    if imported_membership_count == existing_membership_count { // iws-agent require source and destination membership cardinality to match 2026-12-08-18-22
+        Ok(()) // iws-agent accept only an unchanged imported project 2026-12-08-18-22
+    } else { // iws-agent reject source membership removals that were not present in the destination 2026-12-08-18-22
+        Err(HistoryError::Unavailable) // iws-agent preserve the prior conflict result without materializing either set 2026-12-08-18-22
+    } // iws-agent finish streamed membership-set comparison 2026-12-08-18-22
+} // iws-agent finish existing project consistency validation 2026-12-08-18-22
 
 fn unavailable<Error>(_: Error) -> HistoryError {
     HistoryError::Unavailable
@@ -617,6 +655,40 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         assert_eq!(projects.import(&source).unwrap_err(), HistoryError::InvalidSessionId); // iws-agent require migration to enforce the typed session-ID contract 2026-12-08-14-18
         assert!(projects.list().unwrap().is_empty()); // iws-agent prove a rejected membership does not publish a project file 2026-12-08-14-18
     } // iws-agent finish invalid persisted session-ID migration regression 2026-12-08-14-18
+
+    #[test] // iws-agent preflight existing project conflicts before publishing missing files 2026-12-08-18-22
+    fn project_import_preflights_existing_conflicts_before_publication() { // iws-agent prevent known destination conflicts from leaving a partial migration 2026-12-08-18-22
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate conflicting and missing project destinations 2026-12-08-18-22
+        let project_directory = root.path().join("projects"); // iws-agent retain the project-file collection path 2026-12-08-18-22
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the destination collection 2026-12-08-18-22
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise the production project migration path 2026-12-08-18-22
+        let existing = super::Project { // iws-agent seed one destination whose persisted metadata conflicts with the source 2026-12-08-18-22
+            project_id: SessionId::parse("existing-project").unwrap(), // iws-agent reuse the source project's exact file identity 2026-12-08-18-22
+            name: "Original".to_owned(), // iws-agent retain destination metadata that must not be overwritten 2026-12-08-18-22
+        }; // iws-agent finish existing project fixture 2026-12-08-18-22
+        projects.write_new(&existing, std::iter::empty::<Result<String, HistoryError>>(), false).unwrap(); // iws-agent publish the existing destination before import preflight 2026-12-08-18-22
+        let source = Connection::open_in_memory().unwrap(); // iws-agent keep the shared history source isolated 2026-12-08-18-22
+        source.execute_batch(super::PROJECT_SCHEMA).unwrap(); // iws-agent create the normal shared project schema 2026-12-08-18-22
+        source.execute("INSERT INTO agent_projects VALUES ('new-project', 'New')", []).unwrap(); // iws-agent make a valid missing destination precede the conflict 2026-12-08-18-22
+        source.execute("INSERT INTO agent_projects VALUES ('existing-project', 'Conflicting')", []).unwrap(); // iws-agent add an existing-path metadata conflict after the missing destination 2026-12-08-18-22
+
+        assert_eq!(projects.import(&source).unwrap_err(), HistoryError::Unavailable); // iws-agent reject a known pre-existing destination conflict 2026-12-08-18-22
+        assert_eq!(projects.list().unwrap(), vec![existing]); // iws-agent prove import rejected before publishing the earlier missing project 2026-12-08-18-22
+    } // iws-agent finish existing project conflict preflight regression 2026-12-08-18-22
+
+    #[test] // iws-agent reject project IDs that alias on case-insensitive filesystems before publication 2026-12-08-18-22
+    fn project_import_rejects_case_insensitive_project_id_aliases_before_publication() { // iws-agent prevent project file paths from colliding during migration 2026-12-08-18-22
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate the project-file migration destination 2026-12-08-18-22
+        let project_directory = root.path().join("projects"); // iws-agent retain the destination path for empty-state verification 2026-12-08-18-22
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create an empty per-project collection 2026-12-08-18-22
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise the production project migration path 2026-12-08-18-22
+        let source = Connection::open_in_memory().unwrap(); // iws-agent keep the shared source database isolated 2026-12-08-18-22
+        source.execute_batch(super::PROJECT_SCHEMA).unwrap(); // iws-agent create the normal shared project schema 2026-12-08-18-22
+        source.execute("INSERT INTO agent_projects VALUES ('case-alias', 'Lower'), ('CASE-ALIAS', 'Upper')", []).unwrap(); // iws-agent seed distinct SQLite identities that map to one portable filename 2026-12-08-18-22
+
+        assert_eq!(projects.import(&source).unwrap_err(), HistoryError::Unavailable); // iws-agent reject case-aliasing project paths 2026-12-08-18-22
+        assert!(projects.list().unwrap().is_empty()); // iws-agent verify invalid identities publish no partial project files 2026-12-08-18-22
+    } // iws-agent finish case-insensitive project identity migration regression 2026-12-08-18-22
 
     #[test] // iws-agent preserve large project imports and idempotent comparison with streamed membership 2026-12-08-15-17
     fn project_import_streams_large_membership_and_checks_idempotency() { // iws-agent avoid materializing project-sized membership vectors during migration 2026-12-08-15-17
