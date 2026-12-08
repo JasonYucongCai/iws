@@ -596,10 +596,10 @@ fn validate_persisted_references(records: &[Automation]) -> Result<(), Automatio
 } // iws-agent finish stored project and session reference guard 2026-12-06-18-02
 
 fn validate_persisted_identities(records: &[Automation]) -> Result<(), AutomationError> { // iws-agent reject ambiguous keys in persisted automation state 2026-12-06-21-02
-    let mut automation_ids = std::collections::HashSet::with_capacity(records.len()); // iws-agent track collection keys without rewriting persisted order 2026-12-06-21-02
+    let mut automation_ids = std::collections::HashSet::with_capacity(records.len()); // iws-agent track portable collection keys without rewriting persisted order 2026-12-08-05-36
     for record in records { // iws-agent validate every automation before exposing or migrating it 2026-12-06-21-02
-        if !automation_ids.insert(record.id.as_str()) { // iws-agent detect a repeated key used by ID-based mutations 2026-12-06-21-02
-            return Err(AutomationError::Unavailable); // iws-agent fail closed for an ambiguous automation collection 2026-12-06-21-02
+        if !automation_ids.insert(record.id.to_ascii_lowercase()) { // iws-agent reject IDs that alias on case-insensitive filesystems 2026-12-08-05-36
+            return Err(AutomationError::Unavailable); // iws-agent fail closed before exposure or migration publication 2026-12-08-05-36
         } // iws-agent finish automation key uniqueness check 2026-12-06-21-02
         let mut run_ids = std::collections::HashSet::with_capacity(record.run_history.len()); // iws-agent scope run keys to their owning automation 2026-12-06-21-02
         if record.run_history.iter().any(|run| !valid_history_id(&run.id) || !run_ids.insert(run.id.as_str())) { // iws-agent reject malformed or duplicate run identifiers before exposure 2026-12-08-07-24
@@ -1940,6 +1940,33 @@ mod tests {
             .count(); // iws-agent finish migration artifact counting 2026-12-06-21-02
         assert_eq!(published_files, 0); // iws-agent require rejection before partial migration writes 2026-12-06-21-02
     } // iws-agent finish duplicate automation-key persistence regression 2026-12-06-21-02
+
+    #[tokio::test] // iws-agent reject persisted IDs that alias on case-insensitive filesystems 2026-12-08-05-36
+    async fn persisted_automation_rejects_case_insensitive_duplicate_record_ids() { // iws-agent preflight file-path aliases before migration writes 2026-12-08-05-36
+        let records = vec![ // iws-agent create distinct IDs that can resolve to the same filename 2026-12-08-05-36
+            stored_test_automation("case-alias".into()), // iws-agent retain the lowercase persisted identity 2026-12-08-05-36
+            stored_test_automation("CASE-ALIAS".into()), // iws-agent retain its uppercase path alias 2026-12-08-05-36
+        ]; // iws-agent finish the case-alias fixture 2026-12-08-05-36
+        let legacy_directory = tempfile::tempdir().unwrap(); // iws-agent isolate the legacy read fixture 2026-12-08-05-36
+        let legacy_path = legacy_directory.path().join("automations.json"); // iws-agent select the legacy collection file 2026-12-08-05-36
+        std::fs::write(&legacy_path, serde_json::to_vec(&records).unwrap()).unwrap(); // iws-agent persist both otherwise-valid IDs 2026-12-08-05-36
+        let legacy_store = AutomationStore::new(legacy_path); // iws-agent exercise persisted identity validation before exposure 2026-12-08-05-36
+        assert!(matches!(legacy_store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject path aliases as malformed stored state 2026-12-08-05-36
+
+        let migration_directory = tempfile::tempdir().unwrap(); // iws-agent isolate shared-SQLite migration artifacts 2026-12-08-05-36
+        let database_path = migration_directory.path().join("projects_and_automations.db"); // iws-agent select the persisted snapshot source 2026-12-08-05-36
+        let connection = Connection::open(&database_path).unwrap(); // iws-agent create the shared automation snapshot database 2026-12-08-05-36
+        connection.execute_batch("CREATE TABLE automation_state (singleton INTEGER PRIMARY KEY, records_json BLOB NOT NULL);").unwrap(); // iws-agent define the supported snapshot table 2026-12-08-05-36
+        connection.execute("INSERT INTO automation_state VALUES (1, ?1)", params![serde_json::to_vec(&records).unwrap()]).unwrap(); // iws-agent persist the case-alias migration snapshot 2026-12-08-05-36
+        drop(connection); // iws-agent close the snapshot before migration 2026-12-08-05-36
+        let legacy_fallback = migration_directory.path().join("automations.json"); // iws-agent retain the normal migration fallback path 2026-12-08-05-36
+        assert!(matches!(AutomationStore::open_sqlite(database_path, legacy_fallback).await, Err(AutomationError::Unavailable))); // iws-agent reject aliased paths before publication 2026-12-08-05-36
+        let published_files = migration_directory.path().read_dir().unwrap() // iws-agent inspect files after failed migration 2026-12-08-05-36
+            .filter_map(Result::ok) // iws-agent ignore only unreadable fixture entries 2026-12-08-05-36
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("automation-")) // iws-agent count only migration record files 2026-12-08-05-36
+            .count(); // iws-agent finish migration artifact counting 2026-12-08-05-36
+        assert_eq!(published_files, 0); // iws-agent require rejection before partial migration writes 2026-12-08-05-36
+    } // iws-agent finish case-insensitive automation identity regression 2026-12-08-05-36
 
     #[tokio::test] // iws-agent verify invalid migration IDs fail before record publication 2026-12-06-22-15
     async fn sqlite_automation_migration_preflights_destination_paths() { // iws-agent prevent partial publication from a late invalid ID 2026-12-06-22-15
