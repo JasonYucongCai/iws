@@ -106,6 +106,12 @@ and recovery, not live project or automation records. Audit records and capabili
 preferences stay in `IWS_System/runtime/data/iws-profile.sqlite3`. Alternate data
 directories stay isolated.
 
+Project history is limited to 10,000 projects in the legacy shared-table path and
+uses the same project-count ceiling for migration to per-file storage. Per-file
+discovery also counts unrelated directory entries against its 10,000-entry scan
+limit. Over-limit lists and imports fail closed, and new projects are rejected
+when the applicable capacity is full.
+
 - **Chat:** choose a constructed agent channel and available model profile. The
   offline profile is a deterministic fallback. Stop cancels the local turn but
   does not reverse actions already taken.
