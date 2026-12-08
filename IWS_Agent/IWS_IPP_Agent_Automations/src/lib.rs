@@ -312,6 +312,9 @@ impl AutomationStore {
                     return Err(AutomationError::Invalid);
                 }
                 let finished_at = now_unix_ms()?; // iws-agent reject invalid timestamps before settling a run 2026-12-05-23-52
+                if finished_at < run.started_at_unix_ms { // iws-agent preserve the run when the wall clock precedes its start 2026-12-08-04-08
+                    return Err(AutomationError::Unavailable); // iws-agent reject a backward finish time before mutating persisted history 2026-12-08-04-08
+                } // iws-agent finish chronological timestamp preflight 2026-12-08-04-08
                 run.finished_at_unix_ms = Some(finished_at); // iws-agent persist only a checked run finish time 2026-12-05-23-52
                 run.status = status;
                 run.session_id = session_id;
@@ -334,6 +337,13 @@ impl AutomationStore {
                 else { // iws-agent preserve successful no-op recovery behavior 2026-12-05-23-52
                     return Ok(()); // iws-agent leave records unchanged when nothing is interrupted 2026-12-05-23-52
                 }; // iws-agent finish conditional recovery timestamp selection 2026-12-05-23-52
+                if records // iws-agent check every pending run before recovering any record 2026-12-08-04-08
+                    .iter() // iws-agent inspect the loaded collection without mutation 2026-12-08-04-08
+                    .flat_map(|record| record.run_history.iter()) // iws-agent examine all run start times 2026-12-08-04-08
+                    .any(|run| run.status == AutomationRunStatus::Running && finished_at < run.started_at_unix_ms) // iws-agent reject a backward recovery timestamp before changing any run 2026-12-08-04-08
+                { // iws-agent begin clock-order recovery rejection 2026-12-08-04-08
+                    return Err(AutomationError::Unavailable); // iws-agent leave all interrupted runs unchanged after clock rollback 2026-12-08-04-08
+                } // iws-agent finish recovery timestamp preflight 2026-12-08-04-08
                 for record in records {
                     for run in &mut record.run_history {
                         if run.status == AutomationRunStatus::Running {
@@ -500,7 +510,10 @@ fn validate_persisted_run_lifecycle(records: &[Automation]) -> Result<(), Automa
     let inconsistent_state = records // iws-agent inspect every run before exposure or migration 2026-12-07-02-25
         .iter() // iws-agent traverse the bounded automation collection 2026-12-07-02-25
         .flat_map(|record| record.run_history.iter()) // iws-agent check each bounded run history 2026-12-07-02-25
-        .any(|run| (run.status == AutomationRunStatus::Running) != run.finished_at_unix_ms.is_none()); // iws-agent require running runs to be unfinished and terminal runs to have a finish time 2026-12-07-02-25
+        .any(|run| { // iws-agent validate every run's lifecycle and timestamp order 2026-12-08-04-08
+            (run.status == AutomationRunStatus::Running) != run.finished_at_unix_ms.is_none() // iws-agent require running runs to be unfinished and terminal runs to have a finish time 2026-12-07-02-25
+                || run.finished_at_unix_ms.is_some_and(|finished_at| finished_at < run.started_at_unix_ms) // iws-agent reject terminal timestamps earlier than their run starts 2026-12-08-04-08
+        }); // iws-agent finish run lifecycle and chronological timestamp validation 2026-12-08-04-08
     if inconsistent_state { // iws-agent fail closed for an impossible persisted lifecycle shape 2026-12-07-02-25
         Err(AutomationError::Unavailable) // iws-agent report inconsistent persisted run state explicitly 2026-12-07-02-25
     } else { // iws-agent preserve state shapes produced by normal run transitions 2026-12-07-02-25
@@ -2328,6 +2341,7 @@ mod tests {
         let invalid_states = [ // iws-agent cover terminal and in-progress status mismatches 2026-12-07-02-17
             ("terminal-without-finish", AutomationRunStatus::Completed, None), // iws-agent require terminal runs to carry a finish timestamp 2026-12-07-02-17
             ("running-with-finish", AutomationRunStatus::Running, Some(3u64)), // iws-agent require in-progress runs to omit a finish timestamp 2026-12-07-02-17
+            ("finish-before-start", AutomationRunStatus::Completed, Some(0u64)), // iws-agent reject terminal timestamps earlier than run start 2026-12-08-04-08
         ]; // iws-agent finish run-state mismatch fixtures 2026-12-07-02-17
         for (run_id, status, finished_at_unix_ms) in invalid_states { // iws-agent exercise every inconsistent persisted lifecycle shape 2026-12-07-02-17
             let mut record = stored_test_automation("inconsistent-run-state".into()); // iws-agent keep the automation identity valid 2026-12-07-02-17
@@ -2369,6 +2383,55 @@ mod tests {
             assert!(!automation_path(migration_directory.path(), &record.id).unwrap().exists()); // iws-agent ensure rejection leaves no partial per-record file 2026-12-07-02-17
         } // iws-agent finish all persisted lifecycle cases 2026-12-07-02-17
     } // iws-agent finish run-state persistence regression 2026-12-07-02-17
+
+    #[tokio::test] // iws-agent reject wall-clock rollback when finalizing a run 2026-12-08-04-08
+    async fn automation_finish_refuses_a_timestamp_before_run_start() { // iws-agent preserve active run state after backward finish time 2026-12-08-04-08
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate legacy run-finalization storage 2026-12-08-04-08
+        let path = directory.path().join("automations.json"); // iws-agent select the legacy collection fixture 2026-12-08-04-08
+        let mut record = stored_test_automation("future-start".into()); // iws-agent use a valid automation identity 2026-12-08-04-08
+        let run = AutomationRun { // iws-agent persist one unfinished run with a future start time 2026-12-08-04-08
+            id: "future-run".into(), // iws-agent use a valid history identifier 2026-12-08-04-08
+            started_at_unix_ms: u64::MAX, // iws-agent ensure current wall time precedes the synthetic start 2026-12-08-04-08
+            finished_at_unix_ms: None, // iws-agent retain the running lifecycle shape 2026-12-08-04-08
+            status: AutomationRunStatus::Running, // iws-agent keep the run eligible for finalization 2026-12-08-04-08
+            session_id: None, // iws-agent omit unrelated history metadata 2026-12-08-04-08
+            summary: None, // iws-agent omit unrelated run details 2026-12-08-04-08
+        }; // iws-agent finish future-start run fixture 2026-12-08-04-08
+        record.run_history.push(run.clone()); // iws-agent attach the running fixture to its automation 2026-12-08-04-08
+        std::fs::write(&path, serde_json::to_vec(std::slice::from_ref(&record)).unwrap()).unwrap(); // iws-agent persist the valid running record before finalization 2026-12-08-04-08
+        let store = AutomationStore::new(path); // iws-agent exercise the production legacy store path 2026-12-08-04-08
+        assert!(matches!( // iws-agent require backward-time finalization to fail explicitly 2026-12-08-04-08
+            store.finish_run(record.id, run.id, AutomationRunStatus::Completed, None, None).await, // iws-agent attempt a finish before the persisted start 2026-12-08-04-08
+            Err(AutomationError::Unavailable) // iws-agent report an invalid system-clock ordering as unavailable 2026-12-08-04-08
+        )); // iws-agent finish backward-time rejection assertion 2026-12-08-04-08
+        let persisted = store.list().await.unwrap().pop().unwrap().run_history.pop().unwrap(); // iws-agent read back state after rejected completion 2026-12-08-04-08
+        assert_eq!(persisted.status, AutomationRunStatus::Running); // iws-agent preserve the unfinished status on rejection 2026-12-08-04-08
+        assert_eq!(persisted.finished_at_unix_ms, None); // iws-agent preserve the absent finish time on rejection 2026-12-08-04-08
+    } // iws-agent finish backward-time finalization regression 2026-12-08-04-08
+
+    #[tokio::test] // iws-agent reject wall-clock rollback during interrupted-run recovery 2026-12-08-04-08
+    async fn interrupted_run_recovery_refuses_a_timestamp_before_run_start() { // iws-agent keep future-start runs running when recovery time regresses 2026-12-08-04-08
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate legacy recovery storage 2026-12-08-04-08
+        let path = directory.path().join("automations.json"); // iws-agent select the legacy collection fixture 2026-12-08-04-08
+        let mut record = stored_test_automation("future-start".into()); // iws-agent use a valid automation identity 2026-12-08-04-08
+        record.run_history.push(AutomationRun { // iws-agent persist one unfinished run with a future start time 2026-12-08-04-08
+            id: "future-run".into(), // iws-agent use a valid history identifier 2026-12-08-04-08
+            started_at_unix_ms: u64::MAX, // iws-agent ensure recovery wall time precedes the synthetic start 2026-12-08-04-08
+            finished_at_unix_ms: None, // iws-agent retain the running lifecycle shape 2026-12-08-04-08
+            status: AutomationRunStatus::Running, // iws-agent select the interrupted-run recovery path 2026-12-08-04-08
+            session_id: None, // iws-agent omit unrelated history metadata 2026-12-08-04-08
+            summary: None, // iws-agent omit unrelated run details 2026-12-08-04-08
+        }); // iws-agent finish future-start recovery fixture 2026-12-08-04-08
+        std::fs::write(&path, serde_json::to_vec(std::slice::from_ref(&record)).unwrap()).unwrap(); // iws-agent persist the valid running record before recovery 2026-12-08-04-08
+        let store = AutomationStore::new(path); // iws-agent exercise the production legacy store path 2026-12-08-04-08
+        assert!(matches!( // iws-agent require backward-time recovery to fail explicitly 2026-12-08-04-08
+            store.recover_interrupted_runs().await, // iws-agent attempt to settle a run after wall-clock rollback 2026-12-08-04-08
+            Err(AutomationError::Unavailable) // iws-agent report an invalid system-clock ordering as unavailable 2026-12-08-04-08
+        )); // iws-agent finish recovery-time rejection assertion 2026-12-08-04-08
+        let persisted = store.list().await.unwrap().pop().unwrap().run_history.pop().unwrap(); // iws-agent read back state after rejected recovery 2026-12-08-04-08
+        assert_eq!(persisted.status, AutomationRunStatus::Running); // iws-agent preserve the unfinished status on rejection 2026-12-08-04-08
+        assert_eq!(persisted.finished_at_unix_ms, None); // iws-agent preserve the absent finish time on rejection 2026-12-08-04-08
+    } // iws-agent finish backward-time recovery regression 2026-12-08-04-08
 
     #[tokio::test]
     async fn folder_selection_is_workspace_relative_and_skips_private_directories() {
