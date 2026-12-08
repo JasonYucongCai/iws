@@ -202,11 +202,17 @@ impl ProjectFiles {
     }
 
     pub fn rename(&self, id: &SessionId, name: String) -> Result<(), HistoryError> {
-        rename_project(&open_project(&self.existing_path(id)?, true)?, id, name)
+        let _existing = self.existing_path(id)?; // iws-agent preserve missing-project errors before acquiring the collection lock 2026-12-08-17-21
+        self.with_project_file_collection_lock(|| { // iws-agent serialize project metadata writes with other collection mutations 2026-12-08-17-21
+            rename_project(&open_project(&self.existing_path(id)?, true)?, id, name) // iws-agent revalidate the destination after serialized admission 2026-12-08-17-21
+        }) // iws-agent release the shared collection lock after project rename 2026-12-08-17-21
     }
 
     pub fn delete(&self, id: &SessionId) -> Result<(), HistoryError> {
-        std::fs::remove_file(self.existing_path(id)?).map_err(unavailable)
+        let _existing = self.existing_path(id)?; // iws-agent preserve missing-project errors before acquiring the collection lock 2026-12-08-17-21
+        self.with_project_file_collection_lock(|| { // iws-agent serialize membership removal with project moves and session deletion 2026-12-08-17-21
+            std::fs::remove_file(self.existing_path(id)?).map_err(unavailable) // iws-agent revalidate and remove the project file under the collection lock 2026-12-08-17-21
+        }) // iws-agent release the shared collection lock after project deletion 2026-12-08-17-21
     }
 
     pub fn sessions(&self, connection: &Connection, id: &SessionId, limit: u32) -> Result<Vec<SessionSummary>, HistoryError> {
@@ -229,34 +235,40 @@ impl ProjectFiles {
     pub fn update_session(&self, connection: &Connection, id: &SessionId, update: SessionUpdate) -> Result<(), HistoryError> {
         let SessionUpdate::Move { project_id } = update else { return update_session(connection, id, update) };
         let destination = project_id.map(SessionId::parse).transpose()?;
-        let target_path = destination.as_ref().map(|project| self.existing_path(project)).transpose()?;
-        let previous = self.owner(id)?;
-        let exists = connection.query_row("SELECT 1 FROM agent_sessions WHERE session_id = ?1", [id.as_str()], |row| row.get::<_, i64>(0))
-            .optional().map_err(unavailable)?.is_some();
-        if !exists { return Err(HistoryError::SessionNotFound); }
-        if previous == target_path { return Ok(()); }
-        with_project(connection, "old_project", previous.as_deref(), || {
-            with_project(connection, "new_project", target_path.as_deref(), || {
-                let transaction = connection.unchecked_transaction().map_err(unavailable)?;
-                if previous.is_some() {
-                    transaction.execute("DELETE FROM old_project.agent_project_sessions WHERE session_id = ?1", [id.as_str()]).map_err(unavailable)?;
-                }
-                if let Some(project) = destination {
-                    changed(transaction.execute("INSERT INTO new_project.agent_project_sessions
-                        SELECT ?1, project_id FROM new_project.agent_projects WHERE project_id = ?2", params![id.as_str(), project.as_str()]))?;
-                }
-                transaction.commit().map_err(unavailable)
-            })
-        })
+        self.with_project_file_collection_lock(|| { // iws-agent serialize ownership reads and writes across independent project-store handles 2026-12-08-17-21
+            let target_path = destination.as_ref().map(|project| self.existing_path(project)).transpose()?; // iws-agent resolve the requested destination inside serialized admission 2026-12-08-17-21
+            let previous = self.owner(id)?; // iws-agent read the current owner only after competing collection mutations settle 2026-12-08-17-21
+            let exists = connection.query_row("SELECT 1 FROM agent_sessions WHERE session_id = ?1", [id.as_str()], |row| row.get::<_, i64>(0)) // iws-agent look up the shared session row while ownership mutations are excluded 2026-12-08-17-21
+                .optional().map_err(unavailable)?.is_some(); // iws-agent verify the session exists while ownership is stable 2026-12-08-17-21
+            if !exists { return Err(HistoryError::SessionNotFound); } // iws-agent reject moves for sessions absent from shared history 2026-12-08-17-21
+            if previous == target_path { return Ok(()); } // iws-agent preserve no-op moves without rewriting membership 2026-12-08-17-21
+            with_project(connection, "old_project", previous.as_deref(), || { // iws-agent attach the current owner only after serialized admission 2026-12-08-17-21
+                with_project(connection, "new_project", target_path.as_deref(), || { // iws-agent attach the destination within the same ownership critical section 2026-12-08-17-21
+                    let transaction = connection.unchecked_transaction().map_err(unavailable)?; // iws-agent keep source and destination membership changes atomic 2026-12-08-17-21
+                    if previous.is_some() { // iws-agent remove exactly the membership observed under the shared lock 2026-12-08-17-21
+                        transaction.execute("DELETE FROM old_project.agent_project_sessions WHERE session_id = ?1", [id.as_str()]).map_err(unavailable)?; // iws-agent delete the session from its prior project file 2026-12-08-17-21
+                    } // iws-agent finish prior project membership removal 2026-12-08-17-21
+                    if let Some(project) = destination { // iws-agent add the session only to the requested project 2026-12-08-17-21
+                        changed(transaction.execute( // iws-agent preserve destination validation and unique membership checks 2026-12-08-17-21
+                            "INSERT INTO new_project.agent_project_sessions SELECT ?1, project_id FROM new_project.agent_projects WHERE project_id = ?2", // iws-agent resolve the requested destination project within SQLite 2026-12-08-17-21
+                            params![id.as_str(), project.as_str()], // iws-agent bind session and project identities as values 2026-12-08-17-21
+                        ))?; // iws-agent require exactly one destination project row 2026-12-08-17-21
+                    } // iws-agent finish new project membership assignment 2026-12-08-17-21
+                    transaction.commit().map_err(unavailable) // iws-agent commit the single-owner transition before releasing admission 2026-12-08-17-21
+                }) // iws-agent detach destination and retain collection ownership until commit 2026-12-08-17-21
+            }) // iws-agent detach prior owner and complete the serialized move 2026-12-08-17-21
+        }) // iws-agent release shared project-file admission after ownership is consistent 2026-12-08-17-21
     }
 
     pub fn delete_session(&self, connection: &Connection, id: &SessionId) -> Result<(), HistoryError> {
-        let owner = self.owner(id)?;
-        if let Some(path) = owner {
-            with_project(connection, "projects", Some(&path), || delete_session(connection, id))
-        } else {
-            changed(connection.execute("DELETE FROM agent_sessions WHERE session_id = ?1", [id.as_str()]))
-        }
+        self.with_project_file_collection_lock(|| { // iws-agent serialize session deletion with moves and project-file removal 2026-12-08-17-21
+            let owner = self.owner(id)?; // iws-agent resolve ownership after other collection mutations settle 2026-12-08-17-21
+            if let Some(path) = owner { // iws-agent remove a project-owned session from its stable owner 2026-12-08-17-21
+                with_project(connection, "projects", Some(&path), || delete_session(connection, id)) // iws-agent delete project membership and shared session state atomically 2026-12-08-17-21
+            } else { // iws-agent preserve deletion for sessions without a project owner 2026-12-08-17-21
+                changed(connection.execute("DELETE FROM agent_sessions WHERE session_id = ?1", [id.as_str()])) // iws-agent remove only the session row when no membership exists 2026-12-08-17-21
+            } // iws-agent finish serialized session deletion routing 2026-12-08-17-21
+        }) // iws-agent release shared project-file admission after deletion completes 2026-12-08-17-21
     }
 }
 
@@ -471,7 +483,7 @@ fn changed(result: rusqlite::Result<usize>) -> Result<(), HistoryError> {
 
 #[cfg(test)] // iws-agent exercise bounded project-history storage behavior 2026-12-08-10-25
 mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-10-25
-    use super::{create_project, list_projects, HistoryError, ProjectFiles}; // iws-agent test shared and per-file project limits through their owner module 2026-12-08-13-16
+    use super::{create_project, list_projects, HistoryError, ProjectFiles, SessionId, SessionUpdate}; // iws-agent test shared and per-file project limits through their owner module 2026-12-08-17-21
     use rusqlite::Connection; // iws-agent build isolated source snapshots for project collection tests 2026-12-08-13-16
     use std::sync::{Arc, Barrier}; // iws-agent synchronize independent shared-project creation attempts 2026-12-08-13-16
     use std::time::Duration; // iws-agent bound SQLite contention in shared-project concurrency tests 2026-12-08-13-16
@@ -635,6 +647,77 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         assert_eq!(projects.import(&source).unwrap_err(), HistoryError::Unavailable); // iws-agent reject changed source membership during constant-memory idempotency validation 2026-12-08-15-17
         assert_eq!(destination_count(), 2_000); // iws-agent preserve the prior destination after a conflicting import 2026-12-08-15-17
     } // iws-agent finish streamed membership import and idempotency regression 2026-12-08-15-17
+
+    static PROJECT_MOVE_WAITING_ON_FILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // iws-agent let the deterministic concurrency regression observe a blocked SQLite write 2026-12-08-17-21
+
+    fn signal_project_move_wait(_: i32) -> bool { // iws-agent signal that the first move is blocked by its destination database 2026-12-08-17-21
+        PROJECT_MOVE_WAITING_ON_FILE.store(true, std::sync::atomic::Ordering::SeqCst); // iws-agent publish the busy-handler observation to the test thread 2026-12-08-17-21
+        std::thread::sleep(Duration::from_millis(5)); // iws-agent keep retrying until the test releases the destination database 2026-12-08-17-21
+        true // iws-agent ask SQLite to retry the write after lock release 2026-12-08-17-21
+    } // iws-agent finish the SQLite busy-handler signal 2026-12-08-17-21
+
+    #[test] // iws-agent verify concurrent project moves share collection admission 2026-12-08-17-21
+    fn project_moves_serialize_membership_ownership() { // iws-agent prevent independent stores from assigning one session to multiple projects 2026-12-08-17-21
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate project files and the shared session database 2026-12-08-17-21
+        let directory = root.path().join("projects"); // iws-agent create a dedicated project-file collection 2026-12-08-17-21
+        std::fs::create_dir(&directory).unwrap(); // iws-agent prepare the directory required by project admission 2026-12-08-17-21
+        let projects = ProjectFiles::new(directory.clone()); // iws-agent share one project collection across independent connections 2026-12-08-17-21
+        let first_project = projects.create("First".to_owned()).unwrap(); // iws-agent create the destination whose write will be delayed 2026-12-08-17-21
+        let second_project = projects.create("Second".to_owned()).unwrap(); // iws-agent create a competing project destination 2026-12-08-17-21
+        let history_path = root.path().join("history.db"); // iws-agent model the shared session database used by both writers 2026-12-08-17-21
+        let connection = Connection::open(&history_path).unwrap(); // iws-agent initialize the primary session database 2026-12-08-17-21
+        connection.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY);").unwrap(); // iws-agent provide the session identity lookup required by project moves 2026-12-08-17-21
+        let session_id = SessionId::parse("session-one").unwrap(); // iws-agent use one valid identity for both competing moves 2026-12-08-17-21
+        connection.execute("INSERT INTO agent_sessions VALUES (?1)", [session_id.as_str()]).unwrap(); // iws-agent make the session available before either move begins 2026-12-08-17-21
+        drop(connection); // iws-agent give each competing writer an independent SQLite connection 2026-12-08-17-21
+        let first_project_path = directory.join(format!("project-{}.db", first_project.project_id.as_str())); // iws-agent target the first project's independent SQLite file 2026-12-08-17-21
+        let blocker = Connection::open(first_project_path).unwrap(); // iws-agent hold the first destination while its move is in flight 2026-12-08-17-21
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap(); // iws-agent force the first move to pause after observing current ownership 2026-12-08-17-21
+        PROJECT_MOVE_WAITING_ON_FILE.store(false, std::sync::atomic::Ordering::SeqCst); // iws-agent reset the one-test busy-handler observation 2026-12-08-17-21
+        let first_projects = projects.clone(); // iws-agent give the first writer an independent project-store handle 2026-12-08-17-21
+        let first_history_path = history_path.clone(); // iws-agent let the first writer open its own session connection 2026-12-08-17-21
+        let first_session_id = session_id.clone(); // iws-agent preserve the same session identity across both requests 2026-12-08-17-21
+        let first_project_id = first_project.project_id.as_str().to_owned(); // iws-agent move the first request into the locked destination 2026-12-08-17-21
+        let first_move = std::thread::spawn(move || { // iws-agent execute the first ownership change on a separate thread 2026-12-08-17-21
+            let connection = Connection::open(first_history_path).unwrap(); // iws-agent use an independent primary database connection for the first move 2026-12-08-17-21
+            connection.busy_handler(Some(signal_project_move_wait)).unwrap(); // iws-agent observe retries while the first destination remains locked 2026-12-08-17-21
+            first_projects.update_session(&connection, &first_session_id, SessionUpdate::Move { // iws-agent attempt the first session-to-project assignment 2026-12-08-17-21
+                project_id: Some(first_project_id), // iws-agent choose the destination held by the test 2026-12-08-17-21
+            }) // iws-agent finish the first move request 2026-12-08-17-21
+        }); // iws-agent finish the first independent move worker 2026-12-08-17-21
+        let mut first_is_waiting = false; // iws-agent retain whether the first move reached the deterministic blocking point 2026-12-08-17-21
+        for _ in 0..400 { // iws-agent wait up to two seconds for the first SQLite write to block 2026-12-08-17-21
+            if PROJECT_MOVE_WAITING_ON_FILE.load(std::sync::atomic::Ordering::SeqCst) { // iws-agent check the busy-handler observation before racing another move 2026-12-08-17-21
+                first_is_waiting = true; // iws-agent record that the first move has reached its blocked destination write 2026-12-08-17-21
+                break; // iws-agent begin the competing move only after the first reaches the write boundary 2026-12-08-17-21
+            } // iws-agent finish the blocked-write observation check 2026-12-08-17-21
+            std::thread::sleep(Duration::from_millis(5)); // iws-agent keep polling bounded while the first worker prepares 2026-12-08-17-21
+        } // iws-agent finish the bounded wait for the first blocked write 2026-12-08-17-21
+        let (started_sender, started_receiver) = std::sync::mpsc::channel(); // iws-agent wait until the competing move begins before checking serialization 2026-12-08-17-21
+        let (finished_sender, finished_receiver) = std::sync::mpsc::channel(); // iws-agent observe whether the competing move completes before the first settles 2026-12-08-17-21
+        let second_projects = projects.clone(); // iws-agent give the competing writer its own project-store handle 2026-12-08-17-21
+        let second_history_path = history_path.clone(); // iws-agent let the competing writer open a separate session connection 2026-12-08-17-21
+        let second_session_id = session_id.clone(); // iws-agent target the same session from both independent writers 2026-12-08-17-21
+        let second_project_id = second_project.project_id.as_str().to_owned(); // iws-agent move the competing request to the second destination 2026-12-08-17-21
+        let second_move = std::thread::spawn(move || { // iws-agent start the competing ownership change 2026-12-08-17-21
+            let connection = Connection::open(second_history_path).unwrap(); // iws-agent use an independent primary database connection for the competing move 2026-12-08-17-21
+            let _ = started_sender.send(()); // iws-agent signal that the competing move is about to execute 2026-12-08-17-21
+            let result = second_projects.update_session(&connection, &second_session_id, SessionUpdate::Move { // iws-agent attempt a competing session-to-project assignment 2026-12-08-17-21
+                project_id: Some(second_project_id), // iws-agent choose a different project than the blocked first request 2026-12-08-17-21
+            }); // iws-agent finish the competing move request 2026-12-08-17-21
+            let _ = finished_sender.send(()); // iws-agent expose completion before the first destination is released 2026-12-08-17-21
+            result // iws-agent return the competing move outcome for assertion 2026-12-08-17-21
+        }); // iws-agent finish the competing move worker 2026-12-08-17-21
+        started_receiver.recv_timeout(Duration::from_secs(2)).unwrap(); // iws-agent ensure the second request started while the first write is blocked 2026-12-08-17-21
+        let second_finished_early = finished_receiver.recv_timeout(Duration::from_millis(250)).is_ok(); // iws-agent detect bypass of the shared membership admission lock 2026-12-08-17-21
+        blocker.execute_batch("COMMIT").unwrap(); // iws-agent release the first destination so both serialized moves can finish 2026-12-08-17-21
+        assert_eq!(first_move.join().unwrap(), Ok(())); // iws-agent require the first ownership update to complete 2026-12-08-17-21
+        assert_eq!(second_move.join().unwrap(), Ok(())); // iws-agent require the competing ownership update to complete after admission 2026-12-08-17-21
+        assert!(first_is_waiting); // iws-agent prove the test exercised contention on the destination rather than scheduler order 2026-12-08-17-21
+        assert!(!second_finished_early); // iws-agent require the second move to wait until the first ownership decision commits 2026-12-08-17-21
+        let expected_owner = directory.join(format!("project-{}.db", second_project.project_id.as_str())); // iws-agent determine the final destination after the second serialized move 2026-12-08-17-21
+        assert_eq!(projects.owner(&session_id).unwrap(), Some(expected_owner)); // iws-agent prove one final owner remains after both independent moves 2026-12-08-17-21
+    } // iws-agent finish serialized project ownership regression 2026-12-08-17-21
 
     #[test] // iws-agent verify independent project-store writers contend on the shared lock database 2026-12-08-13-01
     fn project_file_collection_lock_excludes_other_writers() { // iws-agent prevent concurrent create/import operations from bypassing capacity checks 2026-12-08-13-01
