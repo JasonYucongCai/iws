@@ -897,6 +897,12 @@ impl Write for CappedJsonWriter { // iws-agent stop JSON output before exceeding
             self.exceeded = true; // iws-agent preserve a typed size-limit distinction 2026-12-08-08-06
             return Err(std::io::Error::other("automation JSON exceeds its storage limit")); // iws-agent stop serde serialization at the configured ceiling 2026-12-08-08-06
         } // iws-agent finish pre-copy size check 2026-12-08-08-06
+        let next_length = self.bytes.len() + buffer.len(); // iws-agent calculate the accepted output length after the checked cap 2026-12-08-09-02
+        if next_length > self.bytes.capacity() { // iws-agent prevent Vec's geometric reserve from exceeding the configured ceiling 2026-12-08-09-02
+            let growth_capacity = if self.bytes.capacity() == 0 { 8.min(self.max_bytes) } else { self.bytes.capacity().saturating_mul(2) }; // iws-agent keep amortized growth while respecting small limits 2026-12-08-09-02
+            let target_capacity = next_length.max(growth_capacity).min(self.max_bytes); // iws-agent clamp each logical allocation to the writer's byte cap 2026-12-08-09-02
+            self.bytes.try_reserve_exact(target_capacity - self.bytes.len()).map_err(std::io::Error::other)?; // iws-agent reserve capped growth before extending the vector 2026-12-08-09-02
+        } // iws-agent finish bounded capacity reservation 2026-12-08-09-02
         self.bytes.extend_from_slice(buffer); // iws-agent append only a chunk proven to fit 2026-12-08-08-06
         Ok(buffer.len()) // iws-agent report the complete accepted chunk 2026-12-08-08-06
     } // iws-agent finish bounded writer write operation 2026-12-08-08-06
@@ -1185,6 +1191,7 @@ mod tests {
         record.input.channel_id = Some("x".repeat(exact_field_length)); // iws-agent produce a record whose encoded form reaches the exact cap 2026-12-08-08-06
         let exact = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent retain compatibility at the inclusive boundary 2026-12-08-08-06
         assert_eq!(exact.len(), usize::try_from(SIZE_LIMIT).unwrap()); // iws-agent verify exact-size snapshots remain accepted 2026-12-08-08-06
+        assert!(exact.capacity() <= usize::try_from(SIZE_LIMIT).unwrap()); // iws-agent verify exact-size snapshots never reserve beyond the cap 2026-12-08-09-02
         record.input.channel_id.as_mut().unwrap().push('x'); // iws-agent extend the serialized value by exactly one byte 2026-12-08-08-06
         assert!(matches!(automation_bytes(std::slice::from_ref(&record)), Err(AutomationError::Invalid))); // iws-agent preserve typed rejection for over-limit writes 2026-12-08-08-06
     } // iws-agent finish automation storage-byte boundary regression 2026-12-08-08-06
@@ -1197,6 +1204,18 @@ mod tests {
         assert!(writer.exceeded); // iws-agent distinguish the expected size error from other serializer failures 2026-12-08-08-06
         assert!(writer.bytes.len() <= writer.max_bytes); // iws-agent prove buffered output never passes the configured cap 2026-12-08-08-06
     } // iws-agent finish capped automation writer regression 2026-12-08-08-06
+
+    #[test] // iws-agent verify writer capacity growth stays within the configured byte ceiling 2026-12-08-09-02
+    fn capped_automation_writer_caps_capacity_growth() { // iws-agent distinguish allocated Vec capacity from accepted output length 2026-12-08-09-02
+        let mut writer = CappedJsonWriter::new(10); // iws-agent use a non-power-of-two cap that exposes geometric over-allocation 2026-12-08-09-02
+        writer.write_all(b"12345678").unwrap(); // iws-agent fill the initial eight-byte allocation 2026-12-08-09-02
+        writer.write_all(b"90").unwrap(); // iws-agent grow the logical output to the exact cap 2026-12-08-09-02
+        assert_eq!(writer.bytes.len(), writer.max_bytes); // iws-agent preserve the inclusive exact-cap boundary 2026-12-08-09-02
+        assert!(writer.bytes.capacity() <= writer.max_bytes); // iws-agent ensure allocation capacity does not exceed the advertised bound 2026-12-08-09-02
+        assert!(writer.write_all(b"!").is_err()); // iws-agent reject one byte beyond the maximum 2026-12-08-09-02
+        assert!(writer.exceeded); // iws-agent retain the typed size-limit distinction 2026-12-08-09-02
+        assert!(writer.bytes.capacity() <= writer.max_bytes); // iws-agent keep capacity bounded after rejected output 2026-12-08-09-02
+    } // iws-agent finish bounded-capacity regression 2026-12-08-09-02
 
     fn automation_with_run_history(count: usize) -> Automation { // iws-agent build a bounded persisted run-history fixture 2026-12-06-05-59
         let mut record = stored_test_automation("history-limit".into()); // iws-agent keep the automation identity valid 2026-12-06-05-59
