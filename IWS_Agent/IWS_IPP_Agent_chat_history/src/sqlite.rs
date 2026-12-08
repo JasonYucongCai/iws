@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration; // iws-agent bound waits for the shared project-file admission lock 2026-12-08-12-45
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params}; // iws-agent serialize project-file admissions with an immediate SQLite transaction 2026-12-08-12-45
 
 use crate::{HistoryError, Project, SessionId, SessionSummary, SessionUpdate, project_name};
 
@@ -35,6 +36,38 @@ impl ProjectFiles {
         self.0.join(format!("project-{}.db", id.as_str()))
     }
 
+    fn project_file_collection_lock_path(&self) -> Result<PathBuf, HistoryError> { // iws-agent derive one shared lock identity for canonical directory aliases 2026-12-08-13-01
+        let directory = std::fs::canonicalize(&self.0).map_err(unavailable)?; // iws-agent normalize aliases before deriving the collection lock path 2026-12-08-13-01
+        let mut lock_name = directory.file_name().ok_or(HistoryError::Unavailable)?.to_os_string(); // iws-agent retain native path bytes when naming the lock file 2026-12-08-13-01
+        lock_name.push(".iws_project_files_lock.db"); // iws-agent keep lock metadata outside the scanned project directory 2026-12-08-13-01
+        Ok(directory.parent().ok_or(HistoryError::Unavailable)?.join(lock_name)) // iws-agent place the stable collection lock beside its data directory 2026-12-08-13-01
+    } // iws-agent finish canonical project-file lock path derivation 2026-12-08-13-01
+
+    fn with_project_file_collection_lock<Output>( // iws-agent serialize create and import admission across store handles 2026-12-08-12-45
+        &self, // iws-agent scope the lock to this project-file directory 2026-12-08-12-45
+        operation: impl FnOnce() -> Result<Output, HistoryError>, // iws-agent run one bounded collection mutation under the lock 2026-12-08-12-45
+    ) -> Result<Output, HistoryError> { // iws-agent report admission or storage errors without partial success 2026-12-08-12-45
+        let lock_path = self.project_file_collection_lock_path()?; // iws-agent reuse the canonical sidecar path across independent store handles 2026-12-08-13-01
+        let mut lock = Connection::open(lock_path).map_err(unavailable)?; // iws-agent use SQLite to coordinate independent processes and store handles 2026-12-08-12-45
+        lock.busy_timeout(Duration::from_secs(5)).map_err(unavailable)?; // iws-agent bound contention waits for the collection lock 2026-12-08-12-45
+        lock.execute_batch("CREATE TABLE IF NOT EXISTS project_file_collection_lock (singleton INTEGER PRIMARY KEY CHECK (singleton = 1));").map_err(unavailable)?; // iws-agent initialize a stable SQLite lock database outside project capacity 2026-12-08-12-45
+        let transaction = lock.transaction_with_behavior(TransactionBehavior::Immediate).map_err(unavailable)?; // iws-agent acquire write admission before checking projected capacity 2026-12-08-12-45
+        let output = operation()?; // iws-agent keep validation and publication within the same directory lock 2026-12-08-12-45
+        drop(transaction); // iws-agent release other writers after the mutation completes 2026-12-08-12-45
+        Ok(output) // iws-agent return only after successful locked publication 2026-12-08-12-45
+    } // iws-agent finish project-file collection locking 2026-12-08-12-45
+
+    fn ensure_directory_capacity(&self, additional_entries: usize) -> Result<(), HistoryError> { // iws-agent reserve raw directory slots before project-file publication 2026-12-08-12-45
+        let maximum_existing_entries = PROJECT_DIRECTORY_ENTRY_LIMIT.checked_sub(additional_entries).ok_or(HistoryError::Unavailable)?; // iws-agent reject impossible projected raw-entry counts 2026-12-08-12-45
+        for (entry_index, entry) in self.0.read_dir().map_err(unavailable)?.enumerate() { // iws-agent inspect at most the remaining bounded directory capacity 2026-12-08-12-45
+            if entry_index >= maximum_existing_entries { // iws-agent reserve space for each file that the operation will add 2026-12-08-12-45
+                return Err(HistoryError::Unavailable); // iws-agent reject before the projected directory becomes unreadable 2026-12-08-12-45
+            } // iws-agent finish projected raw-entry boundary check 2026-12-08-12-45
+            let _entry = entry.map_err(unavailable)?; // iws-agent count iterator failures within the same raw-entry budget 2026-12-08-12-45
+        } // iws-agent finish bounded project-directory capacity scan 2026-12-08-12-45
+        Ok(()) // iws-agent admit only capacity-safe project-file mutations 2026-12-08-12-45
+    } // iws-agent finish project-directory capacity validation 2026-12-08-12-45
+
     fn entries(&self) -> Result<Vec<(SessionId, PathBuf)>, HistoryError> {
         let mut files = Vec::new();
         for (entry_index, entry) in self.0.read_dir().map_err(unavailable)?.enumerate() { // iws-agent bound every raw entry inspected during project discovery 2026-12-08-10-25
@@ -62,13 +95,32 @@ impl ProjectFiles {
     }
 
     pub fn import(&self, source: &Connection) -> Result<(), HistoryError> {
-        for project in list_projects(source)? {
-            let mut query = source.prepare("SELECT session_id FROM agent_project_sessions WHERE project_id = ?1").map_err(unavailable)?;
-            let sessions = query.query_map([project.project_id.as_str()], |row| row.get::<_, String>(0))
-                .map_err(unavailable)?.collect::<rusqlite::Result<Vec<_>>>().map_err(unavailable)?;
-            self.write_new(&project, &sessions, true)?;
-        }
-        Ok(())
+        let project_limit = PROJECT_DIRECTORY_ENTRY_LIMIT.checked_add(1).ok_or(HistoryError::Unavailable)?; // iws-agent read at most one row beyond the supported imported project count 2026-12-08-12-45
+        let query_limit = i64::try_from(project_limit).map_err(|_| HistoryError::Unavailable)?; // iws-agent bind the bounded import limit to SQLite's integer range 2026-12-08-12-45
+        let projects = list_projects_with_limit(source, Some(query_limit))?; // iws-agent cap source materialization before migrating per-project files 2026-12-08-12-45
+        if projects.len() > PROJECT_DIRECTORY_ENTRY_LIMIT { // iws-agent reject oversized source collections before any destination publication 2026-12-08-12-45
+            return Err(HistoryError::Unavailable); // iws-agent preserve the file-store discovery ceiling during migration 2026-12-08-12-45
+        } // iws-agent finish source project-count validation 2026-12-08-12-45
+        self.with_project_file_collection_lock(|| { // iws-agent serialize projected capacity checks with concurrent project creation 2026-12-08-12-45
+            let mut additional_files = 0usize; // iws-agent count only missing destinations in the bounded import set 2026-12-08-12-45
+            for project in &projects { // iws-agent preflight all import destinations before publishing any file 2026-12-08-12-45
+                match self.existing_path(&project.project_id) { // iws-agent distinguish existing files from absent destinations 2026-12-08-12-45
+                    Ok(_) => {} // iws-agent avoid reserving directory capacity for an existing destination 2026-12-08-12-45
+                    Err(HistoryError::SessionNotFound) => { // iws-agent reserve capacity only for a project file not yet present 2026-12-08-12-45
+                        additional_files = additional_files.checked_add(1).ok_or(HistoryError::Unavailable)?; // iws-agent guard projected import capacity arithmetic 2026-12-08-12-45
+                    } // iws-agent finish missing project destination accounting 2026-12-08-12-45
+                    Err(error) => return Err(error), // iws-agent fail closed on invalid or inaccessible existing destinations 2026-12-08-12-45
+                } // iws-agent finish project destination capacity preflight 2026-12-08-12-45
+            } // iws-agent finish preflight of every imported project destination 2026-12-08-12-45
+            self.ensure_directory_capacity(additional_files)?; // iws-agent reject projected raw-entry overflow before import publication 2026-12-08-12-45
+            for project in projects { // iws-agent publish only after source and destination capacity preflight 2026-12-08-12-45
+                let mut query = source.prepare("SELECT session_id FROM agent_project_sessions WHERE project_id = ?1").map_err(unavailable)?; // iws-agent preserve source session membership for each imported project 2026-12-08-12-45
+                let sessions = query.query_map([project.project_id.as_str()], |row| row.get::<_, String>(0)) // iws-agent stream the bounded project's source membership query 2026-12-08-12-45
+                    .map_err(unavailable)?.collect::<rusqlite::Result<Vec<_>>>().map_err(unavailable)?; // iws-agent surface malformed source membership instead of reporting migration success 2026-12-08-12-45
+                self.write_new(&project, &sessions, true)?; // iws-agent retain idempotent destination validation under the collection lock 2026-12-08-12-45
+            } // iws-agent finish capacity-checked project migration publication 2026-12-08-12-45
+            Ok(()) // iws-agent report successful import after every project has been persisted 2026-12-08-12-45
+        }) // iws-agent release the shared lock after capacity validation and import 2026-12-08-12-45
     }
 
     fn write_new(&self, project: &Project, sessions: &[String], importing: bool) -> Result<(), HistoryError> {
@@ -119,8 +171,11 @@ impl ProjectFiles {
             project_id: SessionId::parse(uuid::Uuid::new_v4().to_string())?,
             name: project_name(&name)?.to_owned(),
         };
-        self.write_new(&project, &[], false)?;
-        Ok(project)
+        self.with_project_file_collection_lock(|| { // iws-agent serialize project creation across independent stores 2026-12-08-12-45
+            self.ensure_directory_capacity(1)?; // iws-agent reserve the resulting raw project-file directory entry 2026-12-08-12-45
+            self.write_new(&project, &[], false)?; // iws-agent publish a new project only within the configured directory limit 2026-12-08-12-45
+            Ok(project) // iws-agent return the created project after bounded publication 2026-12-08-12-45
+        }) // iws-agent finish the lock-scoped project creation 2026-12-08-12-45
     }
 
     pub fn rename(&self, id: &SessionId, name: String) -> Result<(), HistoryError> {
@@ -254,18 +309,22 @@ pub fn update_session(
 }
 
 pub fn list_projects(connection: &Connection) -> Result<Vec<Project>, HistoryError> {
-    let mut statement = connection
-        .prepare(
-            "SELECT project_id, name FROM agent_projects ORDER BY name COLLATE NOCASE, project_id",
-        )
-        .map_err(|_| HistoryError::Unavailable)?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(|_| HistoryError::Unavailable)?;
+    list_projects_with_limit(connection, None) // iws-agent keep the shared project-list contract while reusing bounded import decoding 2026-12-08-12-45
+} // iws-agent finish project-list delegation 2026-12-08-12-45
+
+fn list_projects_with_limit(connection: &Connection, limit: Option<i64>) -> Result<Vec<Project>, HistoryError> { // iws-agent bound import project materialization without changing shared-list behavior 2026-12-08-12-45
+    let query = if limit.is_some() { // iws-agent select the bounded query only for migration preflight 2026-12-08-12-45
+        "SELECT project_id, name FROM agent_projects LIMIT ?1" // iws-agent avoid sorting the full source while stopping after the import row ceiling 2026-12-08-12-54
+    } else { // iws-agent preserve the existing unlimited shared-store list behavior 2026-12-08-12-45
+        "SELECT project_id, name FROM agent_projects ORDER BY name COLLATE NOCASE, project_id" // iws-agent retain established project ordering 2026-12-08-12-45
+    }; // iws-agent finish project query selection 2026-12-08-12-45
+    let mut statement = connection.prepare(query).map_err(unavailable)?; // iws-agent fail closed when project storage cannot be queried 2026-12-08-12-45
+    let rows = match limit { // iws-agent bind a row ceiling only for bounded imports 2026-12-08-12-45
+        Some(limit) => statement.query_map([limit], project_row), // iws-agent cap materialized source rows before validation 2026-12-08-12-45
+        None => statement.query_map([], project_row), // iws-agent retain the original unbounded project-list path 2026-12-08-12-45
+    }.map_err(unavailable)?; // iws-agent map query setup failures to the history storage error 2026-12-08-12-45
     rows.map(|row| {
-        let (id, name) = row.map_err(|_| HistoryError::Unavailable)?;
+        let (id, name) = row.map_err(unavailable)?; // iws-agent validate every bounded or shared project row 2026-12-08-12-45
         Ok(Project {
             project_id: SessionId::parse(id)?,
             name,
@@ -273,6 +332,10 @@ pub fn list_projects(connection: &Connection) -> Result<Vec<Project>, HistoryErr
     })
     .collect()
 }
+
+fn project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String)> { // iws-agent share typed project-row decoding between bounded and ordinary reads 2026-12-08-12-45
+    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)) // iws-agent retain the existing project ID and name column types 2026-12-08-12-45
+} // iws-agent finish shared project-row decoder 2026-12-08-12-45
 
 pub fn create_project(connection: &Connection, name: String) -> Result<Project, HistoryError> {
     let name = project_name(&name)?.to_owned();
@@ -378,6 +441,7 @@ fn changed(result: rusqlite::Result<usize>) -> Result<(), HistoryError> {
 #[cfg(test)] // iws-agent exercise bounded project-history storage behavior 2026-12-08-10-25
 mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-10-25
     use super::{HistoryError, ProjectFiles}; // iws-agent test the public project-file collection through its owner module 2026-12-08-10-25
+    use rusqlite::Connection; // iws-agent build isolated source snapshots for project-import admission tests 2026-12-08-12-41
 
     #[test] // iws-agent verify project scans accept the exact entry ceiling and reject overflow 2026-12-08-10-25
     fn project_directory_scan_rejects_raw_entry_overflow() { // iws-agent guard project scans against oversized directories 2026-12-08-10-25
@@ -393,4 +457,64 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
             HistoryError::Unavailable // iws-agent retain the established storage failure type 2026-12-08-10-25
         ); // iws-agent finish overflow rejection assertion 2026-12-08-10-25
     } // iws-agent finish project directory scan regression 2026-12-08-10-25
+
+    #[test] // iws-agent verify project admission preserves the discovery capacity contract 2026-12-08-12-41
+    fn project_file_admission_preserves_directory_capacity() { // iws-agent reject create/import overflow before the history directory becomes unreadable 2026-12-08-12-41
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate the project directory and its sibling lock database 2026-12-08-12-54
+        let project_directory = root.path().join("projects"); // iws-agent keep admission lock metadata outside the scanned directory 2026-12-08-12-54
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the project collection used by capacity checks 2026-12-08-12-54
+        for index in 0..9_999 { // iws-agent leave exactly one raw entry available for a project database 2026-12-08-12-41
+            std::fs::create_dir(project_directory.join(format!("unrelated-{index}"))).unwrap(); // iws-agent count unrelated entries against project capacity 2026-12-08-12-54
+        } // iws-agent finish the projected-capacity fixture setup 2026-12-08-12-41
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise the production per-file project store 2026-12-08-12-54
+        let source = Connection::open_in_memory().unwrap(); // iws-agent create a temporary SQLite import source 2026-12-08-12-41
+        source.execute_batch(super::PROJECT_FILE_SCHEMA).unwrap(); // iws-agent use the exact per-project table contract for imports 2026-12-08-12-41
+        source.execute("INSERT INTO agent_projects VALUES ('source-one', 'One'), ('source-two', 'Two')", []).unwrap(); // iws-agent prepare two missing destination files over the remaining capacity 2026-12-08-12-41
+        assert_eq!(projects.import(&source).unwrap_err(), HistoryError::Unavailable); // iws-agent reject an over-cap multi-file import before publishing a partial set 2026-12-08-12-41
+        assert!(projects.list().unwrap().is_empty()); // iws-agent keep the collection readable after the rejected import 2026-12-08-12-41
+        source.execute("DELETE FROM agent_projects WHERE project_id = 'source-two'", []).unwrap(); // iws-agent retain one source project for exact-cap import acceptance 2026-12-08-12-54
+        projects.import(&source).unwrap(); // iws-agent allow import when the final file reaches the raw-entry ceiling exactly 2026-12-08-12-54
+        let imported = projects.list().unwrap(); // iws-agent read the exact-cap imported collection 2026-12-08-12-54
+        assert_eq!(imported.len(), 1); // iws-agent verify exactly one imported database was published 2026-12-08-12-54
+        assert_eq!(imported[0].name, "One"); // iws-agent verify the admitted source project remains readable 2026-12-08-12-54
+        assert_eq!(projects.create("over capacity".to_owned()).unwrap_err(), HistoryError::Unavailable); // iws-agent reject creation when the raw directory is already full 2026-12-08-12-54
+        assert_eq!(projects.list().unwrap(), imported); // iws-agent preserve the imported project after capacity rejection 2026-12-08-12-54
+        projects.delete(&projects.list().unwrap()[0].project_id).unwrap(); // iws-agent free one raw entry before testing create at the exact boundary 2026-12-08-12-54
+        let created = projects.create("last project".to_owned()).unwrap(); // iws-agent accept creation when the result reaches the exact raw-entry limit 2026-12-08-12-54
+        assert_eq!(projects.list().unwrap(), vec![created.clone()]); // iws-agent verify exact-cap creation remains discoverable 2026-12-08-12-54
+        assert_eq!(projects.create("over capacity".to_owned()).unwrap_err(), HistoryError::Unavailable); // iws-agent reject a create that would exceed the scan limit 2026-12-08-12-54
+        assert_eq!(projects.list().unwrap(), vec![created]); // iws-agent preserve the prior project after capacity rejection 2026-12-08-12-54
+    } // iws-agent finish project file admission capacity regression 2026-12-08-12-54
+
+    #[test] // iws-agent reject imported project sets larger than the per-file discovery ceiling 2026-12-08-12-50
+    fn project_import_rejects_source_overflow_before_publication() { // iws-agent bound source materialization and avoid partial migration 2026-12-08-12-50
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate both the project directory and its sibling lock database 2026-12-08-12-50
+        let project_directory = root.path().join("projects"); // iws-agent keep admission lock metadata outside the scanned directory 2026-12-08-12-50
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the empty destination for oversized-source rejection 2026-12-08-12-50
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise the production import admission path 2026-12-08-12-50
+        let source = Connection::open_in_memory().unwrap(); // iws-agent prepare an isolated SQLite source with excess projects 2026-12-08-12-50
+        source.execute_batch(super::PROJECT_FILE_SCHEMA).unwrap(); // iws-agent reuse the valid per-project storage schema 2026-12-08-12-50
+        source.execute_batch("BEGIN IMMEDIATE").unwrap(); // iws-agent make the 10,001-row fixture efficient and deterministic 2026-12-08-12-50
+        for index in 0..=10_000 { // iws-agent exceed the supported imported project count by one 2026-12-08-12-50
+            source.execute("INSERT INTO agent_projects VALUES (?1, ?2)", rusqlite::params![format!("source-{index}"), format!("Project {index}")]).unwrap(); // iws-agent populate only valid source identities and names 2026-12-08-12-50
+        } // iws-agent finish the oversized source fixture 2026-12-08-12-50
+        source.execute_batch("COMMIT").unwrap(); // iws-agent publish all fixture rows before exercising import 2026-12-08-12-50
+        assert_eq!(projects.import(&source).unwrap_err(), HistoryError::Unavailable); // iws-agent reject over-limit source collections before destination writes 2026-12-08-12-50
+        assert!(projects.list().unwrap().is_empty()); // iws-agent verify source overflow leaves no partial project files 2026-12-08-12-50
+    } // iws-agent finish bounded project-source import regression 2026-12-08-12-50
+
+    #[test] // iws-agent verify independent project-store writers contend on the shared lock database 2026-12-08-13-01
+    fn project_file_collection_lock_excludes_other_writers() { // iws-agent prevent concurrent create/import operations from bypassing capacity checks 2026-12-08-13-01
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate the shared lock database from persistent workspace state 2026-12-08-13-01
+        let project_directory = root.path().join("projects"); // iws-agent create a dedicated collection lock identity 2026-12-08-13-01
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent ensure the locked project directory exists 2026-12-08-13-01
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise lock acquisition through the production helper 2026-12-08-13-01
+        let lock_path = projects.project_file_collection_lock_path().unwrap(); // iws-agent open a second connection to the same canonical lock database 2026-12-08-13-01
+        projects.with_project_file_collection_lock(|| { // iws-agent hold collection admission while probing a competing writer 2026-12-08-13-01
+            let mut competing = Connection::open(lock_path).map_err(|_| HistoryError::Unavailable)?; // iws-agent create an independent SQLite connection to the shared lock 2026-12-08-13-01
+            competing.busy_timeout(std::time::Duration::ZERO).map_err(|_| HistoryError::Unavailable)?; // iws-agent make contention observable without delaying the regression 2026-12-08-13-01
+            assert!(competing.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).is_err()); // iws-agent require the active collection lock to exclude another writer 2026-12-08-13-01
+            Ok(()) // iws-agent report successful lock exclusion to the outer test 2026-12-08-13-01
+        }).unwrap(); // iws-agent finish the lock exclusion regression 2026-12-08-13-01
+    } // iws-agent finish project-file lock regression 2026-12-08-13-01
 } // iws-agent finish project history storage tests 2026-12-08-10-25

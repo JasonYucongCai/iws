@@ -37,6 +37,7 @@ IWS_System/IWS_System_utility/data/
 IWS_System/runtime/workspace-preview-data/
 /IWS_Agent/IWS_IPP_Agent_chat_history/sessions_history/
 /IWS_Agent/IWS_IPP_Agent_chat_history/projects_and_automations_history/
+/IWS_Agent/IWS_IPP_Agent_chat_history/*.iws_project_files_lock.db
 
 # Windows Explorer metadata.
 desktop.ini
