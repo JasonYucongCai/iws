@@ -113,6 +113,11 @@ impl ProjectFiles {
                 } // iws-agent finish project destination capacity preflight 2026-12-08-12-45
             } // iws-agent finish preflight of every imported project destination 2026-12-08-12-45
             self.ensure_directory_capacity(additional_files)?; // iws-agent reject projected raw-entry overflow before import publication 2026-12-08-12-45
+            let mut query = source.prepare("SELECT membership.session_id FROM agent_project_sessions AS membership INNER JOIN agent_projects AS project ON project.project_id = membership.project_id").map_err(unavailable)?; // iws-agent scan memberships for imported projects before publishing any destination file 2026-12-08-16-20
+            let sessions = query.query_map([], |row| row.get::<_, String>(0)).map_err(unavailable)?; // iws-agent keep the identity preflight incremental without collecting session rows 2026-12-08-16-20
+            for session in sessions { // iws-agent validate each imported membership in the source query stream 2026-12-08-16-20
+                SessionId::parse(session.map_err(unavailable)?)?; // iws-agent reject malformed persisted IDs before any project file is published 2026-12-08-16-20
+            } // iws-agent finish streaming validation of every imported membership 2026-12-08-16-20
             for project in projects { // iws-agent publish only after source and destination capacity preflight 2026-12-08-12-45
                 let mut query = source.prepare("SELECT session_id FROM agent_project_sessions WHERE project_id = ?1").map_err(unavailable)?; // iws-agent preserve source session membership for each imported project 2026-12-08-12-45
                 let sessions = query.query_map([project.project_id.as_str()], |row| row.get::<_, String>(0)) // iws-agent preserve the source membership query for each imported project 2026-12-08-14-18
@@ -594,9 +599,9 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         let source = Connection::open_in_memory().unwrap(); // iws-agent model an existing shared history database 2026-12-08-14-18
         source.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY);").unwrap(); // iws-agent satisfy the source membership foreign key 2026-12-08-14-18
         source.execute_batch(super::PROJECT_SCHEMA).unwrap(); // iws-agent create the shared project and membership tables 2026-12-08-14-18
-        source.execute("INSERT INTO agent_projects VALUES ('project-one', 'One')", []).unwrap(); // iws-agent seed one valid project identity 2026-12-08-14-18
-        source.execute("INSERT INTO agent_sessions VALUES ('bad/path')", []).unwrap(); // iws-agent model a legacy session ID outside the current contract 2026-12-08-14-18
-        source.execute("INSERT INTO agent_project_sessions VALUES ('bad/path', 'project-one')", []).unwrap(); // iws-agent link the malformed persisted identity to the project 2026-12-08-14-18
+        source.execute("INSERT INTO agent_projects VALUES ('project-one', 'One'), ('project-two', 'Two')", []).unwrap(); // iws-agent place valid and invalid memberships in separate projects to detect partial migration 2026-12-08-16-20
+        source.execute("INSERT INTO agent_sessions VALUES ('valid-session'), ('bad/path')", []).unwrap(); // iws-agent seed one valid and one malformed persisted identity 2026-12-08-16-20
+        source.execute("INSERT INTO agent_project_sessions VALUES ('valid-session', 'project-one'), ('bad/path', 'project-two')", []).unwrap(); // iws-agent make a valid project precede an invalid project during migration 2026-12-08-16-20
         assert_eq!(projects.import(&source).unwrap_err(), HistoryError::InvalidSessionId); // iws-agent require migration to enforce the typed session-ID contract 2026-12-08-14-18
         assert!(projects.list().unwrap().is_empty()); // iws-agent prove a rejected membership does not publish a project file 2026-12-08-14-18
     } // iws-agent finish invalid persisted session-ID migration regression 2026-12-08-14-18
