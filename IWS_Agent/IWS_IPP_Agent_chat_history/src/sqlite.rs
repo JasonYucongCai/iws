@@ -116,7 +116,7 @@ impl ProjectFiles {
             self.ensure_directory_capacity(additional_files)?; // iws-agent reject projected raw-entry overflow before import publication 2026-12-08-12-45
             let source_has_sessions = source // iws-agent preserve project-only imports that omit the separate session table 2026-12-09-01-45
                 .query_row( // iws-agent detect the source session table without reading persisted session rows 2026-12-09-01-45
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'agent_sessions')", // iws-agent choose the available reference checks from the source schema 2026-12-09-01-45
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name COLLATE NOCASE = 'agent_sessions')", // iws-agent match SQLite's case-insensitive table identifiers during source schema detection 2026-12-09-08-47
                     [], // iws-agent inspect only the main source schema catalog 2026-12-09-01-45
                     |row| row.get::<_, bool>(0), // iws-agent decode the scalar table-presence result 2026-12-09-01-45
                 ) // iws-agent finish source session-table detection 2026-12-09-01-45
@@ -764,6 +764,21 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         assert_eq!(projects.import(&source).unwrap_err(), HistoryError::Unavailable); // iws-agent reject unresolvable memberships before publishing project files 2026-12-09-01-45
         assert!(projects.list().unwrap().is_empty()); // iws-agent verify rejected migration left no partial destination 2026-12-09-01-45
     } // iws-agent finish orphan-session migration regression 2026-12-09-01-45
+
+    #[test] // iws-agent detect mixed-case SQLite session table names during import 2026-12-09-08-47
+    fn project_import_rejects_orphan_memberships_with_case_variant_session_table() { // iws-agent preserve orphan-session checks for valid case-insensitive SQLite identifiers 2026-12-09-08-47
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate project migration output for the case-variant schema 2026-12-09-08-47
+        let project_directory = root.path().join("projects"); // iws-agent retain a private destination for rejected imports 2026-12-09-08-47
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create an empty project-file collection 2026-12-09-08-47
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise the production project import path 2026-12-09-08-47
+        let source = Connection::open_in_memory().unwrap(); // iws-agent isolate a source using a mixed-case session table name 2026-12-09-08-47
+        source.execute_batch("CREATE TABLE Agent_Sessions (session_id TEXT PRIMARY KEY); PRAGMA foreign_keys = OFF;").unwrap(); // iws-agent model SQLite's case-insensitive table identity without enforcing fixture references 2026-12-09-08-47
+        source.execute_batch(super::PROJECT_SCHEMA).unwrap(); // iws-agent create the shared membership schema against the case-variant table 2026-12-09-08-47
+        source.execute("INSERT INTO agent_projects VALUES ('project-one', 'One')", []).unwrap(); // iws-agent provide the project referenced by the membership 2026-12-09-08-47
+        source.execute("INSERT INTO agent_project_sessions VALUES ('orphan-session', 'project-one')", []).unwrap(); // iws-agent create a valid membership with no matching session row 2026-12-09-08-47
+        assert_eq!(projects.import(&source).unwrap_err(), HistoryError::Unavailable); // iws-agent reject the orphan before publishing its project file 2026-12-09-08-47
+        assert!(projects.list().unwrap().is_empty()); // iws-agent verify the failed import publishes no destination 2026-12-09-08-47
+    } // iws-agent finish case-insensitive session table migration regression 2026-12-09-08-47
 
     #[test] // iws-agent reject per-file memberships that no longer resolve to session records 2026-12-09-01-45
     fn project_sessions_reject_memberships_without_session_rows() { // iws-agent prevent corrupt membership from being returned as a partial page 2026-12-09-01-45
