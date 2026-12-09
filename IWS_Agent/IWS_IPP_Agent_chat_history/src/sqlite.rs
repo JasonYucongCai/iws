@@ -136,6 +136,16 @@ impl ProjectFiles {
             if has_invalid_membership { // iws-agent reject source rows that cannot be represented in per-project files 2026-12-09-01-45
                 return Err(HistoryError::Unavailable); // iws-agent prevent silent data omission and partial migration 2026-12-09-01-45
             } // iws-agent finish invalid membership rejection 2026-12-09-01-45
+            let has_duplicate_memberships = source // iws-agent detect duplicate source identities before any destination publication 2026-12-09-07-20
+                .query_row( // iws-agent keep malformed-membership detection scalar without materializing source rows 2026-12-09-07-20
+                    "SELECT COUNT(*) != COUNT(DISTINCT session_id COLLATE BINARY) FROM agent_project_sessions", // iws-agent compare exact session identities and reject duplicate or null source rows 2026-12-09-07-20
+                    [], // iws-agent inspect the complete source membership relation before project-level import 2026-12-09-07-20
+                    |row| row.get::<_, bool>(0), // iws-agent decode only the duplicate-membership predicate 2026-12-09-07-20
+                ) // iws-agent finish scalar source membership-identity validation 2026-12-09-07-20
+                .map_err(unavailable)?; // iws-agent fail closed when source membership uniqueness cannot be verified 2026-12-09-07-20
+            if has_duplicate_memberships { // iws-agent reject duplicate source rows that could fake idempotent set equality 2026-12-09-07-20
+                return Err(HistoryError::Unavailable); // iws-agent preserve the storage-integrity error contract 2026-12-09-07-20
+            } // iws-agent finish duplicate membership rejection 2026-12-09-07-20
             let mut query = source.prepare("SELECT membership.session_id FROM agent_project_sessions AS membership INNER JOIN agent_projects AS project ON project.project_id = membership.project_id").map_err(unavailable)?; // iws-agent scan memberships for imported projects before publishing any destination file 2026-12-08-16-20
             let sessions = query.query_map([], |row| row.get::<_, String>(0)).map_err(unavailable)?; // iws-agent keep the identity preflight incremental without collecting session rows 2026-12-08-16-20
             for session in sessions { // iws-agent validate each imported membership in the source query stream 2026-12-08-16-20
@@ -931,6 +941,33 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         assert_eq!(projects.import(&source).unwrap_err(), HistoryError::Unavailable); // iws-agent reject changed source membership during constant-memory idempotency validation 2026-12-08-15-17
         assert_eq!(destination_count(), 2_000); // iws-agent preserve the prior destination after a conflicting import 2026-12-08-15-17
     } // iws-agent finish streamed membership import and idempotency regression 2026-12-08-15-17
+
+    #[test] // iws-agent reject duplicate legacy membership rows during import 2026-12-09-07-20
+    fn project_import_rejects_duplicate_memberships_during_idempotency() { // iws-agent ensure duplicate source rows cannot hide a missing destination membership 2026-12-09-07-20
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate the malformed source and existing destination 2026-12-09-07-20
+        let project_directory = root.path().join("projects"); // iws-agent retain the per-project collection path 2026-12-09-07-20
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the destination directory before publication 2026-12-09-07-20
+        let projects = ProjectFiles::new(project_directory.clone()); // iws-agent exercise the production import implementation 2026-12-09-07-20
+        let project = super::Project { // iws-agent seed one destination with two distinct memberships 2026-12-09-07-20
+            project_id: SessionId::parse("project-one").unwrap(), // iws-agent use the canonical project identity 2026-12-09-07-20
+            name: "One".to_owned(), // iws-agent retain source-compatible project metadata 2026-12-09-07-20
+        }; // iws-agent finish the existing project fixture 2026-12-09-07-20
+        projects.write_new(&project, [Ok("session-one".to_owned()), Ok("session-two".to_owned())], false).unwrap(); // iws-agent persist the complete destination membership set 2026-12-09-07-20
+        let source = Connection::open_in_memory().unwrap(); // iws-agent isolate a malformed legacy source schema 2026-12-09-07-20
+        source.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY); CREATE TABLE agent_projects (project_id TEXT PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE agent_project_sessions (session_id TEXT NOT NULL, project_id TEXT NOT NULL);").unwrap(); // iws-agent permit duplicate source rows to reproduce legacy corruption 2026-12-09-07-20
+        source.execute("INSERT INTO agent_projects VALUES ('project-one', 'One')", []).unwrap(); // iws-agent keep source metadata identical to the existing destination 2026-12-09-07-20
+        source.execute("INSERT INTO agent_sessions VALUES ('session-one'), ('session-two')", []).unwrap(); // iws-agent satisfy all available source-session references 2026-12-09-07-20
+        source.execute("INSERT INTO agent_project_sessions VALUES ('session-one', 'project-one'), ('session-one', 'project-one')", []).unwrap(); // iws-agent duplicate one membership while omitting the other 2026-12-09-07-20
+        assert_eq!( // iws-agent reject malformed source membership instead of reporting an idempotent import 2026-12-09-07-20
+            projects.import(&source).unwrap_err(), // iws-agent exercise full source and destination preflight 2026-12-09-07-20
+            HistoryError::Unavailable // iws-agent preserve the established fail-closed storage error 2026-12-09-07-20
+        ); // iws-agent finish duplicate-membership import assertion 2026-12-09-07-20
+        let destination_path = project_directory.join("project-project-one.db"); // iws-agent locate the original project after rejected import 2026-12-09-07-20
+        let destination = Connection::open(&destination_path).unwrap(); // iws-agent inspect persisted membership through an independent connection 2026-12-09-07-20
+        let mut query = destination.prepare("SELECT session_id FROM agent_project_sessions ORDER BY session_id").unwrap(); // iws-agent read the exact destination membership set without modifying it 2026-12-09-07-20
+        let memberships = query.query_map([], |row| row.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap(); // iws-agent materialize only the two-row regression fixture 2026-12-09-07-20
+        assert_eq!(memberships, vec!["session-one".to_owned(), "session-two".to_owned()]); // iws-agent prove a rejected import preserves the full destination 2026-12-09-07-20
+    } // iws-agent finish duplicate source membership regression 2026-12-09-07-20
 
     #[test] // iws-agent reject existing memberships assigned to a different project 2026-12-08-20-25
     fn project_import_rejects_membership_with_wrong_project_id() { // iws-agent require idempotent imports to match the complete membership relation 2026-12-08-20-25
