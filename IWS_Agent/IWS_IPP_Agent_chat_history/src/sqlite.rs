@@ -396,6 +396,7 @@ fn list_projects_with_limit(connection: &Connection, limit: i64) -> Result<Vec<P
     let rows = statement.query_map([limit], project_row).map_err(unavailable)?; // iws-agent bind the enforced materialization ceiling directly to SQLite 2026-12-08-13-15
     rows.map(|row| {
         let (id, name) = row.map_err(unavailable)?; // iws-agent validate every project row returned within the ceiling 2026-12-08-13-15
+        let name = project_name(&name).map_err(|_| HistoryError::Unavailable)?.to_owned(); // iws-agent validate and normalize persisted project names before exposure or migration 2026-12-08-19-28
         Ok(Project {
             project_id: SessionId::parse(id)?,
             name,
@@ -655,6 +656,52 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         assert_eq!(projects.import(&source).unwrap_err(), HistoryError::InvalidSessionId); // iws-agent require migration to enforce the typed session-ID contract 2026-12-08-14-18
         assert!(projects.list().unwrap().is_empty()); // iws-agent prove a rejected membership does not publish a project file 2026-12-08-14-18
     } // iws-agent finish invalid persisted session-ID migration regression 2026-12-08-14-18
+
+    #[test] // iws-agent reject malformed persisted project names on shared and per-file reads 2026-12-08-19-27
+    fn persisted_project_names_reject_malformed_values() { // iws-agent enforce the normal project-name contract when reading stored rows 2026-12-08-19-27
+        let invalid_names = vec![ // iws-agent exercise every persisted project-name rejection category 2026-12-08-19-27
+            String::new(), // iws-agent reject blank persisted project names 2026-12-08-19-27
+            "  \t".to_owned(), // iws-agent reject names that normalize to blank 2026-12-08-19-27
+            "bad\nname".to_owned(), // iws-agent reject control-bearing persisted names 2026-12-08-19-27
+            "x".repeat(101), // iws-agent reject names beyond the 100-character contract 2026-12-08-19-27
+        ]; // iws-agent finish invalid project-name fixture list 2026-12-08-19-27
+        for (index, name) in invalid_names.into_iter().enumerate() { // iws-agent check all invalid names against both persisted layouts 2026-12-08-19-27
+            let project_id = format!("project-{index}"); // iws-agent use a valid stable project identity for each fixture 2026-12-08-19-27
+            let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate malformed shared-table project data 2026-12-08-19-27
+            connection.execute_batch(super::PROJECT_SCHEMA).unwrap(); // iws-agent create the normal shared project schema 2026-12-08-19-27
+            connection.execute("INSERT INTO agent_projects VALUES (?1, ?2)", rusqlite::params![project_id.as_str(), name.as_str()]).unwrap(); // iws-agent seed persisted names without the normal validated write path 2026-12-08-19-27
+            assert_eq!(list_projects(&connection).unwrap_err(), HistoryError::Unavailable); // iws-agent fail closed before exposing invalid shared project metadata 2026-12-08-19-27
+            let root = tempfile::tempdir().unwrap(); // iws-agent isolate malformed per-file project data 2026-12-08-19-27
+            let project_directory = root.path().join("projects"); // iws-agent retain the private file-backed collection path 2026-12-08-19-27
+            std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the per-file project directory 2026-12-08-19-27
+            let projects = ProjectFiles::new(project_directory); // iws-agent exercise the normal file-backed read path 2026-12-08-19-27
+            let record = super::Project { project_id: SessionId::parse(project_id).unwrap(), name }; // iws-agent create a malformed persisted record fixture 2026-12-08-19-27
+            projects.write_new(&record, std::iter::empty::<Result<String, HistoryError>>(), false).unwrap(); // iws-agent persist malformed state through the low-level migration writer 2026-12-08-19-27
+            assert_eq!(projects.list().unwrap_err(), HistoryError::Unavailable); // iws-agent fail closed before exposing invalid per-file project metadata 2026-12-08-19-27
+        } // iws-agent finish malformed persisted project-name checks 2026-12-08-19-27
+    } // iws-agent finish persisted project-name validation regression 2026-12-08-19-27
+
+    #[test] // iws-agent preserve the inclusive Unicode project-name character limit on reads 2026-12-08-19-27
+    fn persisted_project_names_accept_the_exact_character_limit() { // iws-agent keep persisted reads aligned with the 100-character write bound 2026-12-08-19-27
+        let name = "界".repeat(100); // iws-agent distinguish character limits from UTF-8 byte limits 2026-12-08-19-27
+        let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate the exact-boundary project record 2026-12-08-19-27
+        connection.execute_batch(super::PROJECT_SCHEMA).unwrap(); // iws-agent create the normal shared project schema 2026-12-08-19-27
+        connection.execute("INSERT INTO agent_projects VALUES ('project-boundary', ?1)", [&name]).unwrap(); // iws-agent seed a persisted name at exactly 100 Unicode characters 2026-12-08-19-27
+        assert_eq!(list_projects(&connection).unwrap()[0].name, name); // iws-agent preserve valid boundary data exactly 2026-12-08-19-27
+    } // iws-agent finish persisted project-name boundary regression 2026-12-08-19-27
+
+    #[test] // iws-agent preflight malformed project names before publishing imported files 2026-12-08-19-27
+    fn project_import_rejects_malformed_names_before_publication() { // iws-agent prevent invalid later metadata from creating a partial project import 2026-12-08-19-27
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate imported project files 2026-12-08-19-27
+        let project_directory = root.path().join("projects"); // iws-agent retain the destination path for empty-state verification 2026-12-08-19-27
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the destination collection 2026-12-08-19-27
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise the production import path 2026-12-08-19-27
+        let source = Connection::open_in_memory().unwrap(); // iws-agent keep the shared history source isolated 2026-12-08-19-27
+        source.execute_batch(super::PROJECT_SCHEMA).unwrap(); // iws-agent create the shared project schema 2026-12-08-19-27
+        source.execute("INSERT INTO agent_projects VALUES ('valid-project', 'Valid'), ('invalid-project', 'bad\nname')", []).unwrap(); // iws-agent make malformed persisted metadata follow a valid import candidate 2026-12-08-19-27
+        assert_eq!(projects.import(&source).unwrap_err(), HistoryError::Unavailable); // iws-agent reject the complete source before project-file publication 2026-12-08-19-27
+        assert!(projects.list().unwrap().is_empty()); // iws-agent prove a rejected name leaves no earlier project file behind 2026-12-08-19-27
+    } // iws-agent finish malformed project import preflight regression 2026-12-08-19-27
 
     #[test] // iws-agent preflight existing project conflicts before publishing missing files 2026-12-08-18-22
     fn project_import_preflights_existing_conflicts_before_publication() { // iws-agent prevent known destination conflicts from leaving a partial migration 2026-12-08-18-22
