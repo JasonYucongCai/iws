@@ -66,16 +66,17 @@ impl AgentObject {
             ));
         }
         let model_id = model_id.into();
-        if model_id.trim().is_empty() {
-            return Err(AgentConfigurationError(
-                "model_id must not be empty".to_owned(),
-            ));
-        }
-        if model_id.len() > control_loop::MAX_AGENT_IDENTIFIER_BYTES {
-            return Err(AgentConfigurationError(format!(
-                "model_id exceeds {}-byte limit",
-                control_loop::MAX_AGENT_IDENTIFIER_BYTES
-            )));
+        if let Err(error) = executor_guardrail::validate_model_id(&model_id) { // iws-agent reuse runtime model-identity validation during construction 2026-12-09-03-05
+            let message = match error.code.as_str() { // iws-agent preserve the constructor's established diagnostics 2026-12-09-03-05
+                "AGENT_MODEL_ID_REQUIRED" => "model_id must not be empty".to_owned(), // iws-agent retain the blank-ID configuration error 2026-12-09-03-05
+                "AGENT_MODEL_ID_INVALID" => "model_id must not contain control characters".to_owned(), // iws-agent report malformed IDs before any request 2026-12-09-03-05
+                "AGENT_MODEL_ID_LIMIT" => format!( // iws-agent retain the existing UTF-8 byte-limit diagnostic 2026-12-09-03-05
+                    "model_id exceeds {}-byte limit", // iws-agent preserve the established message 2026-12-09-03-05
+                    control_loop::MAX_AGENT_IDENTIFIER_BYTES // iws-agent reuse the shared inclusive boundary 2026-12-09-03-05
+                ), // iws-agent finish the model-ID size message 2026-12-09-03-05
+                code => format!("model_id validation failed: {code}"), // iws-agent surface any future validation fault explicitly 2026-12-09-03-05
+            }; // iws-agent finish shared constructor validation mapping 2026-12-09-03-05
+            return Err(AgentConfigurationError(message)); // iws-agent reject invalid model identity during binding 2026-12-09-03-05
         }
         Ok(Self {
             manifest: Arc::new(manifest),
@@ -1672,6 +1673,15 @@ mod tests {
 
         assert_eq!(agent.model_id.as_ref(), model_id);
     }
+
+    #[test] // iws-agent reject malformed configured model IDs at object construction 2026-12-09-03-05
+    fn agent_rejects_control_bearing_model_id_during_construction() { // iws-agent align constructor validation with runtime admission 2026-12-09-03-05
+        let backend: Arc<dyn ModelBackend> = Arc::new(DeterministicBackend::new("offline")); // iws-agent use a deterministic backend only 2026-12-09-03-05
+        let error = AgentObject::new(manifest(), "model\nid", backend) // iws-agent exercise configured model identity validation 2026-12-09-03-05
+            .err() // iws-agent capture invalid configuration without invoking the backend 2026-12-09-03-05
+            .map(|error| error.0); // iws-agent inspect the explicit configuration diagnostic 2026-12-09-03-05
+        assert_eq!(error.as_deref(), Some("model_id must not contain control characters")); // iws-agent require a clear constructor error 2026-12-09-03-05
+    } // iws-agent finish configured model-ID regression 2026-12-09-03-05
 
     #[test]
     fn agent_rejects_oversized_model_id() {
