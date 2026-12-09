@@ -242,6 +242,16 @@ impl ProjectFiles {
         let path = self.existing_path(id)?; // iws-agent retain the validated project-file path for read validation 2026-12-08-22-55
         with_project(connection, "projects", Some(&path), || { // iws-agent check per-file ownership before exposing project sessions 2026-12-08-22-55
             let sessions = list_sessions(connection, limit, Some(id))?; // iws-agent preserve request-bound validation before inspecting persisted membership 2026-12-08-22-55
+            let has_exact_project_metadata = connection // iws-agent require the attached file to contain only its filename-bound project 2026-12-09-05-28
+                .query_row( // iws-agent validate project-file identity without materializing metadata rows 2026-12-09-05-28
+                    "SELECT COUNT(*) = 1 AND MIN(project_id) = ?1 FROM projects.agent_projects", // iws-agent reject extra rows and mismatched filename identities 2026-12-09-05-28
+                    [id.as_str()], // iws-agent bind the requested identity encoded by the canonical project filename 2026-12-09-05-28
+                    |row| row.get::<_, bool>(0), // iws-agent read the scalar exact-identity result 2026-12-09-05-28
+                ) // iws-agent finish project metadata validation 2026-12-09-05-28
+                .map_err(unavailable)?; // iws-agent fail closed when project metadata cannot be inspected 2026-12-09-05-28
+            if !has_exact_project_metadata { // iws-agent reject malformed project files before returning session summaries 2026-12-09-05-28
+                return Err(HistoryError::Unavailable); // iws-agent preserve the storage-integrity error contract 2026-12-09-05-28
+            } // iws-agent finish single-project metadata enforcement 2026-12-09-05-28
             let has_invalid_membership = connection // iws-agent inspect ownership and session references through the attached project database 2026-12-09-01-45
                 .query_row( // iws-agent detect a membership row assigned to a different project 2026-12-08-22-55
                     "SELECT EXISTS(SELECT 1 FROM projects.agent_project_sessions AS membership WHERE membership.project_id IS NOT ?1 OR NOT EXISTS (SELECT 1 FROM agent_sessions AS session WHERE session.session_id = membership.session_id))", // iws-agent reject wrong-owner and orphaned session rows before returning a project page 2026-12-09-01-45
@@ -752,6 +762,29 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
             HistoryError::Unavailable // iws-agent preserve the storage-integrity error contract 2026-12-09-01-45
         ); // iws-agent finish the orphan-session read assertion 2026-12-09-01-45
     } // iws-agent finish file-backed orphan-session read regression 2026-12-09-01-45
+
+    #[test] // iws-agent reject file-backed project files with extra metadata rows 2026-12-09-05-28
+    fn project_sessions_reject_extra_project_metadata_rows() { // iws-agent prevent direct session reads from exposing malformed project files 2026-12-09-05-28
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate project-file read validation 2026-12-09-05-28
+        let project_directory = root.path().join("projects"); // iws-agent retain the per-project collection path 2026-12-09-05-28
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the project collection before writing its file 2026-12-09-05-28
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise the production file-backed session path 2026-12-09-05-28
+        let project = super::Project { // iws-agent create one valid project and membership before corrupting metadata 2026-12-09-05-28
+            project_id: SessionId::parse("project-one").unwrap(), // iws-agent use the identity encoded by the project filename 2026-12-09-05-28
+            name: "One".to_owned(), // iws-agent retain a valid project name 2026-12-09-05-28
+        }; // iws-agent finish the valid project fixture 2026-12-09-05-28
+        projects.write_new(&project, [Ok("session-one".to_owned())], false).unwrap(); // iws-agent persist one valid project membership 2026-12-09-05-28
+        let project_file = Connection::open(projects.path(&project.project_id)).unwrap(); // iws-agent mutate only the isolated project database 2026-12-09-05-28
+        project_file.execute("INSERT INTO agent_projects VALUES ('extra-project', 'Extra')", []).unwrap(); // iws-agent add metadata that violates the one-project-per-file invariant 2026-12-09-05-28
+        drop(project_file); // iws-agent close the corrupted database before the read path attaches it 2026-12-09-05-28
+        let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate session records from per-project metadata 2026-12-09-05-28
+        connection.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL);").unwrap(); // iws-agent provide the shared session table required by project listing 2026-12-09-05-28
+        connection.execute("INSERT INTO agent_sessions VALUES ('session-one', 'Session', 1, 1)", []).unwrap(); // iws-agent ensure the valid membership would otherwise be returned 2026-12-09-05-28
+        assert_eq!( // iws-agent require malformed project-file metadata to fail closed 2026-12-09-05-28
+            projects.sessions(&connection, &project.project_id, 20).unwrap_err(), // iws-agent read directly without relying on a preceding project list 2026-12-09-05-28
+            HistoryError::Unavailable // iws-agent preserve the persisted-storage integrity error 2026-12-09-05-28
+        ); // iws-agent finish extra project metadata rejection assertion 2026-12-09-05-28
+    } // iws-agent finish malformed project metadata session-read regression 2026-12-09-05-28
 
     #[test] // iws-agent reject malformed persisted project names on shared and per-file reads 2026-12-08-19-27
     fn persisted_project_names_reject_malformed_values() { // iws-agent enforce the normal project-name contract when reading stored rows 2026-12-08-19-27
