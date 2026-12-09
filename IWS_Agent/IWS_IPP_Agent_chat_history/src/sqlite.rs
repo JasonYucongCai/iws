@@ -222,13 +222,22 @@ impl ProjectFiles {
 
     fn owner(&self, id: &SessionId) -> Result<Option<PathBuf>, HistoryError> {
         let mut owner = None;
-        for (_, path) in self.entries()? {
-            let found = open_project(&path, false)?.query_row(
-                "SELECT EXISTS(SELECT 1 FROM agent_project_sessions WHERE session_id = ?1)", [id.as_str()], |row| row.get::<_, bool>(0),
-            ).map_err(unavailable)?;
-            if found && owner.replace(path).is_some() {
-                return Err(HistoryError::Unavailable);
-            }
+        for (project_id, path) in self.entries()? { // iws-agent retain the canonical project identity from the filename 2026-12-08-21-27
+            let database = open_project(&path, false)?; // iws-agent inspect each candidate owner without mutating persisted history 2026-12-08-21-27
+            let stored_project_id = database.query_row("SELECT project_id FROM agent_projects LIMIT 1", [], |row| row.get::<_, String>(0)).optional().map_err(unavailable)?; // iws-agent read the sole project identity expected inside this file 2026-12-08-21-27
+            let has_extra_project = database.query_row("SELECT EXISTS(SELECT 1 FROM agent_projects LIMIT 1 OFFSET 1)", [], |row| row.get::<_, bool>(0)).map_err(unavailable)?; // iws-agent reject files whose metadata contains multiple project rows 2026-12-08-21-27
+            if stored_project_id.as_deref() != Some(project_id.as_str()) || has_extra_project { // iws-agent require file metadata to match its canonical filename identity 2026-12-08-21-27
+                return Err(HistoryError::Unavailable); // iws-agent fail closed instead of assigning ownership from a malformed project file 2026-12-08-21-27
+            } // iws-agent finish project-file identity validation 2026-12-08-21-27
+            let membership_project_id = database.query_row("SELECT project_id FROM agent_project_sessions WHERE session_id = ?1", [id.as_str()], |row| row.get::<_, String>(0)).optional().map_err(unavailable)?; // iws-agent retrieve the owning project ID with the matching session row 2026-12-08-21-27
+            if let Some(membership_project_id) = membership_project_id { // iws-agent validate every matching membership before returning an owner 2026-12-08-21-27
+                if membership_project_id != project_id.as_str() { // iws-agent reject a session row assigned to a different project 2026-12-08-21-27
+                    return Err(HistoryError::Unavailable); // iws-agent preserve the established fail-closed storage behavior 2026-12-08-21-27
+                } // iws-agent finish membership project identity validation 2026-12-08-21-27
+                if owner.replace(path).is_some() { // iws-agent reject a session that appears in more than one project file 2026-12-08-21-27
+                    return Err(HistoryError::Unavailable); // iws-agent keep cross-project ownership conflicts unavailable 2026-12-08-21-27
+                } // iws-agent finish unique session-owner detection 2026-12-08-21-27
+            } // iws-agent finish candidate membership validation 2026-12-08-21-27
         }
         Ok(owner)
     }
@@ -795,6 +804,52 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         let stored_project_id = destination.query_row("SELECT project_id FROM agent_project_sessions WHERE session_id = 'session-one'", [], |row| row.get::<_, String>(0)).unwrap(); // iws-agent verify import did not rewrite inconsistent persisted state 2026-12-08-20-25
         assert_eq!(stored_project_id, "other-project"); // iws-agent keep failed migration fail-closed and non-mutating 2026-12-08-20-25
     } // iws-agent finish wrong-project membership import regression 2026-12-08-20-25
+
+    #[test] // iws-agent reject per-file ownership rows that name a different project 2026-12-08-21-27
+    fn project_owner_rejects_membership_with_wrong_project_id() { // iws-agent ensure owner discovery validates the full membership identity 2026-12-08-21-27
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate the project-file ownership fixture 2026-12-08-21-27
+        let project_directory = root.path().join("projects"); // iws-agent retain the project-file collection directory 2026-12-08-21-27
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the project collection before writing its file 2026-12-08-21-27
+        let projects = ProjectFiles::new(project_directory.clone()); // iws-agent exercise production owner discovery 2026-12-08-21-27
+        let project = super::Project { // iws-agent create a valid project before corrupting its stored membership 2026-12-08-21-27
+            project_id: SessionId::parse("project-one").unwrap(), // iws-agent use a stable, valid project identity 2026-12-08-21-27
+            name: "One".to_owned(), // iws-agent retain valid project metadata 2026-12-08-21-27
+        }; // iws-agent finish the project fixture 2026-12-08-21-27
+        projects.write_new(&project, std::iter::once(Ok("session-one".to_owned())), false).unwrap(); // iws-agent persist one valid owner relation before corruption 2026-12-08-21-27
+        let destination_path = project_directory.join("project-project-one.db"); // iws-agent locate the project's canonical file 2026-12-08-21-27
+        let destination = Connection::open(&destination_path).unwrap(); // iws-agent open the file for a malformed legacy-state fixture 2026-12-08-21-27
+        destination.execute_batch("PRAGMA foreign_keys = OFF;").unwrap(); // iws-agent model persisted data created without foreign-key enforcement 2026-12-08-21-27
+        destination.execute("UPDATE agent_project_sessions SET project_id = 'other-project' WHERE session_id = 'session-one'", []).unwrap(); // iws-agent corrupt only the membership's owning project identity 2026-12-08-21-27
+        drop(destination); // iws-agent close the fixture before production owner discovery 2026-12-08-21-27
+
+        assert_eq!( // iws-agent require inconsistent ownership metadata to fail closed 2026-12-08-21-27
+            projects.owner(&SessionId::parse("session-one").unwrap()).unwrap_err(), // iws-agent query ownership through the production path 2026-12-08-21-27
+            HistoryError::Unavailable // iws-agent preserve the established malformed-storage error 2026-12-08-21-27
+        ); // iws-agent finish the membership-owner consistency assertion 2026-12-08-21-27
+    } // iws-agent finish wrong-project owner discovery regression 2026-12-08-21-27
+
+    #[test] // iws-agent reject project files whose metadata disagrees with their filename 2026-12-08-21-27
+    fn project_owner_rejects_file_with_mismatched_project_id() { // iws-agent ensure owner discovery validates the canonical file identity 2026-12-08-21-27
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate the project-file identity fixture 2026-12-08-21-27
+        let project_directory = root.path().join("projects"); // iws-agent retain the project-file collection directory 2026-12-08-21-27
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the project collection before writing its file 2026-12-08-21-27
+        let projects = ProjectFiles::new(project_directory.clone()); // iws-agent exercise production owner discovery 2026-12-08-21-27
+        let project = super::Project { // iws-agent create a valid project before changing its stored identity 2026-12-08-21-27
+            project_id: SessionId::parse("project-one").unwrap(), // iws-agent use the identity encoded by its filename 2026-12-08-21-27
+            name: "One".to_owned(), // iws-agent retain valid project metadata 2026-12-08-21-27
+        }; // iws-agent finish the project fixture 2026-12-08-21-27
+        projects.write_new(&project, std::iter::once(Ok("session-one".to_owned())), false).unwrap(); // iws-agent persist a valid project and membership before corruption 2026-12-08-21-27
+        let destination_path = project_directory.join("project-project-one.db"); // iws-agent retain the canonical filename while changing its contents 2026-12-08-21-27
+        let destination = Connection::open(&destination_path).unwrap(); // iws-agent open the file for a malformed legacy-state fixture 2026-12-08-21-27
+        destination.execute_batch("PRAGMA foreign_keys = OFF;").unwrap(); // iws-agent model persisted data created without foreign-key enforcement 2026-12-08-21-27
+        destination.execute("UPDATE agent_projects SET project_id = 'other-project' WHERE project_id = 'project-one'", []).unwrap(); // iws-agent make file metadata disagree with the canonical filename 2026-12-08-21-27
+        drop(destination); // iws-agent close the fixture before production owner discovery 2026-12-08-21-27
+
+        assert_eq!( // iws-agent require file identity mismatch to fail closed 2026-12-08-21-27
+            projects.owner(&SessionId::parse("session-one").unwrap()).unwrap_err(), // iws-agent query ownership through the production path 2026-12-08-21-27
+            HistoryError::Unavailable // iws-agent preserve the established malformed-storage error 2026-12-08-21-27
+        ); // iws-agent finish the canonical file identity assertion 2026-12-08-21-27
+    } // iws-agent finish mismatched file metadata owner discovery regression 2026-12-08-21-27
 
     static PROJECT_MOVE_WAITING_ON_FILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // iws-agent let the deterministic concurrency regression observe a blocked SQLite write 2026-12-08-17-21
 
