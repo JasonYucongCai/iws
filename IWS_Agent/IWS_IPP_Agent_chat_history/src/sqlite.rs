@@ -114,16 +114,28 @@ impl ProjectFiles {
                 } // iws-agent finish project destination capacity preflight 2026-12-08-12-45
             } // iws-agent finish preflight of every imported project destination 2026-12-08-12-45
             self.ensure_directory_capacity(additional_files)?; // iws-agent reject projected raw-entry overflow before import publication 2026-12-08-12-45
-            let has_orphan_membership = source // iws-agent detect memberships that an inner join would otherwise omit 2026-12-09-00-43
-                .query_row( // iws-agent keep source-integrity detection scalar and allocation-free 2026-12-09-00-43
-                    "SELECT EXISTS(SELECT 1 FROM agent_project_sessions AS membership WHERE NOT EXISTS (SELECT 1 FROM agent_projects AS project WHERE project.project_id = membership.project_id))", // iws-agent require every imported membership to reference an existing project 2026-12-09-00-43
-                    [], // iws-agent inspect the complete source membership relation without a per-project parameter 2026-12-09-00-43
-                    |row| row.get::<_, bool>(0), // iws-agent decode only the orphan-presence result 2026-12-09-00-43
-                ) // iws-agent finish source project-reference validation 2026-12-09-00-43
-                .map_err(unavailable)?; // iws-agent fail closed when legacy membership storage cannot be validated 2026-12-09-00-43
-            if has_orphan_membership { // iws-agent reject source rows that cannot be represented in per-project files 2026-12-09-00-43
-                return Err(HistoryError::Unavailable); // iws-agent prevent silent data omission and partial migration 2026-12-09-00-43
-            } // iws-agent finish orphaned membership rejection 2026-12-09-00-43
+            let source_has_sessions = source // iws-agent preserve project-only imports that omit the separate session table 2026-12-09-01-45
+                .query_row( // iws-agent detect the source session table without reading persisted session rows 2026-12-09-01-45
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'agent_sessions')", // iws-agent choose the available reference checks from the source schema 2026-12-09-01-45
+                    [], // iws-agent inspect only the main source schema catalog 2026-12-09-01-45
+                    |row| row.get::<_, bool>(0), // iws-agent decode the scalar table-presence result 2026-12-09-01-45
+                ) // iws-agent finish source session-table detection 2026-12-09-01-45
+                .map_err(unavailable)?; // iws-agent fail closed when the source schema cannot be inspected 2026-12-09-01-45
+            let membership_integrity_query = if source_has_sessions { // iws-agent validate session references when the source contains session history 2026-12-09-01-45
+                "SELECT EXISTS(SELECT 1 FROM agent_project_sessions AS membership WHERE NOT EXISTS (SELECT 1 FROM agent_projects AS project WHERE project.project_id = membership.project_id) OR NOT EXISTS (SELECT 1 FROM agent_sessions AS session WHERE session.session_id = membership.session_id))" // iws-agent require imported memberships to reference an existing project and session 2026-12-09-01-45
+            } else { // iws-agent retain project-only source compatibility when session rows are stored separately 2026-12-09-01-45
+                "SELECT EXISTS(SELECT 1 FROM agent_project_sessions AS membership WHERE NOT EXISTS (SELECT 1 FROM agent_projects AS project WHERE project.project_id = membership.project_id))" // iws-agent still reject project orphans without depending on an absent session table 2026-12-09-01-45
+            }; // iws-agent finish selecting the available source membership checks 2026-12-09-01-45
+            let has_invalid_membership = source // iws-agent detect memberships whose available references would otherwise be omitted 2026-12-09-01-45
+                .query_row( // iws-agent keep source-integrity detection scalar and allocation-free 2026-12-09-01-45
+                    membership_integrity_query, // iws-agent inspect the complete source membership relation without a per-project parameter 2026-12-09-01-45
+                    [], // iws-agent use the parameter-free referential-integrity predicate 2026-12-09-01-45
+                    |row| row.get::<_, bool>(0), // iws-agent decode only the invalid-membership presence result 2026-12-09-01-45
+                ) // iws-agent finish source membership reference validation 2026-12-09-01-45
+                .map_err(unavailable)?; // iws-agent fail closed when legacy membership storage cannot be validated 2026-12-09-01-45
+            if has_invalid_membership { // iws-agent reject source rows that cannot be represented in per-project files 2026-12-09-01-45
+                return Err(HistoryError::Unavailable); // iws-agent prevent silent data omission and partial migration 2026-12-09-01-45
+            } // iws-agent finish invalid membership rejection 2026-12-09-01-45
             let mut query = source.prepare("SELECT membership.session_id FROM agent_project_sessions AS membership INNER JOIN agent_projects AS project ON project.project_id = membership.project_id").map_err(unavailable)?; // iws-agent scan memberships for imported projects before publishing any destination file 2026-12-08-16-20
             let sessions = query.query_map([], |row| row.get::<_, String>(0)).map_err(unavailable)?; // iws-agent keep the identity preflight incremental without collecting session rows 2026-12-08-16-20
             for session in sessions { // iws-agent validate each imported membership in the source query stream 2026-12-08-16-20
@@ -230,17 +242,17 @@ impl ProjectFiles {
         let path = self.existing_path(id)?; // iws-agent retain the validated project-file path for read validation 2026-12-08-22-55
         with_project(connection, "projects", Some(&path), || { // iws-agent check per-file ownership before exposing project sessions 2026-12-08-22-55
             let sessions = list_sessions(connection, limit, Some(id))?; // iws-agent preserve request-bound validation before inspecting persisted membership 2026-12-08-22-55
-            let has_mismatched_membership = connection // iws-agent inspect persisted member ownership through the attached project database 2026-12-08-22-55
+            let has_invalid_membership = connection // iws-agent inspect ownership and session references through the attached project database 2026-12-09-01-45
                 .query_row( // iws-agent detect a membership row assigned to a different project 2026-12-08-22-55
-                    "SELECT EXISTS(SELECT 1 FROM projects.agent_project_sessions WHERE project_id IS NOT ?1)", // iws-agent include null and nonmatching project identities in the integrity check 2026-12-08-22-55
-                    [id.as_str()], // iws-agent bind the project identity encoded by the requested file name 2026-12-08-22-55
-                    |row| row.get::<_, bool>(0), // iws-agent read the scalar corruption predicate without materializing memberships 2026-12-08-22-55
-                ) // iws-agent finish the bounded ownership query 2026-12-08-22-55
-                .map_err(unavailable)?; // iws-agent report malformed project storage instead of silently omitting sessions 2026-12-08-22-55
-            if has_mismatched_membership { // iws-agent reject corrupt memberships before constructing a partial project result 2026-12-08-22-55
-                return Err(HistoryError::Unavailable); // iws-agent preserve the storage-integrity error contract 2026-12-08-22-55
-            } // iws-agent finish project membership integrity validation 2026-12-08-22-55
-            Ok(sessions) // iws-agent expose bounded project sessions only after ownership validation 2026-12-08-22-55
+                    "SELECT EXISTS(SELECT 1 FROM projects.agent_project_sessions AS membership WHERE membership.project_id IS NOT ?1 OR NOT EXISTS (SELECT 1 FROM agent_sessions AS session WHERE session.session_id = membership.session_id))", // iws-agent reject wrong-owner and orphaned session rows before returning a project page 2026-12-09-01-45
+                    [id.as_str()], // iws-agent bind the project identity encoded by the requested file name 2026-12-09-01-45
+                    |row| row.get::<_, bool>(0), // iws-agent read the scalar corruption predicate without materializing memberships 2026-12-09-01-45
+                ) // iws-agent finish the bounded project membership validation 2026-12-09-01-45
+                .map_err(unavailable)?; // iws-agent report malformed project storage instead of silently omitting sessions 2026-12-09-01-45
+            if has_invalid_membership { // iws-agent reject corrupt memberships before constructing a partial project result 2026-12-09-01-45
+                return Err(HistoryError::Unavailable); // iws-agent preserve the storage-integrity error contract 2026-12-09-01-45
+            } // iws-agent finish project membership integrity validation 2026-12-09-01-45
+            Ok(sessions) // iws-agent expose bounded project sessions only after integrity validation 2026-12-09-01-45
         }) // iws-agent detach the project database after validated session listing 2026-12-08-22-55
     }
 
@@ -705,6 +717,41 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         assert_eq!(projects.import(&source).unwrap_err(), HistoryError::Unavailable); // iws-agent fail closed instead of silently ignoring the orphan membership 2026-12-09-00-43
         assert!(projects.list().unwrap().is_empty()); // iws-agent prove preflight rejection publishes no partial project files 2026-12-09-00-43
     } // iws-agent finish orphan-membership migration regression 2026-12-09-00-43
+
+    #[test] // iws-agent reject source memberships whose session rows are missing before publication 2026-12-09-01-45
+    fn project_import_rejects_memberships_without_sessions_before_publication() { // iws-agent prevent migration from publishing memberships that history cannot resolve 2026-12-09-01-45
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate project migration output for the orphan-session case 2026-12-09-01-45
+        let project_directory = root.path().join("projects"); // iws-agent retain the private file-backed destination 2026-12-09-01-45
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create an empty project-file collection 2026-12-09-01-45
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise the production project import path 2026-12-09-01-45
+        let source = Connection::open_in_memory().unwrap(); // iws-agent isolate a legacy source with an orphaned session membership 2026-12-09-01-45
+        source.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY); PRAGMA foreign_keys = OFF;").unwrap(); // iws-agent permit inconsistent legacy membership data in the fixture 2026-12-09-01-45
+        source.execute_batch(super::PROJECT_SCHEMA).unwrap(); // iws-agent reuse the shared project-history schema 2026-12-09-01-45
+        source.execute("INSERT INTO agent_projects VALUES ('project-one', 'One')", []).unwrap(); // iws-agent seed a valid project destination 2026-12-09-01-45
+        source.execute("INSERT INTO agent_project_sessions VALUES ('orphan-session', 'project-one')", []).unwrap(); // iws-agent create a valid project membership with no session row 2026-12-09-01-45
+        assert_eq!(projects.import(&source).unwrap_err(), HistoryError::Unavailable); // iws-agent reject unresolvable memberships before publishing project files 2026-12-09-01-45
+        assert!(projects.list().unwrap().is_empty()); // iws-agent verify rejected migration left no partial destination 2026-12-09-01-45
+    } // iws-agent finish orphan-session migration regression 2026-12-09-01-45
+
+    #[test] // iws-agent reject per-file memberships that no longer resolve to session records 2026-12-09-01-45
+    fn project_sessions_reject_memberships_without_session_rows() { // iws-agent prevent corrupt membership from being returned as a partial page 2026-12-09-01-45
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate project-file read validation 2026-12-09-01-45
+        let project_directory = root.path().join("projects"); // iws-agent retain the project-file collection directory 2026-12-09-01-45
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the directory before writing project membership 2026-12-09-01-45
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise production per-file project reads 2026-12-09-01-45
+        let project = super::Project { // iws-agent create one valid project with a mixed membership fixture 2026-12-09-01-45
+            project_id: SessionId::parse("project-one").unwrap(), // iws-agent use a stable valid project identity 2026-12-09-01-45
+            name: "One".to_owned(), // iws-agent retain valid project metadata 2026-12-09-01-45
+        }; // iws-agent finish the project fixture 2026-12-09-01-45
+        projects.write_new(&project, [Ok("session-present".to_owned()), Ok("session-orphan".to_owned())], false).unwrap(); // iws-agent persist one resolvable and one orphaned membership 2026-12-09-01-45
+        let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate shared session summaries from per-file memberships 2026-12-09-01-45
+        connection.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL);").unwrap(); // iws-agent provide the session table used by project listing 2026-12-09-01-45
+        connection.execute("INSERT INTO agent_sessions VALUES ('session-present', 'Present', 1, 1)", []).unwrap(); // iws-agent leave the second project member without a session record 2026-12-09-01-45
+        assert_eq!( // iws-agent fail closed instead of returning the visible subset 2026-12-09-01-45
+            projects.sessions(&connection, &project.project_id, 20).unwrap_err(), // iws-agent read through the production file-backed listing path 2026-12-09-01-45
+            HistoryError::Unavailable // iws-agent preserve the storage-integrity error contract 2026-12-09-01-45
+        ); // iws-agent finish the orphan-session read assertion 2026-12-09-01-45
+    } // iws-agent finish file-backed orphan-session read regression 2026-12-09-01-45
 
     #[test] // iws-agent reject malformed persisted project names on shared and per-file reads 2026-12-08-19-27
     fn persisted_project_names_reject_malformed_values() { // iws-agent enforce the normal project-name contract when reading stored rows 2026-12-08-19-27
