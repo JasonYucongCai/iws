@@ -543,6 +543,14 @@ pub fn list_sessions(
         if !exists {
             return Err(HistoryError::SessionNotFound);
         }
+        let has_orphaned_membership = connection.query_row( // iws-agent preflight shared project memberships before returning a partial page 2026-12-09-10-13
+            "SELECT EXISTS(SELECT 1 FROM agent_project_sessions AS membership WHERE membership.project_id = ?1 AND NOT EXISTS (SELECT 1 FROM agent_sessions AS session WHERE session.session_id = membership.session_id))", // iws-agent detect members that the bounded session query would omit 2026-12-09-10-13
+            [project.as_str()], // iws-agent inspect only the requested project's memberships 2026-12-09-10-13
+            |row| row.get::<_, bool>(0), // iws-agent keep corruption detection scalar and allocation-free 2026-12-09-10-13
+        ).map_err(|_| HistoryError::Unavailable)?; // iws-agent fail closed when referential integrity cannot be checked 2026-12-09-10-13
+        if has_orphaned_membership { // iws-agent avoid presenting a valid-looking partial project page 2026-12-09-10-13
+            return Err(HistoryError::Unavailable); // iws-agent preserve the storage-integrity error contract 2026-12-09-10-13
+        } // iws-agent finish shared-membership referential validation 2026-12-09-10-13
     }
     let sql = if project.is_some() {
         "SELECT session_id, title, created_at_unix_ms, updated_at_unix_ms FROM agent_sessions
@@ -603,6 +611,18 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
     use rusqlite::Connection; // iws-agent build isolated source snapshots for project collection tests 2026-12-08-13-16
     use std::sync::{Arc, Barrier}; // iws-agent synchronize independent shared-project creation attempts 2026-12-08-13-16
     use std::time::Duration; // iws-agent bound SQLite contention in shared-project concurrency tests 2026-12-08-13-16
+
+    #[test] // iws-agent reject shared project pages that would hide orphan memberships 2026-12-09-10-13
+    fn shared_project_sessions_reject_orphan_memberships() { // iws-agent cover the legacy shared-table read path 2026-12-09-10-13
+        let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate malformed legacy membership data 2026-12-09-10-13
+        connection.execute_batch("PRAGMA foreign_keys = OFF; CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL);").unwrap(); // iws-agent permit an orphan row in the compatibility fixture 2026-12-09-10-13
+        connection.execute_batch(super::PROJECT_SCHEMA).unwrap(); // iws-agent create the production shared membership schema 2026-12-09-10-13
+        connection.execute("INSERT INTO agent_sessions VALUES ('session-present', 'Present', 1, 1)", []).unwrap(); // iws-agent retain one resolvable membership for a partial-page regression 2026-12-09-10-13
+        connection.execute("INSERT INTO agent_projects VALUES ('project-one', 'One')", []).unwrap(); // iws-agent provide the requested project identity 2026-12-09-10-13
+        connection.execute_batch("INSERT INTO agent_project_sessions VALUES ('session-present', 'project-one'), ('session-orphan', 'project-one');").unwrap(); // iws-agent pair a valid member with an unresolvable legacy row 2026-12-09-10-13
+        let project = SessionId::parse("project-one").unwrap(); // iws-agent use a valid project identifier for the read 2026-12-09-10-13
+        assert_eq!(super::list_sessions(&connection, 20, Some(&project)).unwrap_err(), HistoryError::Unavailable); // iws-agent reject the whole page instead of returning a partial membership set 2026-12-09-10-13
+    } // iws-agent finish shared-table orphan-membership regression 2026-12-09-10-13
 
     fn seed_shared_projects(connection: &Connection, count: usize) { // iws-agent prepare bounded and over-limit legacy project collections 2026-12-08-13-16
         connection.execute_batch("BEGIN IMMEDIATE").unwrap(); // iws-agent seed project rows in one deterministic transaction 2026-12-08-13-16
