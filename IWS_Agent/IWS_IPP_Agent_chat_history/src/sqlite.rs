@@ -551,6 +551,16 @@ pub fn list_sessions(
         if has_orphaned_membership { // iws-agent avoid presenting a valid-looking partial project page 2026-12-09-10-13
             return Err(HistoryError::Unavailable); // iws-agent preserve the storage-integrity error contract 2026-12-09-10-13
         } // iws-agent finish shared-membership referential validation 2026-12-09-10-13
+        let has_duplicate_memberships = connection // iws-agent reject duplicate legacy membership identities without materializing rows 2026-12-09-12-35
+            .query_row( // iws-agent compare membership row and exact-identity counts in SQLite 2026-12-09-12-35
+                "SELECT COUNT(*) != COUNT(DISTINCT session_id COLLATE BINARY) FROM agent_project_sessions WHERE project_id = ?1", // iws-agent detect duplicate or null membership identities for this project 2026-12-09-12-35
+                [project.as_str()], // iws-agent inspect only the requested project's memberships 2026-12-09-12-35
+                |row| row.get::<_, bool>(0), // iws-agent decode only the scalar uniqueness result 2026-12-09-12-35
+            ) // iws-agent finish duplicate-membership validation 2026-12-09-12-35
+            .map_err(|_| HistoryError::Unavailable)?; // iws-agent fail closed if uniqueness cannot be verified 2026-12-09-12-35
+        if has_duplicate_memberships { // iws-agent prevent malformed membership sets from appearing valid 2026-12-09-12-35
+            return Err(HistoryError::Unavailable); // iws-agent preserve the established storage-integrity error 2026-12-09-12-35
+        } // iws-agent finish shared-membership uniqueness validation 2026-12-09-12-35
     }
     let sql = if project.is_some() {
         "SELECT session_id, title, created_at_unix_ms, updated_at_unix_ms FROM agent_sessions
@@ -623,6 +633,17 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         let project = SessionId::parse("project-one").unwrap(); // iws-agent use a valid project identifier for the read 2026-12-09-10-13
         assert_eq!(super::list_sessions(&connection, 20, Some(&project)).unwrap_err(), HistoryError::Unavailable); // iws-agent reject the whole page instead of returning a partial membership set 2026-12-09-10-13
     } // iws-agent finish shared-table orphan-membership regression 2026-12-09-10-13
+
+    #[test] // iws-agent reject duplicate identities in legacy shared project reads 2026-12-09-12-35
+    fn shared_project_sessions_reject_duplicate_memberships() { // iws-agent cover malformed legacy tables without uniqueness constraints 2026-12-09-12-35
+        let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate duplicate shared membership data 2026-12-09-12-35
+        connection.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL); CREATE TABLE agent_projects (project_id TEXT PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE agent_project_sessions (session_id TEXT NOT NULL, project_id TEXT NOT NULL);").unwrap(); // iws-agent model a legacy relation that permits duplicate rows 2026-12-09-12-35
+        connection.execute("INSERT INTO agent_sessions VALUES ('session-one', 'One', 1, 1)", []).unwrap(); // iws-agent provide one resolvable session identity 2026-12-09-12-35
+        connection.execute("INSERT INTO agent_projects VALUES ('project-one', 'One')", []).unwrap(); // iws-agent provide the requested project identity 2026-12-09-12-35
+        connection.execute_batch("INSERT INTO agent_project_sessions VALUES ('session-one', 'project-one'), ('session-one', 'project-one');").unwrap(); // iws-agent make duplicate membership rows visible only to the integrity check 2026-12-09-12-35
+        let project = SessionId::parse("project-one").unwrap(); // iws-agent use a valid project identifier for the read 2026-12-09-12-35
+        assert_eq!(super::list_sessions(&connection, 20, Some(&project)).unwrap_err(), HistoryError::Unavailable); // iws-agent reject corrupt storage instead of silently treating duplicates as a valid set 2026-12-09-12-35
+    } // iws-agent finish duplicate legacy-membership regression 2026-12-09-12-35
 
     fn seed_shared_projects(connection: &Connection, count: usize) { // iws-agent prepare bounded and over-limit legacy project collections 2026-12-08-13-16
         connection.execute_batch("BEGIN IMMEDIATE").unwrap(); // iws-agent seed project rows in one deterministic transaction 2026-12-08-13-16
