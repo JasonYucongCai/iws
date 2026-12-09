@@ -561,6 +561,16 @@ pub fn list_sessions(
         if has_duplicate_memberships { // iws-agent prevent malformed membership sets from appearing valid 2026-12-09-12-35
             return Err(HistoryError::Unavailable); // iws-agent preserve the established storage-integrity error 2026-12-09-12-35
         } // iws-agent finish shared-membership uniqueness validation 2026-12-09-12-35
+        let mut membership_statement = connection // iws-agent validate every stored identity before applying the page limit 2026-12-09-13-24
+            .prepare("SELECT session_id FROM agent_project_sessions WHERE project_id = ?1") // iws-agent stream the requested project's complete membership set 2026-12-09-13-24
+            .map_err(unavailable)?; // iws-agent fail closed when the membership query cannot be prepared 2026-12-09-13-24
+        let membership_ids = membership_statement // iws-agent retain only the SQLite row iterator 2026-12-09-13-24
+            .query_map([project.as_str()], |row| row.get::<_, String>(0)) // iws-agent decode one session identity at a time 2026-12-09-13-24
+            .map_err(unavailable)?; // iws-agent preserve database failures as unavailable storage 2026-12-09-13-24
+        for membership_id in membership_ids { // iws-agent include members that fall beyond the requested page 2026-12-09-13-24
+            SessionId::parse(membership_id.map_err(unavailable)?) // iws-agent reuse the shared bounded session-ID contract 2026-12-09-13-24
+                .map_err(|_| HistoryError::Unavailable)?; // iws-agent classify malformed persisted IDs as storage corruption 2026-12-09-13-24
+        } // iws-agent finish streaming membership identity validation 2026-12-09-13-24
     }
     let sql = if project.is_some() {
         "SELECT session_id, title, created_at_unix_ms, updated_at_unix_ms FROM agent_sessions
@@ -644,6 +654,18 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         let project = SessionId::parse("project-one").unwrap(); // iws-agent use a valid project identifier for the read 2026-12-09-12-35
         assert_eq!(super::list_sessions(&connection, 20, Some(&project)).unwrap_err(), HistoryError::Unavailable); // iws-agent reject corrupt storage instead of silently treating duplicates as a valid set 2026-12-09-12-35
     } // iws-agent finish duplicate legacy-membership regression 2026-12-09-12-35
+
+    #[test] // iws-agent reject invalid project membership IDs hidden beyond the page limit 2026-12-09-13-24
+    fn shared_project_sessions_reject_invalid_ids_before_pagination() { // iws-agent preflight all project identities before returning a bounded page 2026-12-09-13-24
+        let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate malformed legacy session identities 2026-12-09-13-24
+        connection.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL);").unwrap(); // iws-agent create a session table that permits path-like text identities 2026-12-09-13-24
+        connection.execute_batch(super::PROJECT_SCHEMA).unwrap(); // iws-agent create project and membership tables with ordinary keys 2026-12-09-13-24
+        connection.execute_batch("INSERT INTO agent_sessions VALUES ('session-new', 'Newest', 2, 2), ('bad/path', 'Older', 1, 1);").unwrap(); // iws-agent place an invalid older identity beyond the one-row page 2026-12-09-13-24
+        connection.execute("INSERT INTO agent_projects VALUES ('project-one', 'One')", []).unwrap(); // iws-agent provide the valid requested project 2026-12-09-13-24
+        connection.execute_batch("INSERT INTO agent_project_sessions VALUES ('session-new', 'project-one'), ('bad/path', 'project-one');").unwrap(); // iws-agent associate both visible and hidden identities with the project 2026-12-09-13-24
+        let project = SessionId::parse("project-one").unwrap(); // iws-agent use a valid project ID for the bounded read 2026-12-09-13-24
+        assert_eq!(super::list_sessions(&connection, 1, Some(&project)).unwrap_err(), HistoryError::Unavailable); // iws-agent reject malformed storage instead of returning a plausible page 2026-12-09-13-24
+    } // iws-agent finish invalid shared-membership identity regression 2026-12-09-13-24
 
     fn seed_shared_projects(connection: &Connection, count: usize) { // iws-agent prepare bounded and over-limit legacy project collections 2026-12-08-13-16
         connection.execute_batch("BEGIN IMMEDIATE").unwrap(); // iws-agent seed project rows in one deterministic transaction 2026-12-08-13-16
