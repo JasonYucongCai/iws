@@ -297,7 +297,19 @@ impl ProjectFiles {
                 |row| row.get::<_, String>(0), // iws-agent decode the persisted project name 2026-12-09-06-34
             ).map_err(unavailable)?; // iws-agent report malformed metadata as unavailable 2026-12-09-06-34
             project_name(&stored_name).map_err(|_| HistoryError::Unavailable)?; // iws-agent apply the shared persisted-name contract before resolving ownership 2026-12-09-06-34
-            let membership_project_id = database.query_row("SELECT project_id FROM agent_project_sessions WHERE session_id = ?1", [id.as_str()], |row| row.get::<_, String>(0)).optional().map_err(unavailable)?; // iws-agent retrieve the owning project ID with the matching session row 2026-12-08-21-27
+            let mut membership_statement = database // iws-agent bound owner lookup to the rows needed to detect ambiguous ownership 2026-12-12-06-10
+                .prepare("SELECT project_id FROM agent_project_sessions WHERE session_id = ?1 LIMIT 2") // iws-agent inspect at most two matching memberships 2026-12-12-06-10
+                .map_err(unavailable)?; // iws-agent fail closed when the owner query cannot be prepared 2026-12-12-06-10
+            let mut memberships = membership_statement // iws-agent stream matching owner rows without materializing the membership set 2026-12-12-06-10
+                .query_map([id.as_str()], |row| row.get::<_, String>(0)) // iws-agent bind the requested session identity as query data 2026-12-12-06-10
+                .map_err(unavailable)?; // iws-agent preserve storage errors while opening the membership query 2026-12-12-06-10
+            let membership_project_id = memberships // iws-agent read the only owner row that can be accepted 2026-12-12-06-10
+                .next() // iws-agent preserve the no-owner result when the query has no rows 2026-12-12-06-10
+                .transpose() // iws-agent convert the optional row result without collecting matches 2026-12-12-06-10
+                .map_err(unavailable)?; // iws-agent classify malformed first-row values as unavailable storage 2026-12-12-06-10
+            if memberships.next().is_some() { // iws-agent detect a duplicate without reading or retaining later rows 2026-12-12-06-10
+                return Err(HistoryError::Unavailable); // iws-agent reject ambiguous ownership even when both rows name one project 2026-12-12-06-10
+            } // iws-agent finish same-file duplicate membership rejection 2026-12-12-06-10
             if let Some(membership_project_id) = membership_project_id { // iws-agent validate every matching membership before returning an owner 2026-12-08-21-27
                 if membership_project_id != project_id.as_str() { // iws-agent reject a session row assigned to a different project 2026-12-08-21-27
                     return Err(HistoryError::Unavailable); // iws-agent preserve the established fail-closed storage behavior 2026-12-08-21-27
@@ -1098,6 +1110,21 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
             HistoryError::Unavailable // iws-agent preserve the established malformed-storage error 2026-12-08-21-27
         ); // iws-agent finish the membership-owner consistency assertion 2026-12-08-21-27
     } // iws-agent finish wrong-project owner discovery regression 2026-12-08-21-27
+
+    #[test] // iws-agent reject duplicate ownership rows in one project file 2026-12-12-06-10
+    fn project_owner_rejects_duplicate_memberships_in_one_file() { // iws-agent prevent owner lookup from silently accepting the first duplicate 2026-12-12-06-10
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate a malformed project-file ownership fixture 2026-12-12-06-10
+        let project_directory = root.path().join("projects"); // iws-agent retain the per-project collection directory 2026-12-12-06-10
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the collection before writing the malformed file 2026-12-12-06-10
+        let destination_path = project_directory.join("project-project-one.db"); // iws-agent use the canonical filename for the stored project ID 2026-12-12-06-10
+        let destination = Connection::open(&destination_path).unwrap(); // iws-agent construct a legacy file whose membership table permits duplicates 2026-12-12-06-10
+        destination.execute_batch("CREATE TABLE agent_projects (project_id TEXT PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE agent_project_sessions (session_id TEXT, project_id TEXT); INSERT INTO agent_projects VALUES ('project-one', 'One'); INSERT INTO agent_project_sessions VALUES ('session-one', 'project-one'), ('session-one', 'project-one');").unwrap(); // iws-agent persist duplicate rows that the normal primary key would prevent 2026-12-12-06-10
+        drop(destination); // iws-agent release the malformed file before production owner discovery 2026-12-12-06-10
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise the production owner lookup path 2026-12-12-06-10
+        let session_id = SessionId::parse("session-one").unwrap(); // iws-agent query ownership for the duplicated identity 2026-12-12-06-10
+
+        assert_eq!(projects.owner(&session_id), Err(HistoryError::Unavailable)); // iws-agent fail closed instead of returning the first duplicate row 2026-12-12-06-10
+    } // iws-agent finish duplicate project-file membership regression 2026-12-12-06-10
 
     #[test] // iws-agent reject project-session reads with a mismatched persisted owner 2026-12-08-22-55
     fn project_sessions_reject_membership_with_wrong_project_id() { // iws-agent prevent corrupt membership from appearing as an empty project result 2026-12-08-22-55
