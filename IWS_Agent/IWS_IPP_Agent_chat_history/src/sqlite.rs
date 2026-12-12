@@ -237,7 +237,19 @@ impl ProjectFiles {
     pub fn rename(&self, id: &SessionId, name: String) -> Result<(), HistoryError> {
         let _existing = self.existing_path(id)?; // iws-agent preserve missing-project errors before acquiring the collection lock 2026-12-08-17-21
         self.with_project_file_collection_lock(|| { // iws-agent serialize project metadata writes with other collection mutations 2026-12-08-17-21
-            rename_project(&open_project(&self.existing_path(id)?, true)?, id, name) // iws-agent revalidate the destination after serialized admission 2026-12-08-17-21
+            let path = self.existing_path(id)?; // iws-agent revalidate the destination after serialized admission 2026-12-12-09-01
+            let mut database = open_project(&path, true)?; // iws-agent update only the canonical project database 2026-12-12-09-01
+            let transaction = database.transaction_with_behavior(TransactionBehavior::Immediate).map_err(unavailable)?; // iws-agent serialize metadata validation with the rename mutation 2026-12-12-09-01
+            let has_exact_project_metadata = transaction.query_row( // iws-agent reject malformed project metadata before changing persisted state 2026-12-12-09-01
+                "SELECT COUNT(*) = 1 AND MIN(project_id COLLATE BINARY) = ?1 COLLATE BINARY FROM agent_projects", // iws-agent require one exact filename-bound project identity 2026-12-12-09-01
+                [id.as_str()], // iws-agent bind the canonical ID as a query value 2026-12-12-09-01
+                |row| row.get::<_, bool>(0), // iws-agent read only the metadata-integrity predicate 2026-12-12-09-01
+            ).map_err(unavailable)?; // iws-agent fail closed when project metadata cannot be checked 2026-12-12-09-01
+            if !has_exact_project_metadata { // iws-agent reject duplicate or filename-mismatched project rows 2026-12-12-09-01
+                return Err(HistoryError::Unavailable); // iws-agent preserve malformed storage without applying a partial rename 2026-12-12-09-01
+            } // iws-agent finish project metadata validation before the update 2026-12-12-09-01
+            rename_project(&transaction, id, name)?; // iws-agent perform the validated rename inside the same transaction 2026-12-12-09-01
+            transaction.commit().map_err(unavailable) // iws-agent commit only after the single-row update succeeds 2026-12-12-09-01
         }) // iws-agent release the shared collection lock after project rename 2026-12-08-17-21
     }
 
@@ -1125,6 +1137,48 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
 
         assert_eq!(projects.owner(&session_id), Err(HistoryError::Unavailable)); // iws-agent fail closed instead of returning the first duplicate row 2026-12-12-06-10
     } // iws-agent finish duplicate project-file membership regression 2026-12-12-06-10
+
+    #[test] // iws-agent reject malformed project metadata before rename mutation 2026-12-12-09-01
+    fn project_rename_rejects_duplicate_metadata_without_mutation() { // iws-agent preserve malformed project files when rename is rejected 2026-12-12-09-01
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate the project-file rename fixture 2026-12-12-09-01
+        let project_directory = root.path().join("projects"); // iws-agent retain the per-project collection directory 2026-12-12-09-01
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the collection before writing the malformed file 2026-12-12-09-01
+        let destination_path = project_directory.join("project-project-one.db"); // iws-agent use the canonical filename for the requested ID 2026-12-12-09-01
+        let destination = Connection::open(&destination_path).unwrap(); // iws-agent construct legacy metadata without the normal primary-key constraint 2026-12-12-09-01
+        destination.execute_batch("CREATE TABLE agent_projects (project_id TEXT, name TEXT NOT NULL); INSERT INTO agent_projects VALUES ('project-one', 'One'), ('project-one', 'Two');").unwrap(); // iws-agent persist duplicate project rows that permit a multi-row rename 2026-12-12-09-01
+        drop(destination); // iws-agent close the malformed database before the production operation 2026-12-12-09-01
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise the production project-file rename path 2026-12-12-09-01
+        let project_id = SessionId::parse("project-one").unwrap(); // iws-agent request the identity encoded by the project filename 2026-12-12-09-01
+
+        let result = projects.rename(&project_id, "Renamed".to_owned()); // iws-agent capture whether malformed metadata was accepted 2026-12-12-09-01
+        let destination = Connection::open(&destination_path).unwrap(); // iws-agent verify the file after the attempted rename 2026-12-12-09-01
+        let names = destination // iws-agent inspect all duplicate rows without assuming a primary key 2026-12-12-09-01
+            .prepare("SELECT name FROM agent_projects ORDER BY rowid") // iws-agent retain row order for the unchanged-state assertion 2026-12-12-09-01
+            .unwrap() // iws-agent require the persisted metadata query to prepare 2026-12-12-09-01
+            .query_map([], |row| row.get::<_, String>(0)) // iws-agent read each malformed metadata name 2026-12-12-09-01
+            .unwrap() // iws-agent require the persisted rows to remain readable 2026-12-12-09-01
+            .collect::<Result<Vec<_>, _>>() // iws-agent collect the two-row test fixture for an exact comparison 2026-12-12-09-01
+            .unwrap(); // iws-agent finish verification of persisted project names 2026-12-12-09-01
+
+        assert_eq!(result, Err(HistoryError::Unavailable)); // iws-agent reject ambiguous metadata before applying the rename 2026-12-12-09-01
+        assert_eq!(names, vec!["One".to_owned(), "Two".to_owned()]); // iws-agent ensure a rejected rename leaves every row unchanged 2026-12-12-09-01
+    } // iws-agent finish malformed project-metadata rename regression 2026-12-12-09-01
+
+    #[test] // iws-agent preserve rename behavior for a valid project file 2026-12-12-09-01
+    fn project_rename_updates_valid_metadata() { // iws-agent confirm validated single-row metadata still commits 2026-12-12-09-01
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate the valid project-file rename fixture 2026-12-12-09-01
+        let project_directory = root.path().join("projects"); // iws-agent retain the per-project collection directory 2026-12-12-09-01
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the collection before project creation 2026-12-12-09-01
+        let projects = ProjectFiles::new(project_directory.clone()); // iws-agent exercise production project creation and rename 2026-12-12-09-01
+        let project = projects.create("One".to_owned()).unwrap(); // iws-agent create valid single-row metadata using the normal schema 2026-12-12-09-01
+
+        projects.rename(&project.project_id, "Renamed".to_owned()).unwrap(); // iws-agent retain successful rename behavior for valid metadata 2026-12-12-09-01
+        let destination_path = project_directory.join(format!("project-{}.db", project.project_id.as_str())); // iws-agent locate the canonical file created for the project 2026-12-12-09-01
+        let destination = Connection::open(&destination_path).unwrap(); // iws-agent inspect the committed project name 2026-12-12-09-01
+        let name = destination.query_row("SELECT name FROM agent_projects", [], |row| row.get::<_, String>(0)).unwrap(); // iws-agent read the sole valid project metadata row 2026-12-12-09-01
+
+        assert_eq!(name, "Renamed"); // iws-agent verify the rename transaction committed the requested name 2026-12-12-09-01
+    } // iws-agent finish valid project-metadata rename regression 2026-12-12-09-01
 
     #[test] // iws-agent reject project-session reads with a mismatched persisted owner 2026-12-08-22-55
     fn project_sessions_reject_membership_with_wrong_project_id() { // iws-agent prevent corrupt membership from appearing as an empty project result 2026-12-08-22-55
