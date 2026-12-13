@@ -632,6 +632,7 @@ pub fn list_sessions(
     rows.map(|row| {
         let (id, title, created_at_unix_ms, updated_at_unix_ms) =
             row.map_err(|_| HistoryError::Unavailable)?;
+        let title = project_name(&title).map_err(|_| HistoryError::Unavailable)?.to_owned(); // iws-agent validate and normalize stored session titles before exposure 2026-12-13-03-26
         Ok(SessionSummary {
             session_id: SessionId::parse(id)?,
             title,
@@ -690,6 +691,26 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         let project = SessionId::parse("project-one").unwrap(); // iws-agent use a valid project ID for the bounded read 2026-12-09-13-24
         assert_eq!(super::list_sessions(&connection, 1, Some(&project)).unwrap_err(), HistoryError::Unavailable); // iws-agent reject malformed storage instead of returning a plausible page 2026-12-09-13-24
     } // iws-agent finish invalid shared-membership identity regression 2026-12-09-13-24
+
+    #[test] // iws-agent reject invalid stored session titles before exposure 2026-12-13-03-26
+    fn shared_session_list_rejects_malformed_persisted_titles() { // iws-agent align persisted session reads with the rename text contract 2026-12-13-03-26
+        let invalid_titles = [" \t ".to_owned(), "Bad\nTitle".to_owned(), "x".repeat(101)]; // iws-agent cover blank, control-bearing, and over-limit stored titles 2026-12-13-03-26
+        for (index, title) in invalid_titles.into_iter().enumerate() { // iws-agent test each malformed persisted label independently 2026-12-13-03-26
+            let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate one malformed title record 2026-12-13-03-26
+            connection.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL);").unwrap(); // iws-agent create the shared session fields used by listing 2026-12-13-03-26
+            connection.execute("INSERT INTO agent_sessions VALUES (?1, ?2, 1, 1)", rusqlite::params![format!("session-{index}"), title]).unwrap(); // iws-agent seed one malformed but structurally readable title 2026-12-13-03-26
+            assert_eq!(super::list_sessions(&connection, 20, None).unwrap_err(), HistoryError::Unavailable); // iws-agent fail closed instead of returning invalid stored text 2026-12-13-03-26
+        } // iws-agent finish malformed persisted-title boundary coverage 2026-12-13-03-26
+    } // iws-agent finish shared session title preflight regression 2026-12-13-03-26
+
+    #[test] // iws-agent normalize valid legacy session-title whitespace before exposure 2026-12-13-03-26
+    fn shared_session_list_normalizes_persisted_titles() { // iws-agent preserve the same normalization used by session rename 2026-12-13-03-26
+        let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate a valid legacy title with surrounding whitespace 2026-12-13-03-26
+        connection.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL);").unwrap(); // iws-agent create the shared session fields used by listing 2026-12-13-03-26
+        connection.execute("INSERT INTO agent_sessions VALUES ('session-one', '  Existing title  ', 1, 1)", []).unwrap(); // iws-agent seed accepted text that the write path would already trim 2026-12-13-03-26
+        let sessions = super::list_sessions(&connection, 20, None).unwrap(); // iws-agent read the bounded summary through the shared public path 2026-12-13-03-26
+        assert_eq!(sessions[0].title, "Existing title"); // iws-agent keep legacy display values consistent with normalized writes 2026-12-13-03-26
+    } // iws-agent finish persisted session-title normalization regression 2026-12-13-03-26
 
     fn seed_shared_projects(connection: &Connection, count: usize) { // iws-agent prepare bounded and over-limit legacy project collections 2026-12-08-13-16
         connection.execute_batch("BEGIN IMMEDIATE").unwrap(); // iws-agent seed project rows in one deterministic transaction 2026-12-08-13-16
