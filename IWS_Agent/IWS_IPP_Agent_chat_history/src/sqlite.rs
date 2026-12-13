@@ -632,6 +632,9 @@ pub fn list_sessions(
     rows.map(|row| {
         let (id, title, created_at_unix_ms, updated_at_unix_ms) =
             row.map_err(|_| HistoryError::Unavailable)?;
+        if updated_at_unix_ms < created_at_unix_ms { // iws-agent reject persisted session summaries whose update predates creation 2026-12-13-14-33
+            return Err(HistoryError::Unavailable); // iws-agent fail closed on backward session timestamps 2026-12-13-14-33
+        } // iws-agent finish persisted session timestamp ordering check 2026-12-13-14-33
         let title = project_name(&title).map_err(|_| HistoryError::Unavailable)?.to_owned(); // iws-agent validate and normalize stored session titles before exposure 2026-12-13-03-26
         Ok(SessionSummary {
             session_id: SessionId::parse(id)?,
@@ -711,6 +714,17 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         let sessions = super::list_sessions(&connection, 20, None).unwrap(); // iws-agent read the bounded summary through the shared public path 2026-12-13-03-26
         assert_eq!(sessions[0].title, "Existing title"); // iws-agent keep legacy display values consistent with normalized writes 2026-12-13-03-26
     } // iws-agent finish persisted session-title normalization regression 2026-12-13-03-26
+
+    #[test] // iws-agent reject persisted session summaries whose update predates creation 2026-12-13-14-33
+    fn shared_session_list_rejects_backward_update_timestamps() { // iws-agent cover the shared session-summary read boundary 2026-12-13-14-33
+        let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate malformed session timestamps from persistent history 2026-12-13-14-33
+        connection.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL);").unwrap(); // iws-agent create a minimal session table for list_sessions 2026-12-13-14-33
+        connection.execute("INSERT INTO agent_sessions VALUES ('session-one', 'Session', 10, 9)", []).unwrap(); // iws-agent seed nonnegative timestamps with an impossible ordering 2026-12-13-14-33
+        assert_eq!(super::list_sessions(&connection, 20, None).unwrap_err(), HistoryError::Unavailable); // iws-agent prevent malformed temporal metadata from reaching SessionSummary 2026-12-13-14-33
+        connection.execute("UPDATE agent_sessions SET updated_at_unix_ms = created_at_unix_ms", []).unwrap(); // iws-agent move the fixture to the inclusive equal-time boundary 2026-12-13-14-33
+        let sessions = super::list_sessions(&connection, 20, None).unwrap(); // iws-agent verify equal creation/update times remain valid 2026-12-13-14-33
+        assert_eq!(sessions[0].created_at_unix_ms, sessions[0].updated_at_unix_ms); // iws-agent preserve the exact allowed timestamp boundary 2026-12-13-14-33
+    } // iws-agent finish timestamp-order regression 2026-12-13-14-33
 
     fn seed_shared_projects(connection: &Connection, count: usize) { // iws-agent prepare bounded and over-limit legacy project collections 2026-12-08-13-16
         connection.execute_batch("BEGIN IMMEDIATE").unwrap(); // iws-agent seed project rows in one deterministic transaction 2026-12-08-13-16
