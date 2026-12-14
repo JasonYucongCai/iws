@@ -487,6 +487,7 @@ pub fn list_projects(connection: &Connection) -> Result<Vec<Project>, HistoryErr
     if projects.len() > PROJECT_LIMIT { // iws-agent reject over-limit legacy collections instead of returning partial data 2026-12-08-13-15
         return Err(HistoryError::Unavailable); // iws-agent fail closed when shared project storage exceeds supported capacity 2026-12-08-13-15
     } // iws-agent finish shared project-list capacity check 2026-12-08-13-15
+    validate_project_file_identities(&projects)?; // iws-agent reject duplicate or case-aliased identities before exposing shared project rows 2026-12-13-19-02
     projects.sort_by(|left, right| left.name.to_ascii_lowercase().cmp(&right.name.to_ascii_lowercase()) // iws-agent compare normalized project names 2026-12-08-13-15
         .then_with(|| left.project_id.as_str().cmp(right.project_id.as_str()))); // iws-agent preserve the established case-insensitive project ordering 2026-12-08-13-15
     Ok(projects) // iws-agent return only the complete bounded shared project collection 2026-12-08-13-15
@@ -741,6 +742,21 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         seed_shared_projects(&connection, 10_001); // iws-agent exceed the supported project collection by one row 2026-12-08-13-16
         assert_eq!(list_projects(&connection).unwrap_err(), HistoryError::Unavailable); // iws-agent fail closed instead of returning an over-limit list 2026-12-08-13-16
     } // iws-agent finish shared project-list boundary regression 2026-12-08-13-16
+
+    #[test] // iws-agent reject duplicate identities in shared project listings 2026-12-13-19-02
+    fn shared_project_list_rejects_duplicate_project_identities() { // iws-agent cover exact duplicates and filesystem case aliases in legacy data 2026-12-13-19-02
+        for [first_id, second_id] in [ // iws-agent exercise both identity collision forms independently 2026-12-13-19-02
+            ["project-one", "project-one"], // iws-agent reproduce an exact duplicate without a legacy uniqueness constraint 2026-12-13-19-02
+            ["project-one", "PROJECT-ONE"], // iws-agent reproduce a case alias that collides on case-insensitive filesystems 2026-12-13-19-02
+        ] { // iws-agent finish the bounded duplicate identity cases 2026-12-13-19-02
+            let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate each malformed shared project collection 2026-12-13-19-02
+            connection.execute_batch("CREATE TABLE agent_projects (project_id TEXT NOT NULL, name TEXT NOT NULL);").unwrap(); // iws-agent model a legacy table without the current primary-key constraint 2026-12-13-19-02
+            for (project_id, name) in [(first_id, "First"), (second_id, "Second")] { // iws-agent persist both conflicting project rows 2026-12-13-19-02
+                connection.execute("INSERT INTO agent_projects VALUES (?1, ?2)", [project_id, name]).unwrap(); // iws-agent bypass validated writes to reproduce malformed persisted state 2026-12-13-19-02
+            } // iws-agent finish seeding one malformed project collection 2026-12-13-19-02
+            assert_eq!(list_projects(&connection).unwrap_err(), HistoryError::Unavailable); // iws-agent prevent duplicate project identities from being exposed 2026-12-13-19-02
+        } // iws-agent finish exact and case-insensitive duplicate regressions 2026-12-13-19-02
+    } // iws-agent finish shared project identity integrity regression 2026-12-13-19-02
 
     #[test] // iws-agent enforce the same inclusive project ceiling for shared-table creation 2026-12-08-13-16
     fn shared_project_create_enforces_collection_limit() { // iws-agent prevent legacy shared tables from exceeding the list ceiling 2026-12-08-13-16
