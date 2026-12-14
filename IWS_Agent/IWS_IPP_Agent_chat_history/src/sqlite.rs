@@ -597,6 +597,9 @@ pub fn list_sessions(
                 .map_err(|_| HistoryError::Unavailable)?; // iws-agent classify malformed persisted IDs as storage corruption 2026-12-09-13-24
         } // iws-agent finish streaming membership identity validation 2026-12-09-13-24
     }
+    if has_invalid_session_timestamps(connection, project)? { // iws-agent preflight the complete requested scope before applying session pagination 2026-12-14-09-00
+        return Err(HistoryError::Unavailable); // iws-agent prevent malformed older timestamps from being hidden by a valid page 2026-12-14-09-00
+    } // iws-agent finish timestamp integrity preflight 2026-12-14-09-00
     let sql = if project.is_some() {
         "SELECT session_id, title, created_at_unix_ms, updated_at_unix_ms FROM agent_sessions
          WHERE session_id IN (SELECT session_id FROM agent_project_sessions WHERE project_id = ?2)
@@ -646,6 +649,26 @@ pub fn list_sessions(
     })
     .collect()
 }
+
+fn has_invalid_session_timestamps( // iws-agent validate every selected session's persisted timestamp contract before pagination 2026-12-14-09-00
+    connection: &Connection, // iws-agent inspect the same session database used for the bounded list 2026-12-14-09-00
+    project: Option<&SessionId>, // iws-agent restrict validation to the requested project's memberships when present 2026-12-14-09-00
+) -> Result<bool, HistoryError> { // iws-agent fail closed when any timestamp cannot form a valid summary 2026-12-14-09-00
+    let result = if let Some(project) = project { // iws-agent use the file/shared membership relation for a project-scoped list 2026-12-14-09-00
+        connection.query_row( // iws-agent test for corruption with a scalar query rather than materializing old sessions 2026-12-14-09-00
+            "SELECT EXISTS(SELECT 1 FROM agent_project_sessions AS membership INNER JOIN agent_sessions AS session ON session.session_id = membership.session_id WHERE membership.project_id = ?1 AND (typeof(session.created_at_unix_ms) != 'integer' OR typeof(session.updated_at_unix_ms) != 'integer' OR session.created_at_unix_ms < 0 OR session.updated_at_unix_ms < session.created_at_unix_ms))", // iws-agent inspect only the requested project memberships for invalid timestamps 2026-12-14-09-00
+            [project.as_str()], // iws-agent bind the requested project without constructing SQL from its ID 2026-12-14-09-00
+            |row| row.get::<_, bool>(0), // iws-agent decode only the invalid-record presence flag 2026-12-14-09-00
+        ) // iws-agent finish the project-scoped scalar query 2026-12-14-09-00
+    } else { // iws-agent validate all rows when the caller requests the global session list 2026-12-14-09-00
+        connection.query_row( // iws-agent test global timestamp integrity without loading a second session page 2026-12-14-09-00
+            "SELECT EXISTS(SELECT 1 FROM agent_sessions AS session WHERE typeof(session.created_at_unix_ms) != 'integer' OR typeof(session.updated_at_unix_ms) != 'integer' OR session.created_at_unix_ms < 0 OR session.updated_at_unix_ms < session.created_at_unix_ms)", // iws-agent detect invalid timestamp representations and impossible ordering in hidden rows 2026-12-14-09-00
+            [], // iws-agent run the global check without a project parameter 2026-12-14-09-00
+            |row| row.get::<_, bool>(0), // iws-agent decode only the invalid-record presence flag 2026-12-14-09-00
+        ) // iws-agent finish the global scalar query 2026-12-14-09-00
+    }; // iws-agent select the integrity check for the requested list scope 2026-12-14-09-00
+    result.map_err(unavailable) // iws-agent report malformed stored timestamps as unavailable history 2026-12-14-09-00
+} // iws-agent finish full-scope timestamp validation 2026-12-14-09-00
 
 fn changed(result: rusqlite::Result<usize>) -> Result<(), HistoryError> {
     match result.map_err(|_| HistoryError::Unavailable)? {
@@ -726,6 +749,34 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         let sessions = super::list_sessions(&connection, 20, None).unwrap(); // iws-agent verify equal creation/update times remain valid 2026-12-13-14-33
         assert_eq!(sessions[0].created_at_unix_ms, sessions[0].updated_at_unix_ms); // iws-agent preserve the exact allowed timestamp boundary 2026-12-13-14-33
     } // iws-agent finish timestamp-order regression 2026-12-13-14-33
+
+    #[test] // iws-agent reject malformed session timestamps hidden beyond a result page 2026-12-14-09-00
+    fn session_lists_reject_hidden_invalid_timestamps() { // iws-agent cover shared and file-backed bounded listing 2026-12-14-09-00
+        let invalid_cases = [ // iws-agent isolate each timestamp-contract violation from the other cases 2026-12-14-09-00
+            ("backward", rusqlite::types::Value::Integer(10), rusqlite::types::Value::Integer(9)), // iws-agent reject update times earlier than creation 2026-12-14-09-00
+            ("negative", rusqlite::types::Value::Integer(-1), rusqlite::types::Value::Integer(-1)), // iws-agent reject timestamps that cannot convert to u64 2026-12-14-09-00
+            ("fractional", rusqlite::types::Value::Real(1.5), rusqlite::types::Value::Real(1.5)), // iws-agent reject non-integer timestamp storage 2026-12-14-09-00
+        ]; // iws-agent finish invalid persisted timestamp cases 2026-12-14-09-00
+        for (case, created_at, updated_at) in &invalid_cases { // iws-agent verify each malformed row is checked beyond the visible page 2026-12-14-09-00
+            let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate one legacy history boundary case 2026-12-14-09-00
+            connection.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL);").unwrap(); // iws-agent create the session schema used by both listing paths 2026-12-14-09-00
+            connection.execute("INSERT INTO agent_sessions VALUES ('session-new', 'Newest', 20, 20)", []).unwrap(); // iws-agent place a valid row at the head of the requested page 2026-12-14-09-00
+            connection.execute("INSERT INTO agent_sessions VALUES (?1, ?2, ?3, ?4)", rusqlite::params![format!("session-{case}"), format!("Older {case}"), created_at.clone(), updated_at.clone()]).unwrap(); // iws-agent seed one malformed row below the valid page item 2026-12-14-09-00
+            assert_eq!(super::list_sessions(&connection, 1, None).unwrap_err(), HistoryError::Unavailable); // iws-agent reject malformed global history instead of returning a plausible page 2026-12-14-09-00
+            let directory = tempfile::tempdir().unwrap(); // iws-agent isolate per-project storage from real history files 2026-12-14-09-00
+            let project_directory = directory.path().join("projects"); // iws-agent create a dedicated project-file collection root 2026-12-14-09-00
+            std::fs::create_dir_all(&project_directory).unwrap(); // iws-agent prepare the temporary collection directory 2026-12-14-09-00
+            let projects = ProjectFiles::new(project_directory); // iws-agent exercise the production file-backed listing adapter 2026-12-14-09-00
+            let project = projects.create("Project".to_owned()).unwrap(); // iws-agent create one valid project without memberships 2026-12-14-09-00
+            let project_file = Connection::open(projects.path(&project.project_id)).unwrap(); // iws-agent open the temporary membership database 2026-12-14-09-00
+            let invalid_session_id = format!("session-{case}"); // iws-agent retain the malformed identity while seeding project membership 2026-12-14-09-00
+            for session_id in ["session-new", invalid_session_id.as_str()] { // iws-agent include the visible row and its malformed older member 2026-12-14-09-00
+                project_file.execute("INSERT INTO agent_project_sessions VALUES (?1, ?2)", rusqlite::params![session_id, project.project_id.as_str()]).unwrap(); // iws-agent bind each session to the generated project identity 2026-12-14-09-00
+            } // iws-agent finish the project membership fixture 2026-12-14-09-00
+            drop(project_file); // iws-agent close the membership database before attaching it for the read 2026-12-14-09-00
+            assert_eq!(projects.sessions(&connection, &project.project_id, 1).unwrap_err(), HistoryError::Unavailable); // iws-agent reject malformed file-backed history before returning its newest page 2026-12-14-09-00
+        } // iws-agent finish shared and per-project timestamp pagination coverage 2026-12-14-09-00
+    } // iws-agent finish timestamp pre-pagination regression 2026-12-14-09-00
 
     fn seed_shared_projects(connection: &Connection, count: usize) { // iws-agent prepare bounded and over-limit legacy project collections 2026-12-08-13-16
         connection.execute_batch("BEGIN IMMEDIATE").unwrap(); // iws-agent seed project rows in one deterministic transaction 2026-12-08-13-16
