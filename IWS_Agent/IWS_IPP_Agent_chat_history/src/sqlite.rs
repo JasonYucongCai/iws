@@ -240,11 +240,7 @@ impl ProjectFiles {
             let path = self.existing_path(id)?; // iws-agent revalidate the destination after serialized admission 2026-12-12-09-01
             let mut database = open_project(&path, true)?; // iws-agent update only the canonical project database 2026-12-12-09-01
             let transaction = database.transaction_with_behavior(TransactionBehavior::Immediate).map_err(unavailable)?; // iws-agent serialize metadata validation with the rename mutation 2026-12-12-09-01
-            let has_exact_project_metadata = transaction.query_row( // iws-agent reject malformed project metadata before changing persisted state 2026-12-12-09-01
-                "SELECT COUNT(*) = 1 AND MIN(project_id COLLATE BINARY) = ?1 COLLATE BINARY FROM agent_projects", // iws-agent require one exact filename-bound project identity 2026-12-12-09-01
-                [id.as_str()], // iws-agent bind the canonical ID as a query value 2026-12-12-09-01
-                |row| row.get::<_, bool>(0), // iws-agent read only the metadata-integrity predicate 2026-12-12-09-01
-            ).map_err(unavailable)?; // iws-agent fail closed when project metadata cannot be checked 2026-12-12-09-01
+            let has_exact_project_metadata = project_metadata_matches_id(&transaction, id)?; // iws-agent reuse exact filename-bound metadata validation before rename 2026-12-14-19-00
             if !has_exact_project_metadata { // iws-agent reject duplicate or filename-mismatched project rows 2026-12-12-09-01
                 return Err(HistoryError::Unavailable); // iws-agent preserve malformed storage without applying a partial rename 2026-12-12-09-01
             } // iws-agent finish project metadata validation before the update 2026-12-12-09-01
@@ -256,7 +252,13 @@ impl ProjectFiles {
     pub fn delete(&self, id: &SessionId) -> Result<(), HistoryError> {
         let _existing = self.existing_path(id)?; // iws-agent preserve missing-project errors before acquiring the collection lock 2026-12-08-17-21
         self.with_project_file_collection_lock(|| { // iws-agent serialize membership removal with project moves and session deletion 2026-12-08-17-21
-            std::fs::remove_file(self.existing_path(id)?).map_err(unavailable) // iws-agent revalidate and remove the project file under the collection lock 2026-12-08-17-21
+            let path = self.existing_path(id)?; // iws-agent revalidate the canonical project file after serialized admission 2026-12-14-19-00
+            let database = open_project(&path, false)?; // iws-agent inspect the file's stored identity before deleting it 2026-12-14-19-00
+            if !project_metadata_matches_id(&database, id)? { // iws-agent preserve project history whose metadata conflicts with its filename 2026-12-14-19-00
+                return Err(HistoryError::Unavailable); // iws-agent fail closed without removing a mismatched project file 2026-12-14-19-00
+            } // iws-agent finish canonical project identity validation before deletion 2026-12-14-19-00
+            drop(database); // iws-agent close SQLite before removing the project file on Windows 2026-12-14-19-00
+            std::fs::remove_file(path).map_err(unavailable) // iws-agent remove only the validated project file 2026-12-14-19-00
         }) // iws-agent release the shared collection lock after project deletion 2026-12-08-17-21
     }
 
@@ -383,6 +385,14 @@ fn validate_project_file_identities(projects: &[Project]) -> Result<(), HistoryE
     } // iws-agent finish bounded identity validation 2026-12-08-18-22
     Ok(()) // iws-agent accept only uniquely representable project paths 2026-12-08-18-22
 } // iws-agent finish project filename identity validation 2026-12-08-18-22
+
+fn project_metadata_matches_id(connection: &Connection, project_id: &SessionId) -> Result<bool, HistoryError> { // iws-agent share the exact single-row identity check for project-file mutations 2026-12-14-19-00
+    connection.query_row( // iws-agent inspect project metadata without materializing rows 2026-12-14-19-00
+        "SELECT COUNT(*) = 1 AND MIN(project_id COLLATE BINARY) = ?1 COLLATE BINARY FROM agent_projects", // iws-agent require one stored project ID to exactly match the canonical filename 2026-12-14-19-00
+        [project_id.as_str()], // iws-agent bind the expected project identity as query data 2026-12-14-19-00
+        |row| row.get::<_, bool>(0), // iws-agent decode only the metadata-integrity predicate 2026-12-14-19-00
+    ).map_err(unavailable) // iws-agent fail closed when project identity cannot be verified 2026-12-14-19-00
+} // iws-agent finish shared project metadata identity validation 2026-12-14-19-00
 
 fn validate_existing_project( // iws-agent share idempotent destination validation between preflight and publication 2026-12-08-18-22
     existing: &Connection, // iws-agent inspect the existing project file without changing it 2026-12-08-18-22
@@ -1239,6 +1249,25 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
 
         assert_eq!(projects.owner(&session_id), Err(HistoryError::Unavailable)); // iws-agent fail closed instead of returning the first duplicate row 2026-12-12-06-10
     } // iws-agent finish duplicate project-file membership regression 2026-12-12-06-10
+
+    #[test] // iws-agent preserve project history when its stored identity disagrees with the filename 2026-12-14-19-00
+    fn project_delete_rejects_mismatched_metadata_without_removing_file() { // iws-agent prevent deletion from discarding a differently identified project database 2026-12-14-19-00
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate a malformed project-file deletion fixture 2026-12-14-19-00
+        let project_directory = root.path().join("projects"); // iws-agent retain the per-project collection path 2026-12-14-19-00
+        std::fs::create_dir(&project_directory).unwrap(); // iws-agent create the project collection before writing its file 2026-12-14-19-00
+        let destination_path = project_directory.join("project-project-one.db"); // iws-agent use the requested project's canonical filename 2026-12-14-19-00
+        let destination = Connection::open(&destination_path).unwrap(); // iws-agent seed persisted metadata that names a different project 2026-12-14-19-00
+        destination.execute_batch("CREATE TABLE agent_projects (project_id TEXT NOT NULL, name TEXT NOT NULL); INSERT INTO agent_projects VALUES ('other-project', 'Other');").unwrap(); // iws-agent model a legacy file whose content conflicts with its filename 2026-12-14-19-00
+        drop(destination); // iws-agent close the malformed database before production deletion 2026-12-14-19-00
+        let projects = ProjectFiles::new(project_directory); // iws-agent exercise the production per-file project store 2026-12-14-19-00
+        let project_id = SessionId::parse("project-one").unwrap(); // iws-agent request deletion by the identity encoded in the filename 2026-12-14-19-00
+
+        assert_eq!(projects.delete(&project_id), Err(HistoryError::Unavailable)); // iws-agent reject deletion when persisted identity cannot be trusted 2026-12-14-19-00
+        assert!(destination_path.is_file()); // iws-agent verify rejected deletion leaves the history file in place 2026-12-14-19-00
+        let destination = Connection::open(&destination_path).unwrap(); // iws-agent inspect persisted state after deletion was rejected 2026-12-14-19-00
+        let stored_project_id = destination.query_row("SELECT project_id FROM agent_projects", [], |row| row.get::<_, String>(0)).unwrap(); // iws-agent verify the mismatched metadata was not rewritten or discarded 2026-12-14-19-00
+        assert_eq!(stored_project_id, "other-project"); // iws-agent preserve the original project identity for recovery 2026-12-14-19-00
+    } // iws-agent finish malformed project-file deletion regression 2026-12-14-19-00
 
     #[test] // iws-agent reject malformed project metadata before rename mutation 2026-12-12-09-01
     fn project_rename_rejects_duplicate_metadata_without_mutation() { // iws-agent preserve malformed project files when rename is rejected 2026-12-12-09-01
