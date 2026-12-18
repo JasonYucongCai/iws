@@ -651,7 +651,7 @@ pub fn list_sessions(
         } // iws-agent finish persisted session timestamp ordering check 2026-12-13-14-33
         let title = project_name(&title).map_err(|_| HistoryError::Unavailable)?.to_owned(); // iws-agent validate and normalize stored session titles before exposure 2026-12-13-03-26
         Ok(SessionSummary {
-            session_id: SessionId::parse(id)?,
+            session_id: SessionId::parse(id).map_err(|_| HistoryError::Unavailable)?, // iws-agent classify malformed stored IDs as unavailable history 2026-12-17-19-01
             title,
             created_at_unix_ms,
             updated_at_unix_ms,
@@ -665,9 +665,9 @@ fn has_invalid_session_summaries( // iws-agent validate persisted summary fields
     project: Option<&SessionId>, // iws-agent restrict validation to the requested project's memberships when present 2026-12-17-17-46
 ) -> Result<bool, HistoryError> { // iws-agent fail closed when stored fields cannot form a valid summary 2026-12-17-17-46
     let sql = if project.is_some() { // iws-agent retain project-membership validation only for project-scoped reads 2026-12-17-17-46
-        "SELECT session.created_at_unix_ms, session.updated_at_unix_ms, session.title FROM agent_sessions AS session WHERE session.session_id IN (SELECT session_id FROM agent_project_sessions WHERE project_id = ?1)" // iws-agent scope all summary checks to the requested project's members 2026-12-17-17-46
+        "SELECT session.session_id, session.created_at_unix_ms, session.updated_at_unix_ms, session.title FROM agent_sessions AS session WHERE session.session_id IN (SELECT session_id FROM agent_project_sessions WHERE project_id = ?1)" // iws-agent validate the complete persisted summary for the requested project 2026-12-17-19-01
     } else { // iws-agent keep global session reads independent of optional project tables 2026-12-17-17-46
-        "SELECT created_at_unix_ms, updated_at_unix_ms, title FROM agent_sessions" // iws-agent preserve the shared-only legacy storage contract 2026-12-17-17-46
+        "SELECT session_id, created_at_unix_ms, updated_at_unix_ms, title FROM agent_sessions" // iws-agent include persisted identity without requiring project tables 2026-12-17-19-01
     }; // iws-agent select the query matching the requested list scope 2026-12-17-17-46
     let mut statement = connection.prepare(sql).map_err(unavailable)?; // iws-agent stream summary rows without materializing another session page 2026-12-17-17-46
     let summaries = match project { // iws-agent bind only the parameter required by the selected query 2026-12-17-17-46
@@ -683,17 +683,21 @@ fn has_invalid_session_summaries( // iws-agent validate persisted summary fields
 } // iws-agent finish persisted session-summary preflight 2026-12-17-17-46
 
 fn is_invalid_persisted_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<bool> { // iws-agent validate stored types and values without allocating a String 2026-12-17-17-46
-    let timestamps_are_valid = match (row.get_ref(0)?, row.get_ref(1)?) { // iws-agent preserve SQLite storage types for both timestamps 2026-12-17-17-46
+    let session_id_is_valid = match row.get_ref(0)? { // iws-agent preserve the stored identity type for borrowed validation 2026-12-17-19-01
+        rusqlite::types::ValueRef::Text(bytes) => std::str::from_utf8(bytes).map(SessionId::is_valid).unwrap_or(false), // iws-agent reuse the bounded ID contract without allocating a String 2026-12-17-19-01
+        _ => false, // iws-agent reject non-text or invalid UTF-8 persisted identities 2026-12-17-19-01
+    }; // iws-agent finish persisted session-ID validation 2026-12-17-19-01
+    let timestamps_are_valid = match (row.get_ref(1)?, row.get_ref(2)?) { // iws-agent preserve SQLite storage types for both timestamps 2026-12-17-19-01
         (rusqlite::types::ValueRef::Integer(created), rusqlite::types::ValueRef::Integer(updated)) => created >= 0 && updated >= created, // iws-agent retain the nonnegative monotonic timestamp contract 2026-12-17-17-46
         _ => false, // iws-agent reject fractional, textual, and null timestamp storage 2026-12-17-17-46
     }; // iws-agent finish persisted timestamp validation 2026-12-17-17-46
-    let title_is_valid = match row.get_ref(2)? { // iws-agent preserve the SQLite title value type 2026-12-17-17-46
+    let title_is_valid = match row.get_ref(3)? { // iws-agent preserve the SQLite title value type 2026-12-17-19-01
         rusqlite::types::ValueRef::Text(bytes) => std::str::from_utf8(bytes) // iws-agent validate borrowed SQLite text without copying large fields 2026-12-17-17-46
             .map(|title| project_name(title).is_ok()) // iws-agent reuse the exact normalized title contract 2026-12-17-17-46
             .unwrap_or(false), // iws-agent reject stored text that is not valid UTF-8 2026-12-17-17-46
         _ => false, // iws-agent reject non-text title storage instead of silently coercing it 2026-12-17-17-46
     }; // iws-agent finish persisted title validation 2026-12-17-17-46
-    Ok(!timestamps_are_valid || !title_is_valid) // iws-agent reject any row that cannot form a valid session summary 2026-12-17-17-46
+    Ok(!session_id_is_valid || !timestamps_are_valid || !title_is_valid) // iws-agent reject any row that cannot form a valid session summary 2026-12-17-19-01
 } // iws-agent finish persisted session-summary row validation 2026-12-17-17-46
 
 fn changed(result: rusqlite::Result<usize>) -> Result<(), HistoryError> {
@@ -829,6 +833,18 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
             assert!(matches!(project_result, Err(HistoryError::Unavailable))); // iws-agent reject malformed project history before returning its newest page 2026-12-17-17-46
         } // iws-agent finish the title-integrity pagination cases 2026-12-17-17-46
     } // iws-agent finish hidden persisted-title regression 2026-12-17-17-46
+
+    #[test] // iws-agent reject malformed persisted session IDs before bounded listing 2026-12-17-19-01
+    fn shared_session_list_rejects_malformed_persisted_ids() { // iws-agent check hidden IDs and persisted-error classification 2026-12-17-19-01
+        for (case, invalid_updated_at) in [("hidden", 10), ("visible", 30)] { // iws-agent put invalid identity on either side of the one-row page 2026-12-17-19-01
+            let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate malformed legacy session identity 2026-12-17-19-01
+            connection.execute_batch("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL);").unwrap(); // iws-agent create the shared session schema used by listing 2026-12-17-19-01
+            connection.execute("INSERT INTO agent_sessions VALUES ('session-new', 'Newest', 20, 20)", []).unwrap(); // iws-agent seed one valid page result 2026-12-17-19-01
+            connection.execute("INSERT INTO agent_sessions VALUES ('bad/path', 'Invalid ID', ?1, ?1)", [invalid_updated_at]).unwrap(); // iws-agent persist a path-bearing ID as malformed legacy state 2026-12-17-19-01
+            let result = super::list_sessions(&connection, 1, None); // iws-agent exercise the global list with the invalid identity hidden or selected 2026-12-17-19-01
+            assert_eq!(result.unwrap_err(), HistoryError::Unavailable, "{case} persisted ID"); // iws-agent classify malformed stored identity as unavailable 2026-12-17-19-01
+        } // iws-agent finish hidden and visible persisted-ID cases 2026-12-17-19-01
+    } // iws-agent finish malformed persisted session-ID regression 2026-12-17-19-01
 
     fn seed_shared_projects(connection: &Connection, count: usize) { // iws-agent prepare bounded and over-limit legacy project collections 2026-12-08-13-16
         connection.execute_batch("BEGIN IMMEDIATE").unwrap(); // iws-agent seed project rows in one deterministic transaction 2026-12-08-13-16

@@ -30,14 +30,15 @@ impl<'de> Deserialize<'de> for SessionId {
 }
 
 impl SessionId {
+    pub(crate) fn is_valid(value: &str) -> bool { // iws-agent share the bounded session-ID contract with persisted-row checks 2026-12-17-19-01
+        !value.is_empty() // iws-agent reject empty session identities without allocating 2026-12-17-19-01
+            && value.len() <= MAX_SESSION_ID_BYTES // iws-agent preserve the UTF-8 byte limit used by parsing 2026-12-17-19-01
+            && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) // iws-agent accept only path-safe ASCII identity bytes 2026-12-17-19-01
+    } // iws-agent finish shared session-ID validation 2026-12-17-19-01
+
     pub fn parse(value: impl Into<String>) -> Result<Self, HistoryError> {
         let value = value.into();
-        if value.is_empty()
-            || value.len() > MAX_SESSION_ID_BYTES
-            || !value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
+        if !Self::is_valid(&value) { // iws-agent keep construction aligned with persisted session-ID validation 2026-12-17-19-01
             return Err(HistoryError::InvalidSessionId);
         }
         Ok(Self(value))
