@@ -142,6 +142,13 @@ impl AutomationStore {
                     "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'automation_state' AND type = 'table')", [], |row| row.get(0),
                 ).map_err(storage_error)?;
                 let records = if has_sqlite_source {
+                    let has_duplicate_snapshot: bool = transaction.query_row( // iws-agent reject ambiguous legacy snapshot identities before reading data 2026-12-19-09-01
+                        "SELECT EXISTS(SELECT 1 FROM automation_state WHERE singleton = 1 LIMIT 1 OFFSET 1)", // iws-agent stop after detecting a second singleton row 2026-12-19-09-01
+                        [], |row| row.get(0), // iws-agent read only the scalar ambiguity result 2026-12-19-09-01
+                    ).map_err(storage_error)?; // iws-agent preserve explicit storage failures during snapshot preflight 2026-12-19-09-01
+                    if has_duplicate_snapshot { // iws-agent block lossy migration from duplicate snapshot rows 2026-12-19-09-01
+                        return Err(AutomationError::Unavailable); // iws-agent fail before selecting or publishing either ambiguous snapshot 2026-12-19-09-01
+                    } // iws-agent finish duplicate snapshot rejection 2026-12-19-09-01
                     let source_size: Option<i64> = transaction.query_row( // iws-agent inspect persisted byte length before reading the snapshot BLOB 2026-12-06-02-48
                         "SELECT length(records_json) FROM automation_state WHERE singleton = 1", [], |row| row.get(0), // iws-agent request only SQLite's stored length metadata 2026-12-06-02-48
                     ).optional().map_err(storage_error)?; // iws-agent preserve missing-row fallback while surfacing malformed storage 2026-12-06-02-48
@@ -1692,6 +1699,29 @@ mod tests {
         let migrated = AutomationStore::open_sqlite(database_path, legacy_path).await.unwrap(); // iws-agent exercise the missing-row legacy fallback 2026-12-06-02-48
         assert_eq!(migrated.list().await.unwrap()[0].id, record.id); // iws-agent preserve the legacy record when no SQLite snapshot exists 2026-12-06-02-48
     } // iws-agent finish absent-snapshot fallback regression 2026-12-06-02-48
+
+    #[tokio::test] // iws-agent reject ambiguous legacy snapshot rows before migration 2026-12-19-09-01
+    async fn sqlite_automation_migration_rejects_duplicate_singleton_rows() { // iws-agent prevent silent loss from duplicate legacy snapshot identities 2026-12-19-09-01
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the ambiguous source and migration destinations 2026-12-19-09-01
+        let database_path = directory.path().join("projects_and_automations.db"); // iws-agent select the legacy SQLite snapshot 2026-12-19-09-01
+        let legacy_path = directory.path().join("automations.json"); // iws-agent provide the normal legacy fallback path 2026-12-19-09-01
+        let first = stored_test_automation("sqlite-first".into()); // iws-agent identify the first row that must not be chosen arbitrarily 2026-12-19-09-01
+        let second = stored_test_automation("sqlite-second".into()); // iws-agent identify the second row that must not be silently discarded 2026-12-19-09-01
+        let first_bytes = automation_bytes(std::slice::from_ref(&first)).unwrap(); // iws-agent serialize a valid first snapshot row 2026-12-19-09-01
+        let second_bytes = automation_bytes(std::slice::from_ref(&second)).unwrap(); // iws-agent serialize a distinct valid second snapshot row 2026-12-19-09-01
+        let shared = Connection::open(&database_path).unwrap(); // iws-agent create a malformed legacy source without a uniqueness constraint 2026-12-19-09-01
+        shared.execute_batch("CREATE TABLE automation_state (singleton INTEGER, records_json BLOB NOT NULL);").unwrap(); // iws-agent allow duplicate singleton identities in the regression fixture 2026-12-19-09-01
+        shared.execute("INSERT INTO automation_state VALUES (1, ?1)", [first_bytes]).unwrap(); // iws-agent persist the first duplicate snapshot row 2026-12-19-09-01
+        shared.execute("INSERT INTO automation_state VALUES (1, ?1)", [second_bytes]).unwrap(); // iws-agent persist a second row with the same singleton identity 2026-12-19-09-01
+        drop(shared); // iws-agent close the legacy source before migration 2026-12-19-09-01
+
+        let result = AutomationStore::open_sqlite(database_path, legacy_path).await; // iws-agent exercise the production snapshot migration 2026-12-19-09-01
+        assert!(matches!(result, Err(AutomationError::Unavailable))); // iws-agent require ambiguous persisted state to fail closed 2026-12-19-09-01
+        for id in ["sqlite-first", "sqlite-second"] { // iws-agent check neither ambiguous row was partially published 2026-12-19-09-01
+            let path = automation_path(directory.path(), id).unwrap(); // iws-agent resolve each expected migration destination 2026-12-19-09-01
+            assert!(!path.exists()); // iws-agent preserve atomic rejection before file publication 2026-12-19-09-01
+        } // iws-agent finish ambiguous migration non-publication checks 2026-12-19-09-01
+    } // iws-agent finish duplicate singleton migration regression 2026-12-19-09-01
 
     #[tokio::test]
     async fn saves_edits_and_removes_saved_tasks_across_reopen() {
