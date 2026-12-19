@@ -557,29 +557,40 @@ fn rename_project_with_valid_name( // iws-agent share identity-checked rename lo
     id: &SessionId, // iws-agent bind the one project identity selected by the caller 2026-12-18-12-50
     name: &str, // iws-agent receive a name already validated by the relevant public path 2026-12-18-12-50
 ) -> Result<(), HistoryError> { // iws-agent return only after a unique identity has been updated 2026-12-18-12-50
-    let (identity_count, exact_identity) = connection.query_row( // iws-agent detect missing, duplicate, and case-aliased legacy project IDs 2026-12-18-12-50
-        "SELECT COUNT(*), COALESCE(MIN(project_id COLLATE BINARY) = ?1 COLLATE BINARY, FALSE) FROM agent_projects WHERE project_id = ?1 COLLATE NOCASE", // iws-agent require one exact ID with no ASCII-case alias 2026-12-18-12-50
-        [id.as_str()], // iws-agent bind the requested ID without changing persisted identity 2026-12-18-12-50
-        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)), // iws-agent keep the legacy-identity check scalar 2026-12-18-12-50
-    ).map_err(unavailable)?; // iws-agent fail closed when project identity cannot be checked 2026-12-18-12-50
-    if identity_count == 0 { // iws-agent preserve the existing outcome for a missing shared project 2026-12-18-12-50
-        return Err(HistoryError::SessionNotFound); // iws-agent distinguish absence from malformed persisted identity 2026-12-18-12-50
-    } // iws-agent finish missing-project handling 2026-12-18-12-50
-    if identity_count != 1 || !exact_identity { // iws-agent refuse to mutate ambiguous shared project records 2026-12-18-12-50
-        return Err(HistoryError::Unavailable); // iws-agent preserve malformed legacy rows for recovery 2026-12-18-12-50
-    } // iws-agent finish exact shared-project identity validation 2026-12-18-12-50
-    changed(connection.execute( // iws-agent retain the existing changed-row error mapping 2026-12-18-12-50
-        "UPDATE agent_projects SET name = ?2 WHERE project_id = ?1", // iws-agent update only the unique requested shared project 2026-12-18-12-50
-        params![id.as_str(), name], // iws-agent pass the validated label and bounded identity as parameters 2026-12-18-12-50
-    )) // iws-agent surface update errors without committing a partial rename 2026-12-18-12-50
+    validate_unique_project_identity(connection, id)?; // iws-agent share the exact-ID and alias guard with every project mutation 2026-12-19-05-10
+    changed(connection.execute( // iws-agent retain the existing changed-row error mapping 2026-12-19-05-10
+        "UPDATE agent_projects SET name = ?2 WHERE project_id = ?1", // iws-agent update only the unique requested project 2026-12-19-05-10
+        params![id.as_str(), name], // iws-agent pass the validated label and bounded identity as parameters 2026-12-19-05-10
+    )) // iws-agent surface update errors without committing a partial rename 2026-12-19-05-10
 } // iws-agent finish shared and file-backed project rename validation 2026-12-18-12-50
 
-pub fn delete_project(connection: &Connection, id: &SessionId) -> Result<(), HistoryError> {
-    changed(connection.execute(
-        "DELETE FROM agent_projects WHERE project_id = ?1",
-        [id.as_str()],
-    ))
-}
+fn validate_unique_project_identity( // iws-agent centralize fail-closed checks for ambiguous persisted project IDs 2026-12-19-05-10
+    connection: &Connection, // iws-agent check either shared storage or a caller-owned project transaction 2026-12-19-05-10
+    id: &SessionId, // iws-agent validate the exact requested project identity 2026-12-19-05-10
+) -> Result<(), HistoryError> { // iws-agent distinguish absent projects from malformed identity state 2026-12-19-05-10
+    let (identity_count, exact_identity) = connection.query_row( // iws-agent detect missing, duplicate, and case-aliased project IDs before mutation 2026-12-19-05-10
+        "SELECT COUNT(*), COALESCE(MIN(project_id COLLATE BINARY) = ?1 COLLATE BINARY, FALSE) FROM agent_projects WHERE project_id = ?1 COLLATE NOCASE", // iws-agent require one exact ID with no ASCII-case alias 2026-12-19-05-10
+        [id.as_str()], // iws-agent bind the requested ID without changing persisted identity 2026-12-19-05-10
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)), // iws-agent keep the identity check scalar and allocation-free 2026-12-19-05-10
+    ).map_err(unavailable)?; // iws-agent fail closed when project identity cannot be checked 2026-12-19-05-10
+    if identity_count == 0 { // iws-agent preserve the existing outcome for a missing project 2026-12-19-05-10
+        return Err(HistoryError::SessionNotFound); // iws-agent distinguish absence from malformed persisted identity 2026-12-19-05-10
+    } // iws-agent finish missing-project handling 2026-12-19-05-10
+    if identity_count != 1 || !exact_identity { // iws-agent refuse to mutate ambiguous shared project records 2026-12-19-05-10
+        return Err(HistoryError::Unavailable); // iws-agent preserve malformed legacy rows for recovery 2026-12-19-05-10
+    } // iws-agent finish exact project identity validation 2026-12-19-05-10
+    Ok(()) // iws-agent permit mutation only when the persisted identity is unique and exact 2026-12-19-05-10
+} // iws-agent finish shared project identity preflight 2026-12-19-05-10
+
+pub fn delete_project(connection: &Connection, id: &SessionId) -> Result<(), HistoryError> { // iws-agent reject ambiguous shared identities before destructive deletion 2026-12-19-05-10
+    let transaction = connection.unchecked_transaction().map_err(unavailable)?; // iws-agent keep identity validation and deletion atomic 2026-12-19-05-10
+    validate_unique_project_identity(&transaction, id)?; // iws-agent preserve malformed shared project rows before deletion 2026-12-19-05-10
+    changed(transaction.execute( // iws-agent delete only the verified project row 2026-12-19-05-10
+        "DELETE FROM agent_projects WHERE project_id = ?1", // iws-agent match only the exact persisted ID already validated above 2026-12-19-05-10
+        [id.as_str()], // iws-agent bind the validated project ID as a SQL parameter 2026-12-19-05-10
+    ))?; // iws-agent preserve the not-found outcome if no row was deleted 2026-12-19-05-10
+    transaction.commit().map_err(unavailable) // iws-agent publish deletion only after unique identity validation 2026-12-19-05-10
+} // iws-agent finish transaction-bound shared project deletion 2026-12-19-05-10
 
 pub fn list_sessions(
     connection: &Connection,
@@ -770,6 +781,41 @@ mod tests { // iws-agent isolate project directory scan regressions 2026-12-08-1
         let missing_id = SessionId::parse("missing-project").unwrap(); // iws-agent address an absent but valid project identity 2026-12-18-10-56
         assert_eq!(super::rename_project(&connection, &missing_id, "Missing".to_owned()), Err(HistoryError::SessionNotFound)); // iws-agent preserve the existing not-found outcome 2026-12-18-10-56
     } // iws-agent finish shared-project rename compatibility regression 2026-12-18-10-56
+
+    #[test] // iws-agent reject shared-project deletion when the legacy ID is duplicated 2026-12-19-05-02
+    fn shared_project_delete_rejects_duplicate_ids_without_mutation() { // iws-agent preserve every row when deletion identity is ambiguous 2026-12-19-05-02
+        let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate a malformed shared project collection 2026-12-19-05-02
+        connection.execute_batch("CREATE TABLE agent_projects (project_id TEXT, name TEXT NOT NULL); INSERT INTO agent_projects VALUES ('project-one', 'One'), ('project-one', 'Duplicate');").unwrap(); // iws-agent model a legacy table without an identity constraint 2026-12-19-05-02
+        let project_id = SessionId::parse("project-one").unwrap(); // iws-agent address the duplicated project identity 2026-12-19-05-02
+        let result = super::delete_project(&connection, &project_id); // iws-agent exercise shared-table deletion against duplicate rows 2026-12-19-05-02
+        let mut statement = connection.prepare("SELECT name FROM agent_projects ORDER BY rowid").unwrap(); // iws-agent inspect rows without assuming a primary key 2026-12-19-05-02
+        let names = statement.query_map([], |row| row.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap(); // iws-agent verify both original records remain available 2026-12-19-05-02
+        assert_eq!(result, Err(HistoryError::Unavailable)); // iws-agent fail closed instead of deleting ambiguous project records 2026-12-19-05-02
+        assert_eq!(names, vec!["One".to_owned(), "Duplicate".to_owned()]); // iws-agent preserve every malformed row for recovery 2026-12-19-05-02
+    } // iws-agent finish duplicate shared-project deletion regression 2026-12-19-05-02
+
+    #[test] // iws-agent reject shared-project deletion when the legacy ID has a case alias 2026-12-19-05-02
+    fn shared_project_delete_rejects_case_alias_without_mutation() { // iws-agent preserve case-aliased project rows for recovery 2026-12-19-05-02
+        let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate a malformed case-aliased project collection 2026-12-19-05-02
+        connection.execute_batch("CREATE TABLE agent_projects (project_id TEXT, name TEXT NOT NULL); INSERT INTO agent_projects VALUES ('project-one', 'One'), ('PROJECT-ONE', 'Alias');").unwrap(); // iws-agent model IDs that collide under the existing ASCII identity rule 2026-12-19-05-02
+        let project_id = SessionId::parse("project-one").unwrap(); // iws-agent address one spelling of the ambiguous project identity 2026-12-19-05-02
+        let result = super::delete_project(&connection, &project_id); // iws-agent exercise shared-table deletion against a case alias 2026-12-19-05-02
+        let mut statement = connection.prepare("SELECT project_id, name FROM agent_projects ORDER BY rowid").unwrap(); // iws-agent inspect IDs and names without assuming a primary key 2026-12-19-05-02
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).unwrap().collect::<Result<Vec<_>, _>>().unwrap(); // iws-agent verify neither binary identity was changed or removed 2026-12-19-05-02
+        assert_eq!(result, Err(HistoryError::Unavailable)); // iws-agent reject a delete whose target aliases another project 2026-12-19-05-02
+        assert_eq!(rows, vec![("project-one".to_owned(), "One".to_owned()), ("PROJECT-ONE".to_owned(), "Alias".to_owned())]); // iws-agent preserve both distinct stored rows exactly 2026-12-19-05-02
+    } // iws-agent finish case-aliased shared-project deletion regression 2026-12-19-05-02
+
+    #[test] // iws-agent preserve normal shared-project deletion and missing-project outcomes 2026-12-19-05-02
+    fn shared_project_delete_preserves_unique_and_missing_outcomes() { // iws-agent keep valid deletion behavior while distinguishing absence 2026-12-19-05-02
+        let connection = Connection::open_in_memory().unwrap(); // iws-agent isolate valid shared-project deletion behavior 2026-12-19-05-02
+        connection.execute_batch("CREATE TABLE agent_projects (project_id TEXT PRIMARY KEY, name TEXT NOT NULL); INSERT INTO agent_projects VALUES ('project-one', 'One');").unwrap(); // iws-agent create one valid project with a unique identity 2026-12-19-05-02
+        let project_id = SessionId::parse("project-one").unwrap(); // iws-agent address the valid project for deletion 2026-12-19-05-02
+        super::delete_project(&connection, &project_id).unwrap(); // iws-agent retain successful deletion of one valid project 2026-12-19-05-02
+        let remaining = connection.query_row("SELECT COUNT(*) FROM agent_projects", [], |row| row.get::<_, i64>(0)).unwrap(); // iws-agent confirm the valid row was removed 2026-12-19-05-02
+        assert_eq!(remaining, 0); // iws-agent preserve the established successful-delete result 2026-12-19-05-02
+        assert_eq!(super::delete_project(&connection, &project_id), Err(HistoryError::SessionNotFound)); // iws-agent preserve the existing not-found result for repeated deletion 2026-12-19-05-02
+    } // iws-agent finish shared-project deletion compatibility regression 2026-12-19-05-02
 
     #[test] // iws-agent reject shared project pages that would hide orphan memberships 2026-12-09-10-13
     fn shared_project_sessions_reject_orphan_memberships() { // iws-agent cover the legacy shared-table read path 2026-12-09-10-13
