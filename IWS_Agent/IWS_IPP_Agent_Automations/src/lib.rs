@@ -139,7 +139,7 @@ impl AutomationStore {
             ).map_err(storage_error)?;
             if !initialized {
                 let has_sqlite_source: bool = transaction.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'automation_state' AND type = 'table')", [], |row| row.get(0),
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name COLLATE NOCASE = 'automation_state')", [], |row| row.get(0), // iws-agent match SQLite's case-insensitive table identifiers during snapshot discovery 2026-12-20-09-23
                 ).map_err(storage_error)?;
                 let records = if has_sqlite_source {
                     let has_invalid_snapshot: bool = transaction.query_row( // iws-agent reject malformed legacy snapshot row identities 2026-12-19-19-03
@@ -1750,6 +1750,27 @@ mod tests {
             } // iws-agent finish noncanonical snapshot non-publication checks 2026-12-19-19-03
         } // iws-agent finish numeric and null malformed-key cases 2026-12-19-19-03
     } // iws-agent finish noncanonical snapshot identity regression 2026-12-19-19-03
+
+        #[tokio::test] // iws-agent cover case-insensitive shared snapshot discovery 2026-12-20-09-23
+        async fn sqlite_automation_migration_uses_mixed_case_snapshot_table() { // iws-agent prevent fallback from hiding mixed-case SQLite snapshots 2026-12-20-09-23
+            let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the shared source and migration destinations 2026-12-20-09-23
+            let database_path = directory.path().join("projects_and_automations.db"); // iws-agent select the legacy SQLite database 2026-12-20-09-23
+            let legacy_path = directory.path().join("automations.json"); // iws-agent provide a competing legacy snapshot 2026-12-20-09-23
+            let snapshot = stored_test_automation("sqlite-snapshot".into()); // iws-agent identify the record that must win 2026-12-20-09-23
+            let fallback = stored_test_automation("legacy-fallback".into()); // iws-agent identify the record that must not mask SQLite data 2026-12-20-09-23
+            let snapshot_bytes = automation_bytes(std::slice::from_ref(&snapshot)).unwrap(); // iws-agent serialize the shared SQLite snapshot 2026-12-20-09-23
+            let fallback_bytes = automation_bytes(std::slice::from_ref(&fallback)).unwrap(); // iws-agent serialize valid legacy fallback data 2026-12-20-09-23
+            std::fs::write(&legacy_path, fallback_bytes).unwrap(); // iws-agent make case-sensitive fallback behavior observable 2026-12-20-09-23
+            let shared = Connection::open(&database_path).unwrap(); // iws-agent create a temporary legacy source database 2026-12-20-09-23
+            shared.execute_batch("CREATE TABLE AUTOMATION_STATE (singleton INTEGER, records_json BLOB NOT NULL);").unwrap(); // iws-agent use a valid mixed-case SQLite table identifier 2026-12-20-09-23
+            shared.execute("INSERT INTO AUTOMATION_STATE VALUES (1, ?1)", [snapshot_bytes]).unwrap(); // iws-agent store data under the mixed-case table name 2026-12-20-09-23
+            drop(shared); // iws-agent close the snapshot before production migration 2026-12-20-09-23
+            let migrated = AutomationStore::open_sqlite(database_path, legacy_path).await.unwrap(); // iws-agent exercise the production snapshot migration 2026-12-20-09-23
+            let records = migrated.list().await.unwrap(); // iws-agent inspect the published migration result 2026-12-20-09-23
+            assert_eq!(records.len(), 1); // iws-agent ensure one selected source was migrated 2026-12-20-09-23
+            assert_eq!(records[0].id, snapshot.id); // iws-agent require the SQLite snapshot instead of fallback data 2026-12-20-09-23
+            assert!(!automation_path(directory.path(), &fallback.id).unwrap().exists()); // iws-agent ensure the competing fallback record was not published 2026-12-20-09-23
+        } // iws-agent finish mixed-case snapshot migration regression 2026-12-20-09-23
 
     #[tokio::test]
     async fn saves_edits_and_removes_saved_tasks_across_reopen() {
