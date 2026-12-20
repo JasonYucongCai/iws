@@ -142,13 +142,13 @@ impl AutomationStore {
                     "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'automation_state' AND type = 'table')", [], |row| row.get(0),
                 ).map_err(storage_error)?;
                 let records = if has_sqlite_source {
-                    let has_duplicate_snapshot: bool = transaction.query_row( // iws-agent reject ambiguous legacy snapshot identities before reading data 2026-12-19-09-01
-                        "SELECT EXISTS(SELECT 1 FROM automation_state WHERE singleton = 1 LIMIT 1 OFFSET 1)", // iws-agent stop after detecting a second singleton row 2026-12-19-09-01
-                        [], |row| row.get(0), // iws-agent read only the scalar ambiguity result 2026-12-19-09-01
-                    ).map_err(storage_error)?; // iws-agent preserve explicit storage failures during snapshot preflight 2026-12-19-09-01
-                    if has_duplicate_snapshot { // iws-agent block lossy migration from duplicate snapshot rows 2026-12-19-09-01
-                        return Err(AutomationError::Unavailable); // iws-agent fail before selecting or publishing either ambiguous snapshot 2026-12-19-09-01
-                    } // iws-agent finish duplicate snapshot rejection 2026-12-19-09-01
+                    let has_invalid_snapshot: bool = transaction.query_row( // iws-agent reject malformed legacy snapshot row identities 2026-12-19-19-03
+                        "SELECT EXISTS(SELECT 1 FROM automation_state WHERE singleton IS NULL OR singleton != 1) OR EXISTS(SELECT 1 FROM automation_state WHERE singleton = 1 LIMIT 1 OFFSET 1)", // iws-agent detect unknown keys and duplicate canonical rows 2026-12-19-19-03
+                        [], |row| row.get(0), // iws-agent read only the scalar snapshot-integrity result 2026-12-19-19-03
+                    ).map_err(storage_error)?; // iws-agent preserve explicit storage failures during snapshot preflight 2026-12-19-19-03
+                    if has_invalid_snapshot { // iws-agent block lossy migration from malformed snapshot identities 2026-12-19-19-03
+                        return Err(AutomationError::Unavailable); // iws-agent fail before selecting or publishing malformed snapshots 2026-12-19-19-03
+                    } // iws-agent finish malformed snapshot rejection 2026-12-19-19-03
                     let source_size: Option<i64> = transaction.query_row( // iws-agent inspect persisted byte length before reading the snapshot BLOB 2026-12-06-02-48
                         "SELECT length(records_json) FROM automation_state WHERE singleton = 1", [], |row| row.get(0), // iws-agent request only SQLite's stored length metadata 2026-12-06-02-48
                     ).optional().map_err(storage_error)?; // iws-agent preserve missing-row fallback while surfacing malformed storage 2026-12-06-02-48
@@ -1722,6 +1722,34 @@ mod tests {
             assert!(!path.exists()); // iws-agent preserve atomic rejection before file publication 2026-12-19-09-01
         } // iws-agent finish ambiguous migration non-publication checks 2026-12-19-09-01
     } // iws-agent finish duplicate singleton migration regression 2026-12-19-09-01
+
+    #[tokio::test] // iws-agent verify migration rejects noncanonical snapshot identities 2026-12-19-19-02
+    async fn sqlite_automation_migration_rejects_noncanonical_snapshot_keys() { // iws-agent prevent malformed rows from triggering legacy fallback 2026-12-19-19-02
+        for (insert_sql, record_id) in [ // iws-agent cover noncanonical numeric and null snapshot keys 2026-12-19-19-03
+            ("INSERT INTO automation_state VALUES (2, ?1)", "sqlite-invalid-key"), // iws-agent test an unexpected stored snapshot identity 2026-12-19-19-03
+            ("INSERT INTO automation_state VALUES (NULL, ?1)", "sqlite-null-key"), // iws-agent test a null snapshot identity 2026-12-19-19-03
+        ] { // iws-agent isolate each malformed source row 2026-12-19-19-03
+            let directory = tempfile::tempdir().unwrap(); // iws-agent isolate malformed source and migration destinations 2026-12-19-19-03
+            let database_path = directory.path().join("projects_and_automations.db"); // iws-agent select the legacy SQLite snapshot 2026-12-19-19-03
+            let legacy_path = directory.path().join("automations.json"); // iws-agent provide the normal legacy fallback path 2026-12-19-19-03
+            let snapshot = stored_test_automation(record_id.into()); // iws-agent identify the noncanonical SQLite record 2026-12-19-19-03
+            let fallback = stored_test_automation("sqlite-fallback".into()); // iws-agent distinguish fallback data from the malformed snapshot 2026-12-19-19-03
+            let snapshot_bytes = automation_bytes(std::slice::from_ref(&snapshot)).unwrap(); // iws-agent serialize the invalid-key snapshot row 2026-12-19-19-03
+            let fallback_bytes = automation_bytes(std::slice::from_ref(&fallback)).unwrap(); // iws-agent serialize valid legacy fallback data 2026-12-19-19-03
+            std::fs::write(&legacy_path, fallback_bytes).unwrap(); // iws-agent make silent fallback observable 2026-12-19-19-03
+            let shared = Connection::open(&database_path).unwrap(); // iws-agent create an isolated legacy snapshot source 2026-12-19-19-03
+            shared.execute_batch("CREATE TABLE automation_state (singleton INTEGER, records_json BLOB NOT NULL);").unwrap(); // iws-agent permit malformed snapshot identities in the fixture 2026-12-19-19-03
+            shared.execute(insert_sql, [snapshot_bytes]).unwrap(); // iws-agent persist data under a noncanonical snapshot key 2026-12-19-19-03
+            drop(shared); // iws-agent close the source before migration 2026-12-19-19-03
+
+            let result = AutomationStore::open_sqlite(database_path, legacy_path).await; // iws-agent exercise the production snapshot migration 2026-12-19-19-03
+            assert!(matches!(result, Err(AutomationError::Unavailable))); // iws-agent reject malformed persisted state instead of using fallback 2026-12-19-19-03
+            for id in [record_id, "sqlite-fallback"] { // iws-agent verify no source or fallback record was partially published 2026-12-19-19-03
+                let path = automation_path(directory.path(), id).unwrap(); // iws-agent resolve each expected migration destination 2026-12-19-19-03
+                assert!(!path.exists()); // iws-agent require rejection before migration file publication 2026-12-19-19-03
+            } // iws-agent finish noncanonical snapshot non-publication checks 2026-12-19-19-03
+        } // iws-agent finish numeric and null malformed-key cases 2026-12-19-19-03
+    } // iws-agent finish noncanonical snapshot identity regression 2026-12-19-19-03
 
     #[tokio::test]
     async fn saves_edits_and_removes_saved_tasks_across_reopen() {
