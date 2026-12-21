@@ -656,6 +656,12 @@ fn read_automation_file(path: &Path) -> Result<Option<(i64, Automation, Vec<u8>)
         } // iws-agent finish SQLite open error handling 2026-12-06-13-57
     }; // iws-agent finish race-aware read-only open 2026-12-06-13-57
     database.busy_timeout(SQLITE_BUSY_TIMEOUT).map_err(storage_error)?; // iws-agent explicitly share the bounded timeout used by automation writers 2026-12-06-18-59
+    let has_invalid_singleton_rows: bool = database.query_row( // iws-agent preflight file-backed singleton-row identities 2026-12-21-09-48
+        "SELECT EXISTS(SELECT 1 FROM automation WHERE singleton IS NULL OR typeof(singleton) != 'integer' OR singleton != 1) OR EXISTS(SELECT 1 FROM automation WHERE singleton = 1 LIMIT 1 OFFSET 1)", [], |row| row.get(0), // iws-agent reject non-integer, non-one, NULL, or duplicate keys before selecting a record 2026-12-21-09-48
+    ).map_err(storage_error)?; // iws-agent preserve explicit SQLite errors during singleton preflight 2026-12-21-09-48
+    if has_invalid_singleton_rows { // iws-agent fail closed before a query can select one ambiguous row 2026-12-21-09-48
+        return Err(AutomationError::Unavailable); // iws-agent prevent silent loss from malformed per-file identities 2026-12-21-09-48
+    } // iws-agent finish per-file singleton validation 2026-12-21-09-48
     let (rank, bytes): (i64, Vec<u8>) = database.query_row(
         "SELECT sort_order, record_json FROM automation WHERE singleton = 1 AND length(record_json) <= ?1",
         [SIZE_LIMIT as i64], |row| Ok((row.get(0)?, row.get(1)?)),
@@ -1609,6 +1615,29 @@ mod tests {
         std::fs::create_dir(&discovered_path).unwrap(); // iws-agent reuse the path to verify non-regular entries remain rejected 2026-12-06-13-57
         assert!(matches!(read_automation_file(&discovered_path), Err(AutomationError::Unavailable))); // iws-agent preserve fail-closed behavior for directories 2026-12-06-13-57
     } // iws-agent finish concurrent file-removal regression 2026-12-06-13-57
+
+    #[tokio::test] // iws-agent reproduce ambiguous per-automation singleton identities 2026-12-21-09-40
+    async fn individual_automation_file_rejects_duplicate_singleton_rows() { // iws-agent prevent file reads from dropping a duplicate record 2026-12-21-09-40
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate a malformed per-automation database 2026-12-21-09-40
+        let id = "duplicate-singleton"; // iws-agent select the canonical file-backed automation identity 2026-12-21-09-40
+        let path = automation_path(directory.path(), id).unwrap(); // iws-agent resolve the per-automation database path 2026-12-21-09-40
+        let first = stored_test_automation(id.into()); // iws-agent make the first selected row valid for the collection read 2026-12-21-09-48
+        let second = stored_test_automation("duplicate-second".into()); // iws-agent ensure a second persisted record cannot be ignored 2026-12-21-09-40
+        let first_bytes = automation_bytes(std::slice::from_ref(&first)).unwrap(); // iws-agent serialize the first valid automation row 2026-12-21-09-40
+        let second_bytes = automation_bytes(std::slice::from_ref(&second)).unwrap(); // iws-agent serialize the ambiguous second row 2026-12-21-09-40
+        let database = Connection::open(&path).unwrap(); // iws-agent create a temporary malformed record database 2026-12-21-09-40
+        database.execute_batch("CREATE TABLE automation (singleton INTEGER, sort_order INTEGER NOT NULL, record_json BLOB NOT NULL);").unwrap(); // iws-agent omit uniqueness to reproduce malformed legacy storage 2026-12-21-09-40
+        database.execute("INSERT INTO automation VALUES (1, 0, ?1)", [first_bytes]).unwrap(); // iws-agent persist the first duplicate singleton row 2026-12-21-09-40
+        database.execute("INSERT INTO automation VALUES (1, 0, ?1)", [second_bytes]).unwrap(); // iws-agent persist the second duplicate singleton row 2026-12-21-09-40
+        drop(database); // iws-agent close the fixture before production file reading 2026-12-21-09-40
+        let store = AutomationStore { // iws-agent exercise the production per-file listing boundary 2026-12-21-09-48
+            path: directory.path().to_path_buf(), // iws-agent point the store at the malformed fixture directory 2026-12-21-09-48
+            individual_files: true, // iws-agent select the per-automation database reader 2026-12-21-09-48
+            workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-21-09-48
+            lock: Default::default(), // iws-agent isolate test operation synchronization 2026-12-21-09-48
+        }; // iws-agent finish per-file store construction 2026-12-21-09-48
+        assert!(matches!(store.list().await, Err(AutomationError::Unavailable))); // iws-agent require ambiguous per-file state to fail closed 2026-12-21-09-48
+    } // iws-agent finish duplicate per-automation singleton regression 2026-12-21-09-40
 
     #[tokio::test] // iws-agent verify shared-SQLite migration preflight 2026-12-06-01-09
     async fn sqlite_automation_migration_rejects_oversized_record_sets_before_writing_files() { // iws-agent prevent partial migration of excess records 2026-12-06-01-09
