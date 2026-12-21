@@ -143,7 +143,7 @@ impl AutomationStore {
                 ).map_err(storage_error)?;
                 let records = if has_sqlite_source {
                     let has_invalid_snapshot: bool = transaction.query_row( // iws-agent reject malformed legacy snapshot row identities 2026-12-19-19-03
-                        "SELECT EXISTS(SELECT 1 FROM automation_state WHERE singleton IS NULL OR singleton != 1) OR EXISTS(SELECT 1 FROM automation_state WHERE singleton = 1 LIMIT 1 OFFSET 1)", // iws-agent detect unknown keys and duplicate canonical rows 2026-12-19-19-03
+                        "SELECT EXISTS(SELECT 1 FROM automation_state WHERE singleton IS NULL OR typeof(singleton) != 'integer' OR singleton != 1) OR EXISTS(SELECT 1 FROM automation_state WHERE singleton = 1 LIMIT 1 OFFSET 1)", // iws-agent reject non-integer snapshot key storage classes and duplicate keys 2026-12-21-01-26
                         [], |row| row.get(0), // iws-agent read only the scalar snapshot-integrity result 2026-12-19-19-03
                     ).map_err(storage_error)?; // iws-agent preserve explicit storage failures during snapshot preflight 2026-12-19-19-03
                     if has_invalid_snapshot { // iws-agent block lossy migration from malformed snapshot identities 2026-12-19-19-03
@@ -1750,6 +1750,36 @@ mod tests {
             } // iws-agent finish noncanonical snapshot non-publication checks 2026-12-19-19-03
         } // iws-agent finish numeric and null malformed-key cases 2026-12-19-19-03
     } // iws-agent finish noncanonical snapshot identity regression 2026-12-19-19-03
+
+        #[tokio::test] // iws-agent reject non-integer shared snapshot key storage classes 2026-12-21-01-20
+        async fn sqlite_automation_migration_rejects_noninteger_snapshot_key_storage() { // iws-agent keep snapshot identity storage canonical 2026-12-21-01-20
+            for (table_sql, insert_sql, snapshot_id, expected_type) in [ // iws-agent cover numeric-equivalent keys with non-integer storage 2026-12-21-01-20
+                ("CREATE TABLE automation_state (singleton TEXT, records_json BLOB NOT NULL);", "INSERT INTO automation_state VALUES ('1', ?1)", "sqlite-text-key", "text"), // iws-agent exercise text-affinity snapshot keys 2026-12-21-01-20
+                ("CREATE TABLE automation_state (singleton REAL, records_json BLOB NOT NULL);", "INSERT INTO automation_state VALUES (1.0, ?1)", "sqlite-real-key", "real"), // iws-agent exercise real-affinity snapshot keys 2026-12-21-01-20
+            ] { // iws-agent isolate each malformed key storage class 2026-12-21-01-20
+                let directory = tempfile::tempdir().unwrap(); // iws-agent isolate migration sources and destinations 2026-12-21-01-20
+                let database_path = directory.path().join("projects_and_automations.db"); // iws-agent select the legacy SQLite database 2026-12-21-01-20
+                let legacy_path = directory.path().join("automations.json"); // iws-agent provide the normal legacy fallback path 2026-12-21-01-20
+                let snapshot = stored_test_automation(snapshot_id.into()); // iws-agent identify the malformed-key snapshot 2026-12-21-01-20
+                let fallback = stored_test_automation("sqlite-fallback".into()); // iws-agent distinguish fallback data from the SQLite source 2026-12-21-01-20
+                let snapshot_bytes = automation_bytes(std::slice::from_ref(&snapshot)).unwrap(); // iws-agent serialize a valid snapshot under an invalid key type 2026-12-21-01-20
+                let fallback_bytes = automation_bytes(std::slice::from_ref(&fallback)).unwrap(); // iws-agent make erroneous fallback selection observable 2026-12-21-01-20
+                std::fs::write(&legacy_path, fallback_bytes).unwrap(); // iws-agent provide competing legacy data 2026-12-21-01-20
+                let shared = Connection::open(&database_path).unwrap(); // iws-agent create an isolated malformed snapshot source 2026-12-21-01-20
+                shared.execute_batch(table_sql).unwrap(); // iws-agent define a deliberately non-integer snapshot key 2026-12-21-01-20
+                shared.execute(insert_sql, [snapshot_bytes]).unwrap(); // iws-agent persist data under a numeric-equivalent non-integer key 2026-12-21-01-20
+                let stored_type: String = shared.query_row("SELECT typeof(singleton) FROM automation_state", [], |row| row.get(0)).unwrap(); // iws-agent verify SQLite retained the intended storage class 2026-12-21-01-20
+                assert_eq!(stored_type, expected_type); // iws-agent ensure each fixture exercises its declared key type 2026-12-21-01-20
+                drop(shared); // iws-agent close the legacy source before migration 2026-12-21-01-20
+
+                let result = AutomationStore::open_sqlite(database_path, legacy_path).await; // iws-agent exercise the production snapshot migration 2026-12-21-01-20
+                assert!(matches!(result, Err(AutomationError::Unavailable))); // iws-agent reject non-integer snapshot keys instead of importing them 2026-12-21-01-20
+                for id in [snapshot_id, "sqlite-fallback"] { // iws-agent verify neither malformed nor fallback records were published 2026-12-21-01-20
+                    let path = automation_path(directory.path(), id).unwrap(); // iws-agent resolve each expected migration destination 2026-12-21-01-20
+                    assert!(!path.exists()); // iws-agent require rejection before migration file publication 2026-12-21-01-20
+                } // iws-agent finish malformed-key non-publication checks 2026-12-21-01-20
+            } // iws-agent finish text and real storage-class cases 2026-12-21-01-20
+        } // iws-agent finish non-integer snapshot key regression 2026-12-21-01-20
 
         #[tokio::test] // iws-agent cover case-insensitive shared snapshot discovery 2026-12-20-09-23
         async fn sqlite_automation_migration_uses_mixed_case_snapshot_table() { // iws-agent prevent fallback from hiding mixed-case SQLite snapshots 2026-12-20-09-23
