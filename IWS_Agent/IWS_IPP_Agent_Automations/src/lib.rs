@@ -759,6 +759,7 @@ fn with_automation_collection_lock<Output>( // iws-agent serialize collection mu
 fn count_live_automation_files(directory: &Path, reserved_entries: usize) -> Result<(usize, Option<i64>), AutomationError> { // iws-agent bound live capacity and projected directory entries while locked 2026-12-07-12-46
     let mut count = 0usize; // iws-agent start a checked live-record count 2026-12-06-12-50
     let mut minimum_rank = None; // iws-agent derive new ordering from the current locked collection 2026-12-07-11-06
+    let mut automation_ids = std::collections::HashSet::with_capacity(RECORD_LIMIT); // iws-agent detect aliases while validating existing file-backed capacity 2026-12-22-00-28
     let maximum_existing_entries = AUTOMATION_DIRECTORY_ENTRY_LIMIT.checked_sub(reserved_entries).ok_or(AutomationError::Unavailable)?; // iws-agent reserve enough directory capacity for every pending file 2026-12-07-12-46
     for (entry_index, entry) in directory.read_dir().map_err(storage_error)?.enumerate() { // iws-agent inspect collection and bound admission or migration scans 2026-12-07-12-46
         if entry_index >= maximum_existing_entries { // iws-agent reject projected raw-entry overflow before publishing files 2026-12-07-12-46
@@ -775,6 +776,9 @@ fn count_live_automation_files(directory: &Path, reserved_entries: usize) -> Res
         if record.id != id || automation_path(directory, id)? != path { // iws-agent reject malformed filenames rather than counting ambiguous records 2026-12-06-12-50
             return Err(AutomationError::Unavailable); // iws-agent preserve the file-store identity invariant 2026-12-06-12-50
         } // iws-agent finish persisted filename validation 2026-12-06-12-50
+        if !automation_ids.insert(record.id.to_ascii_lowercase()) { // iws-agent reject case-aliased existing records before create or migration 2026-12-22-00-28
+            return Err(AutomationError::Unavailable); // iws-agent preserve collection identity before admitting writes 2026-12-22-00-28
+        } // iws-agent finish live automation identity validation 2026-12-22-00-28
         count = count.checked_add(1).ok_or(AutomationError::Unavailable)?; // iws-agent prevent the capacity count from overflowing 2026-12-06-12-50
         if count > RECORD_LIMIT { // iws-agent fail closed if persisted state already exceeds the supported cap 2026-12-06-12-50
             return Err(AutomationError::Unavailable); // iws-agent reject existing over-limit storage explicitly 2026-12-06-12-50
@@ -859,6 +863,7 @@ fn access_automation_files<Output>(directory: &Path, operation: impl FnOnce(&mut
     }
     stored.sort_by(|left, right| (left.0, left.1.id.as_str()).cmp(&(right.0, right.1.id.as_str()))); // iws-agent retain deterministic rank and ID ordering 2026-12-06-08-05
     let mut records = stored.iter().map(|(_, record, _)| record.clone()).collect::<Vec<_>>(); // iws-agent expose decoded records to the existing store operation 2026-12-06-08-05
+    validate_persisted_identities(&records)?; // iws-agent reject duplicate or case-aliased IDs across per-file records 2026-12-22-00-28
     let output = operation(&mut records)?;
     if write {
         for record in &records {
@@ -2178,6 +2183,26 @@ mod tests {
             .count(); // iws-agent finish migration artifact counting 2026-12-08-05-36
         assert_eq!(published_files, 0); // iws-agent require rejection before partial migration writes 2026-12-08-05-36
     } // iws-agent finish case-insensitive automation identity regression 2026-12-08-05-36
+
+    #[cfg(target_os = "linux")] // iws-agent run the case-sensitive directory regression only where both filenames are distinct 2026-12-22-00-17
+    #[tokio::test] // iws-agent reject case-aliased identities across per-automation files 2026-12-22-00-17
+    async fn individual_automation_files_reject_case_insensitive_duplicate_ids() { // iws-agent fail closed before a file-backed operation sees ambiguous IDs 2026-12-22-00-17
+        let directory = tempfile::tempdir().unwrap(); // iws-agent isolate the case-sensitive per-file collection 2026-12-22-00-17
+        for (id, rank) in [("case-alias", 0), ("CASE-ALIAS", 1)] { // iws-agent persist ASCII-case aliases at distinct valid paths 2026-12-22-00-17
+            let record = stored_test_automation(id.to_owned()); // iws-agent create a valid record matching its filename identity 2026-12-22-00-17
+            let path = automation_path(directory.path(), id).unwrap(); // iws-agent resolve one case-distinct per-automation path 2026-12-22-00-17
+            let content = automation_bytes(std::slice::from_ref(&record)).unwrap(); // iws-agent serialize the valid per-file record 2026-12-22-00-17
+            write_new_automation(directory.path(), &path, rank, &content).unwrap(); // iws-agent publish both records before testing collection validation 2026-12-22-00-17
+        } // iws-agent finish case-aliased per-file fixture creation 2026-12-22-00-17
+        assert!(matches!(count_live_automation_files(directory.path(), 0), Err(AutomationError::Unavailable))); // iws-agent block ambiguous collection capacity before any new record is admitted 2026-12-22-00-28
+        let store = AutomationStore { // iws-agent exercise the production file-backed access path 2026-12-22-00-17
+            path: directory.path().to_path_buf(), // iws-agent point the store at both case-distinct records 2026-12-22-00-17
+            individual_files: true, // iws-agent select per-automation SQLite storage 2026-12-22-00-17
+            workspace_root: None, // iws-agent omit unrelated folder validation 2026-12-22-00-17
+            lock: Default::default(), // iws-agent isolate the store operation 2026-12-22-00-17
+        }; // iws-agent finish temporary file-backed store setup 2026-12-22-00-17
+        assert!(matches!(store.list().await, Err(AutomationError::Unavailable))); // iws-agent reject ambiguous identities instead of exposing both records 2026-12-22-00-17
+    } // iws-agent finish per-file case-alias regression 2026-12-22-00-17
 
     #[tokio::test] // iws-agent verify invalid migration IDs fail before record publication 2026-12-06-22-15
     async fn sqlite_automation_migration_preflights_destination_paths() { // iws-agent prevent partial publication from a late invalid ID 2026-12-06-22-15
