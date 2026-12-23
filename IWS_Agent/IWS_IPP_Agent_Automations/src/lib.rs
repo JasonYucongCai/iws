@@ -102,6 +102,7 @@ const FOLDER_DEPTH_LIMIT: usize = 4;
 const FOLDER_ENTRY_LIMIT: usize = 10_000;
 const FOLDER_RESULT_LIMIT: usize = 256;
 const RUN_HISTORY_LIMIT: usize = 50;
+const MAX_AUTOMATION_TIMESTAMP_MS: u64 = 8_640_000_000_000_000; // iws-agent bound run timestamps to the JavaScript Date range used by the UI 2026-12-22-19-01
 const RUN_SUMMARY_CHARACTER_LIMIT: usize = 512; // iws-agent share the run-summary character bound across writes and reads 2026-12-07-07-18
 const SQLITE_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5); // iws-agent share the bounded lock wait across automation database connections 2026-12-06-18-59
 const SESSION_ID_LIMIT: usize = 128; // iws-agent align automation run references with history IDs 2026-12-06-15-55
@@ -519,8 +520,11 @@ fn validate_persisted_run_lifecycle(records: &[Automation]) -> Result<(), Automa
         .flat_map(|record| record.run_history.iter()) // iws-agent check each bounded run history 2026-12-07-02-25
         .any(|run| { // iws-agent validate every run's lifecycle and timestamp order 2026-12-08-04-08
             (run.status == AutomationRunStatus::Running) != run.finished_at_unix_ms.is_none() // iws-agent require running runs to be unfinished and terminal runs to have a finish time 2026-12-07-02-25
-                || run.finished_at_unix_ms.is_some_and(|finished_at| finished_at < run.started_at_unix_ms) // iws-agent reject terminal timestamps earlier than their run starts 2026-12-08-04-08
-        }); // iws-agent finish run lifecycle and chronological timestamp validation 2026-12-08-04-08
+                || run.started_at_unix_ms > MAX_AUTOMATION_TIMESTAMP_MS // iws-agent reject starts that the UI cannot render as a JavaScript Date 2026-12-22-19-01
+                || run.finished_at_unix_ms.is_some_and(|finished_at| { // iws-agent bound finish timestamps while preserving chronological validation 2026-12-22-19-01
+                    finished_at < run.started_at_unix_ms || finished_at > MAX_AUTOMATION_TIMESTAMP_MS // iws-agent reject reversed or unrenderable persisted finish times 2026-12-22-19-01
+                }) // iws-agent finish timestamp range and ordering validation 2026-12-22-19-01
+        }); // iws-agent finish run lifecycle and UI-compatible timestamp validation 2026-12-22-19-01
     if inconsistent_state { // iws-agent fail closed for an impossible persisted lifecycle shape 2026-12-07-02-25
         Err(AutomationError::Unavailable) // iws-agent report inconsistent persisted run state explicitly 2026-12-07-02-25
     } else { // iws-agent preserve state shapes produced by normal run transitions 2026-12-07-02-25
@@ -1145,7 +1149,11 @@ fn system_time_unix_ms(value: SystemTime) -> Result<u64, AutomationError> { // i
 } // iws-agent finish system-time timestamp conversion 2026-12-05-23-52
 
 fn unix_duration_ms(duration: std::time::Duration) -> Result<u64, AutomationError> { // iws-agent validate the persisted u64 millisecond range 2026-12-05-23-52
-    u64::try_from(duration.as_millis()).map_err(|_| AutomationError::Unavailable) // iws-agent reject lossy timestamp narrowing 2026-12-05-23-52
+    let milliseconds = u64::try_from(duration.as_millis()).map_err(|_| AutomationError::Unavailable)?; // iws-agent retain checked conversion before enforcing the UI date range 2026-12-22-19-01
+    if milliseconds > MAX_AUTOMATION_TIMESTAMP_MS { // iws-agent reject times outside the JavaScript Date range 2026-12-22-19-01
+        return Err(AutomationError::Unavailable); // iws-agent do not persist a timestamp the UI cannot render 2026-12-22-19-01
+    } // iws-agent finish runtime timestamp range validation 2026-12-22-19-01
+    Ok(milliseconds) // iws-agent preserve exact timestamps within the inclusive supported range 2026-12-22-19-01
 } // iws-agent finish bounded Unix-millisecond conversion 2026-12-05-23-52
 
 fn read(path: &Path) -> Result<Vec<Automation>, AutomationError> {
@@ -2601,16 +2609,18 @@ mod tests {
 
     #[tokio::test] // iws-agent reject inconsistent run states across persisted storage formats 2026-12-07-02-17
     async fn persisted_automation_rejects_run_status_timestamp_mismatches() { // iws-agent prevent malformed run outcomes from being exposed or migrated 2026-12-07-02-17
-        let invalid_states = [ // iws-agent cover terminal and in-progress status mismatches 2026-12-07-02-17
-            ("terminal-without-finish", AutomationRunStatus::Completed, None), // iws-agent require terminal runs to carry a finish timestamp 2026-12-07-02-17
-            ("running-with-finish", AutomationRunStatus::Running, Some(3u64)), // iws-agent require in-progress runs to omit a finish timestamp 2026-12-07-02-17
-            ("finish-before-start", AutomationRunStatus::Completed, Some(0u64)), // iws-agent reject terminal timestamps earlier than run start 2026-12-08-04-08
+        let invalid_states = [ // iws-agent cover lifecycle and JavaScript Date-range mismatches 2026-12-22-19-01
+            ("terminal-without-finish", 1, AutomationRunStatus::Completed, None), // iws-agent require terminal runs to carry a finish timestamp 2026-12-07-02-17
+            ("running-with-finish", 1, AutomationRunStatus::Running, Some(3u64)), // iws-agent require in-progress runs to omit a finish timestamp 2026-12-07-02-17
+            ("finish-before-start", 1, AutomationRunStatus::Completed, Some(0u64)), // iws-agent reject terminal timestamps earlier than run start 2026-12-08-04-08
+            ("start-out-of-date-range", u64::MAX, AutomationRunStatus::Running, None), // iws-agent reject starts that the automation UI cannot render 2026-12-22-19-01
+            ("finish-out-of-date-range", 1, AutomationRunStatus::Completed, Some(u64::MAX)), // iws-agent reject finishes that the automation UI cannot render 2026-12-22-19-01
         ]; // iws-agent finish run-state mismatch fixtures 2026-12-07-02-17
-        for (run_id, status, finished_at_unix_ms) in invalid_states { // iws-agent exercise every inconsistent persisted lifecycle shape 2026-12-07-02-17
+        for (run_id, started_at_unix_ms, status, finished_at_unix_ms) in invalid_states { // iws-agent exercise lifecycle and timestamp-range validation in every store 2026-12-22-19-01
             let mut record = stored_test_automation("inconsistent-run-state".into()); // iws-agent keep the automation identity valid 2026-12-07-02-17
             record.run_history = vec![AutomationRun { // iws-agent persist one malformed run without duplicate-key noise 2026-12-07-02-17
                 id: run_id.into(), // iws-agent keep this run key distinct 2026-12-07-02-17
-                started_at_unix_ms: 1, // iws-agent provide a representable start timestamp 2026-12-07-02-17
+                started_at_unix_ms, // iws-agent vary the start timestamp while holding other run fields explicit 2026-12-22-19-01
                 finished_at_unix_ms, // iws-agent vary only the completion timestamp field 2026-12-07-02-17
                 status, // iws-agent vary only the lifecycle state field 2026-12-07-02-17
                 session_id: None, // iws-agent omit unrelated history references 2026-12-07-02-17
@@ -2654,7 +2664,7 @@ mod tests {
         let mut record = stored_test_automation("future-start".into()); // iws-agent use a valid automation identity 2026-12-08-04-08
         let run = AutomationRun { // iws-agent persist one unfinished run with a future start time 2026-12-08-04-08
             id: "future-run".into(), // iws-agent use a valid history identifier 2026-12-08-04-08
-            started_at_unix_ms: u64::MAX, // iws-agent ensure current wall time precedes the synthetic start 2026-12-08-04-08
+            started_at_unix_ms: MAX_AUTOMATION_TIMESTAMP_MS, // iws-agent keep the future-start fixture inside the supported Date range 2026-12-22-19-01
             finished_at_unix_ms: None, // iws-agent retain the running lifecycle shape 2026-12-08-04-08
             status: AutomationRunStatus::Running, // iws-agent keep the run eligible for finalization 2026-12-08-04-08
             session_id: None, // iws-agent omit unrelated history metadata 2026-12-08-04-08
@@ -2679,7 +2689,7 @@ mod tests {
         let mut record = stored_test_automation("future-start".into()); // iws-agent use a valid automation identity 2026-12-08-04-08
         record.run_history.push(AutomationRun { // iws-agent persist one unfinished run with a future start time 2026-12-08-04-08
             id: "future-run".into(), // iws-agent use a valid history identifier 2026-12-08-04-08
-            started_at_unix_ms: u64::MAX, // iws-agent ensure recovery wall time precedes the synthetic start 2026-12-08-04-08
+            started_at_unix_ms: MAX_AUTOMATION_TIMESTAMP_MS, // iws-agent keep the recovery fixture inside the supported Date range 2026-12-22-19-01
             finished_at_unix_ms: None, // iws-agent retain the running lifecycle shape 2026-12-08-04-08
             status: AutomationRunStatus::Running, // iws-agent select the interrupted-run recovery path 2026-12-08-04-08
             session_id: None, // iws-agent omit unrelated history metadata 2026-12-08-04-08
@@ -2905,13 +2915,14 @@ mod tests {
         assert_eq!(system_time_unix_ms(before_epoch), Err(AutomationError::Unavailable)); // iws-agent require invalid time to remain a typed failure 2026-12-05-23-52
     } // iws-agent finish timestamp regression 2026-12-05-23-52
 
-    #[test] // iws-agent cover the persisted automation timestamp range 2026-12-05-23-52
-    fn automation_timestamp_rejects_millisecond_overflow() { // iws-agent test exact and excessive millisecond bounds 2026-12-05-23-52
-        let maximum = std::time::Duration::from_millis(u64::MAX); // iws-agent construct the largest representable result 2026-12-05-23-52
-        assert_eq!(unix_duration_ms(maximum), Ok(u64::MAX)); // iws-agent preserve the exact inclusive u64 boundary 2026-12-05-23-52
-        let overflow = maximum // iws-agent derive one millisecond beyond the persisted range 2026-12-05-23-52
-            .checked_add(std::time::Duration::from_millis(1)) // iws-agent avoid arithmetic overflow in the test fixture 2026-12-05-23-52
-            .expect("one millisecond beyond u64 milliseconds is representable as a Duration"); // iws-agent verify the local fixture is representable 2026-12-05-23-52
-        assert_eq!(unix_duration_ms(overflow), Err(AutomationError::Unavailable)); // iws-agent reject the first unrepresentable timestamp 2026-12-05-23-52
-    } // iws-agent finish timestamp range regression 2026-12-05-23-52
+    #[test] // iws-agent cover the UI-compatible automation timestamp range 2026-12-22-19-01
+    fn automation_timestamp_enforces_the_ui_date_range() { // iws-agent test the inclusive Date boundary and overflow 2026-12-22-19-01
+        let maximum = std::time::Duration::from_millis(MAX_AUTOMATION_TIMESTAMP_MS); // iws-agent construct the largest timestamp JavaScript Date can represent 2026-12-22-19-01
+        assert_eq!(unix_duration_ms(maximum), Ok(MAX_AUTOMATION_TIMESTAMP_MS)); // iws-agent preserve the exact inclusive UI timestamp boundary 2026-12-22-19-01
+        let one_over = maximum // iws-agent derive one millisecond beyond the UI date range 2026-12-22-19-01
+            .checked_add(std::time::Duration::from_millis(1)) // iws-agent avoid arithmetic overflow in the boundary fixture 2026-12-22-19-01
+            .expect("one millisecond beyond the JavaScript Date range is representable"); // iws-agent require the deterministic boundary fixture 2026-12-22-19-01
+        assert_eq!(unix_duration_ms(one_over), Err(AutomationError::Unavailable)); // iws-agent reject the first timestamp the UI cannot render 2026-12-22-19-01
+        assert_eq!(unix_duration_ms(std::time::Duration::from_secs(u64::MAX)), Err(AutomationError::Unavailable)); // iws-agent preserve checked conversion for values exceeding u64 milliseconds 2026-12-22-19-01
+    } // iws-agent finish UI-compatible timestamp boundary regression 2026-12-22-19-01
 }
