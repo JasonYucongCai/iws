@@ -646,6 +646,10 @@ impl SystemApplication {
     ) -> Result<TurnEnvelope, UiApplicationError> {
         let id = task.id.clone();
         let result = async {
+            store // iws-system validate current saved folder context before creating session and history side effects 2026-12-24-11-19
+                .validate_working_folder(&task) // iws-system check the persisted selection against its configured workspace 2026-12-24-11-01
+                .await // iws-system finish current folder validation before executor selection or history writes 2026-12-24-11-01
+                .map_err(|_| UiApplicationError::Unavailable)?; // iws-system expose stale automation context as unavailable 2026-12-24-11-01
             let channel_id = task.input.channel_id.as_deref().unwrap_or(&self.channel_id);
             let executor = self.selected_executor(
                 task.input.channel_id.as_deref(),
@@ -1499,13 +1503,18 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let store = AutomationStore::new(directory.path().join("automations.json"));
+        let workspace_root = directory.path().join("workspace"); // iws-system exercise successful run-time folder revalidation 2026-12-24-11-07
+        let selected_folder = workspace_root.join("notes"); // iws-system select a valid saved automation context 2026-12-24-11-07
+        std::fs::create_dir_all(&selected_folder).unwrap(); // iws-system keep the configured folder available during the run 2026-12-24-11-07
+        let store = AutomationStore::new(directory.path().join("automations.json")) // iws-system configure the isolated automation store 2026-12-24-11-07
+            .with_workspace_root(workspace_root); // iws-system use the same root for save and run validation 2026-12-24-11-07
         let task = store
             .save(
                 None,
                 AutomationInput {
                     name: "Offline automation".to_owned(),
                     prompt: "Summarize the test notes.".to_owned(),
+                    folder_path: Some("notes".to_owned()), // iws-system preserve valid selected folder context during execution 2026-12-24-11-07
                     ..AutomationInput::default()
                 },
             )
@@ -1556,6 +1565,46 @@ mod tests {
         assert_eq!(run.status, AutomationRunStatus::Completed);
         assert_eq!(run.session_id.as_deref(), Some(session.session_id.as_str()));
     }
+
+    #[tokio::test] // iws-system reproduce a stale saved automation folder before model dispatch 2026-12-24-11-38
+    async fn automation_with_removed_folder_fails_before_model_dispatch() { // iws-system require current folder context before executing saved work 2026-12-24-11-38
+        let (directory, application, backend) = admission_application(FinishReason::Stop, false).await; // iws-system use the deterministic backend call counter 2026-12-24-11-38
+        let workspace_root = directory.path().join("workspace"); // iws-system isolate automation folders from the application database 2026-12-24-11-38
+        std::fs::create_dir_all(&workspace_root).unwrap(); // iws-system create the configured workspace root 2026-12-24-11-38
+        let selected_folder = workspace_root.join("notes"); // iws-system choose a valid folder before persistence 2026-12-24-11-38
+        std::fs::create_dir_all(&selected_folder).unwrap(); // iws-system make the selected task context resolve during save 2026-12-24-11-38
+        let store = AutomationStore::new(directory.path().join("automations.json")) // iws-system persist the automation beside its isolated test database 2026-12-24-11-38
+            .with_workspace_root(workspace_root); // iws-system bind the same root used by the folder picker 2026-12-24-11-38
+        let task = store.save( // iws-system persist a valid folder before simulating workspace change 2026-12-24-11-38
+            None, // iws-system create rather than update an automation 2026-12-24-11-38
+            AutomationInput { // iws-system declare the folder as task context 2026-12-24-11-38
+                name: "Stale folder".to_owned(), // iws-system provide a valid automation name 2026-12-24-11-38
+                prompt: "Summarize the notes.".to_owned(), // iws-system provide a bounded model task 2026-12-24-11-38
+                folder_path: Some("notes".to_owned()), // iws-system select the temporary workspace folder 2026-12-24-11-38
+                ..AutomationInput::default() // iws-system keep unrelated settings at their defaults 2026-12-24-11-38
+            }, // iws-system finish the valid automation input 2026-12-24-11-38
+        ) // iws-system finish the save request 2026-12-24-11-38
+        .await // iws-system wait for the persisted automation 2026-12-24-11-38
+        .unwrap(); // iws-system require the initial folder selection to save successfully 2026-12-24-11-38
+        std::fs::remove_dir(&selected_folder).unwrap(); // iws-system make the previously valid persisted folder stale 2026-12-24-11-38
+        let application = application.with_automations(store); // iws-system exercise the normal System automation entry 2026-12-24-11-38
+        backend.release_first.notify_one(); // iws-system allow any unexpected model dispatch to finish deterministically 2026-12-24-11-38
+        let session = application.create_session().await.unwrap().session_id; // iws-system provide the owning session for the manual run 2026-12-24-11-38
+        let result = application // iws-system start the saved task after its selected folder disappears 2026-12-24-11-38
+            .run_automation(task.id, session.as_str().to_owned(), uuid::Uuid::new_v4()) // iws-system call the public manual automation entry 2026-12-24-11-38
+            .await; // iws-system wait for run validation and terminal settlement 2026-12-24-11-38
+
+        assert!(matches!(result, Err(UiApplicationError::Unavailable))); // iws-system fail closed when saved task context no longer resolves 2026-12-24-11-38
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0); // iws-system prove the model was not invoked with stale folder context 2026-12-24-11-38
+        let records = application.list_automation_catalog().await.unwrap(); // iws-system inspect the terminal run record after rejection 2026-12-24-11-38
+        let [record] = records.as_slice() else { // iws-system require the isolated collection to retain its automation 2026-12-24-11-38
+            panic!("expected one automation record"); // iws-system fail explicitly if the task disappeared 2026-12-24-11-38
+        }; // iws-system finish automation record lookup 2026-12-24-11-38
+        let [run] = record.run_history.as_slice() else { // iws-system require the attempted execution to be settled 2026-12-24-11-38
+            panic!("expected one failed automation run"); // iws-system expose missing terminal run history 2026-12-24-11-38
+        }; // iws-system finish failed run lookup 2026-12-24-11-38
+        assert_eq!(run.status, AutomationRunStatus::Failed); // iws-system persist a terminal failure for stale task context 2026-12-24-11-38
+    } // iws-system finish stale-folder execution regression 2026-12-24-11-38
 
     fn executor_with_backend(
         audit: Arc<dyn AuditStore>,

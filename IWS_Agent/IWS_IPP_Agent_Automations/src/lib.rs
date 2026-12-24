@@ -232,6 +232,28 @@ impl AutomationStore {
             .map_err(|_| AutomationError::Unavailable)?
     }
 
+    pub async fn validate_working_folder( // iws-agent recheck saved folder context at execution time 2026-12-24-11-01
+        &self, // iws-agent use the workspace bound to automation folder selection 2026-12-24-11-01
+        automation: &Automation, // iws-agent validate the exact record before its prompt is sent 2026-12-24-11-01
+    ) -> Result<(), AutomationError> { // iws-agent surface stale persisted context as unavailable storage 2026-12-24-11-01
+        let Some(folder_path) = automation.input.folder_path.as_deref() else { // iws-agent preserve automations without an explicit folder 2026-12-24-11-01
+            return Ok(()); // iws-agent keep the default workspace-root context unchanged 2026-12-24-11-01
+        }; // iws-agent finish optional folder selection 2026-12-24-11-01
+        let root = self // iws-agent bind revalidation to the configured workspace root 2026-12-24-11-01
+            .workspace_root // iws-agent use the same root as folder discovery and save-time checks 2026-12-24-11-01
+            .clone() // iws-agent move the root into blocking filesystem validation 2026-12-24-11-01
+            .ok_or(AutomationError::Unavailable)?; // iws-agent fail explicitly if persisted folder context lacks a root 2026-12-24-11-01
+        let folder_path = folder_path.to_owned(); // iws-agent own the relative path for blocking validation 2026-12-24-11-01
+        tokio::task::spawn_blocking(move || { // iws-agent keep canonical filesystem checks off the async worker 2026-12-24-11-01
+            let normalized = normalize_folder_path(&folder_path) // iws-agent repeat stored-path syntax checks before use 2026-12-24-11-01
+                .map_err(|_| AutomationError::Unavailable)?; // iws-agent classify changed or malformed persisted context explicitly 2026-12-24-11-01
+            validate_folder(&root, &normalized) // iws-agent require the folder to still resolve under the configured workspace 2026-12-24-11-01
+                .map_err(|_| AutomationError::Unavailable) // iws-agent fail closed for missing, inaccessible, or out-of-root targets 2026-12-24-11-01
+        }) // iws-agent finish blocking folder revalidation 2026-12-24-11-01
+        .await // iws-agent wait for the bounded synchronous filesystem check 2026-12-24-11-01
+        .map_err(|_| AutomationError::Unavailable)? // iws-agent report worker failure instead of running with stale context 2026-12-24-11-01
+    } // iws-agent finish saved folder execution validation 2026-12-24-11-01
+
     pub async fn claim_next_daily_due(
         &self,
         local_date: String,
