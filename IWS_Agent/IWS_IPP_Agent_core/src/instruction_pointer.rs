@@ -182,6 +182,12 @@ mod tests {
             assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_err()); // iws-agent reject terminal faults as successful payloads 2026-12-24-19-00
         } // iws-agent finish non-success finish-reason checks 2026-12-24-19-00
         response["finish_reason"] = serde_json::json!("stop"); // iws-agent restore the successful finish reason 2026-12-24-19-00
+        for message in ["", " \n\t", "\u{00a0}"] {
+            // iws-agent blank values 2026-12-25-09-01
+            response["message"] = serde_json::json!(message); // iws-agent exercise one blank terminal message 2026-12-25-09-01
+            assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_err()); // iws-agent keep blank responses outside the success contract 2026-12-25-09-01
+        } // iws-agent finish blank-message checks 2026-12-25-09-01
+        response["message"] = serde_json::json!("Verified"); // iws-agent restore a valid message before the usage case 2026-12-25-09-01
         response["usage"] = serde_json::Value::Null; // iws-agent simulate missing provider usage without fallback 2026-12-24-19-00
         assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_err()); // iws-agent reject success payloads that omit guaranteed usage 2026-12-24-19-00
     } // iws-agent finish successful output contract regression 2026-12-24-19-00
