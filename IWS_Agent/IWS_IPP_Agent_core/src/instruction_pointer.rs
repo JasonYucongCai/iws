@@ -159,6 +159,33 @@ mod tests {
         );
     }
 
+    #[test] // iws-agent constrain declared responses to successful terminal outputs 2026-12-24-19-00
+    // iws-agent align the IPP boundary with runtime faults 2026-12-24-19-00
+    fn agent_output_schema_rejects_non_success_terminal_shapes() {
+        let declaration: serde_json::Value = // iws-agent load the exact compiled Agent declaration 2026-12-24-19-00
+            serde_json::from_str(super::IPP_NODE_DECLARATION) // iws-agent use the checked-in schema input 2026-12-24-19-00
+                .expect("Agent IPP declaration must be valid JSON"); // iws-agent fail clearly on invalid declaration JSON 2026-12-24-19-00
+        // iws-agent resolve the Agent output template schema 2026-12-24-19-00
+        let output_schema =
+            &declaration["channels"][0]["ipp_object"]["output"]["template"]["schema"]; // iws-agent bind the declared output port contract 2026-12-24-19-00
+        let mut response = serde_json::json!({ // iws-agent prepare a valid successful Agent response 2026-12-24-19-00
+            "message": "Verified", // iws-agent provide the required output text 2026-12-24-19-00
+            "finish_reason": "stop", // iws-agent use the only successful model finish reason 2026-12-24-19-00
+            "usage": {"input_tokens": 20, "output_tokens": 10}, // iws-agent reflect runtime-filled usage metadata 2026-12-24-19-00
+            "outcome": {"version": 1, "status": "completed"} // iws-agent include the terminal Agent outcome 2026-12-24-19-00
+        }); // iws-agent finish the valid response fixture 2026-12-24-19-00
+
+        assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_ok()); // iws-agent retain valid completed responses 2026-12-24-19-00
+        // iws-agent check model outcomes that runtime returns as faults 2026-12-24-19-00
+        for finish_reason in ["length", "refusal"] {
+            response["finish_reason"] = serde_json::json!(finish_reason); // iws-agent substitute a non-success finish reason 2026-12-24-19-00
+            assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_err()); // iws-agent reject terminal faults as successful payloads 2026-12-24-19-00
+        } // iws-agent finish non-success finish-reason checks 2026-12-24-19-00
+        response["finish_reason"] = serde_json::json!("stop"); // iws-agent restore the successful finish reason 2026-12-24-19-00
+        response["usage"] = serde_json::Value::Null; // iws-agent simulate missing provider usage without fallback 2026-12-24-19-00
+        assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_err()); // iws-agent reject success payloads that omit guaranteed usage 2026-12-24-19-00
+    } // iws-agent finish successful output contract regression 2026-12-24-19-00
+
     #[test] // iws-agent verify the embedded Agentic profile reference 2026-12-04-03-31
     fn agentic_reference_is_current() { // iws-agent verify IPP profile 2026-12-04-03-43
         let declaration: serde_json::Value = // iws-agent parse the embedded declaration for the profile test 2026-12-04-03-31
