@@ -192,6 +192,29 @@ mod tests {
         assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_err()); // iws-agent reject success payloads that omit guaranteed usage 2026-12-24-19-00
     } // iws-agent finish successful output contract regression 2026-12-24-19-00
 
+    #[test] // iws-agent reject output outcome shapes that conflict with runtime validation 2026-12-25-19-04
+    // iws-agent align output reason codes with runtime validation 2026-12-25-19-06
+    fn outcome_schema_reason_codes() {
+        let declaration: serde_json::Value = // iws-agent parse the exact checked-in Agent declaration 2026-12-25-19-04
+            serde_json::from_str(super::IPP_NODE_DECLARATION) // iws-agent use the schema compiled into Agent core 2026-12-25-19-04
+                .expect("Agent IPP declaration must be valid JSON"); // iws-agent fail clearly if declaration JSON is invalid 2026-12-25-19-04
+        let output_schema = // iws-agent select the public Agent output schema 2026-12-25-19-04
+            &declaration["channels"][0]["ipp_object"]["output"]["template"]["schema"]; // iws-agent exercise the same schema used for output validation 2026-12-25-19-04
+        let mut response = serde_json::json!({ // iws-agent define a valid escalated Agent output 2026-12-25-19-04
+            "message": "Human input is required", // iws-agent provide nonblank terminal output text 2026-12-25-19-04
+            "finish_reason": "stop", // iws-agent retain the successful model finish reason 2026-12-25-19-04
+            "usage": {"input_tokens": 1, "output_tokens": 1}, // iws-agent include runtime-populated usage 2026-12-25-19-04
+            "outcome": {"version": 1, "status": "escalated", "reason_code": "AGENT_HUMAN_INPUT_REQUIRED"} // iws-agent require the runtime's escalation reason 2026-12-25-19-04
+        }); // iws-agent finish the valid escalated output fixture 2026-12-25-19-04
+        assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_ok()); // iws-agent preserve valid escalation output 2026-12-25-19-04
+        response["outcome"] = serde_json::json!({"version": 1, "status": "escalated"}); // iws-agent remove the required escalation reason 2026-12-25-19-04
+        assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_err()); // iws-agent reject escalation without its required reason 2026-12-25-19-04
+        response["outcome"] = serde_json::json!({"version": 1, "status": "completed", "reason_code": "AGENT_COMPLETE"}); // iws-agent add a forbidden completion reason 2026-12-25-19-04
+        assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_err()); // iws-agent reject completion with a reason code 2026-12-25-19-04
+        response["outcome"] = serde_json::json!({"version": 1, "status": "completed"}); // iws-agent restore the valid completion outcome 2026-12-25-19-04
+        assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_ok()); // iws-agent preserve completed output without a reason 2026-12-25-19-04
+    } // iws-agent finish outcome reason-code schema parity regression 2026-12-25-19-04
+
     #[test] // iws-agent verify the embedded Agentic profile reference 2026-12-04-03-31
     fn agentic_reference_is_current() { // iws-agent verify IPP profile 2026-12-04-03-43
         let declaration: serde_json::Value = // iws-agent parse the embedded declaration for the profile test 2026-12-04-03-31
