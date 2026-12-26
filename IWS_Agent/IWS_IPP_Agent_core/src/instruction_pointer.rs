@@ -215,6 +215,33 @@ mod tests {
         assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_ok()); // iws-agent preserve completed output without a reason 2026-12-25-19-04
     } // iws-agent finish outcome reason-code schema parity regression 2026-12-25-19-04
 
+    #[test] // iws-agent bound declared chat-message lengths at the Agent boundary 2026-12-26-12-34
+    fn message_schema_limits() { // iws-agent bound IPP message length 2026-12-26-12-34
+        let declaration: serde_json::Value = // iws-agent load the exact compiled Agent declaration 2026-12-26-12-34
+            serde_json::from_str(super::IPP_NODE_DECLARATION) // iws-agent use the checked-in IPP schemas 2026-12-26-12-34
+                .expect("Agent IPP declaration must be valid JSON"); // iws-agent fail clearly if declaration JSON is invalid 2026-12-26-12-34
+        let ipp_object = &declaration["channels"][0]["ipp_object"]; // iws-agent select the shared chat channel contract 2026-12-26-12-34
+        let input_schema = &ipp_object["input"]["template"]["schema"]; // iws-agent exercise the declared request bound 2026-12-26-12-34
+        let output_schema = &ipp_object["output"]["template"]["schema"]; // iws-agent exercise the declared response bound 2026-12-26-12-34
+        let mut request = serde_json::json!({ // iws-agent build a request at the runtime's byte limit 2026-12-26-12-34
+            "message": "x".repeat(crate::MAX_PROMPT_MESSAGE_BYTES), // iws-agent use ASCII for the exact character boundary 2026-12-26-12-34
+            "history": [] // iws-agent supply the other required request field 2026-12-26-12-34
+        }); // iws-agent finish the request fixture 2026-12-26-12-34
+        assert!(iws_ipp::validation::validate_payload(input_schema, &request).is_ok()); // iws-agent accept the inclusive request boundary 2026-12-26-12-34
+        request["message"] = serde_json::json!("x".repeat(crate::MAX_PROMPT_MESSAGE_BYTES + 1)); // iws-agent exceed the request boundary by one character 2026-12-26-12-34
+        assert!(iws_ipp::validation::validate_payload(input_schema, &request).is_err()); // iws-agent reject an oversized request message 2026-12-26-12-34
+        let mut response = serde_json::json!({ // iws-agent build a valid successful response fixture 2026-12-26-12-34
+            "message": "Agent response", // iws-agent provide nonblank response content 2026-12-26-12-34
+            "finish_reason": "stop", // iws-agent use the successful finish reason 2026-12-26-12-34
+            "usage": {"input_tokens": 1, "output_tokens": 1}, // iws-agent include bounded token metadata 2026-12-26-12-34
+            "outcome": {"version": 1, "status": "completed"} // iws-agent include a valid terminal outcome 2026-12-26-12-34
+        }); // iws-agent finish the response fixture 2026-12-26-12-34
+        response["message"] = serde_json::json!("x".repeat(crate::MAX_MODEL_RESPONSE_BYTES)); // iws-agent test the inclusive response boundary 2026-12-26-12-34
+        assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_ok()); // iws-agent accept the inclusive response boundary 2026-12-26-12-34
+        response["message"] = serde_json::json!("x".repeat(crate::MAX_MODEL_RESPONSE_BYTES + 1)); // iws-agent exceed the response boundary by one character 2026-12-26-12-34
+        assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_err()); // iws-agent reject an oversized response message 2026-12-26-12-34
+    } // iws-agent finish request and response length contract regression 2026-12-26-12-34
+
     #[test] // iws-agent verify the embedded Agentic profile reference 2026-12-04-03-31
     fn agentic_reference_is_current() { // iws-agent verify IPP profile 2026-12-04-03-43
         let declaration: serde_json::Value = // iws-agent parse the embedded declaration for the profile test 2026-12-04-03-31
