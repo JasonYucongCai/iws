@@ -242,6 +242,22 @@ mod tests {
         assert!(iws_ipp::validation::validate_payload(output_schema, &response).is_err()); // iws-agent reject an oversized response message 2026-12-26-12-34
     } // iws-agent finish request and response length contract regression 2026-12-26-12-34
 
+    #[test] // iws-agent-core align optional reasoning schema with null behavior 2026-12-27-05-58
+    // iws-agent-core test nullable reasoning-effort contract 2026-12-27-05-58
+    fn reasoning_effort_schema_matches_runtime_null_handling() {
+        let declaration: serde_json::Value = // iws-agent-core use the compiled Agent declaration 2026-12-27-05-58
+            serde_json::from_str(super::IPP_NODE_DECLARATION) // iws-agent-core parse the compiled declaration 2026-12-27-05-58
+                .expect("Agent IPP declaration must be valid JSON"); // iws-agent-core fail clearly on invalid declaration JSON 2026-12-27-05-58
+        let input_schema = &declaration["channels"][0]["ipp_object"]["input"]["template"]["schema"]; // iws-agent-core exercise the public Agent input contract 2026-12-27-05-58
+        let mut request = // iws-agent-core prepare a valid request with explicit null 2026-12-27-05-58
+            serde_json::json!({"message": "hello", "history": [], "reasoning_effort": null}); // iws-agent-core include required fields and the nullable option 2026-12-27-05-58
+        assert!(iws_ipp::validation::validate_payload(input_schema, &request).is_ok()); // iws-agent-core accept null handled as optional by AgentObject 2026-12-27-05-58
+        request["reasoning_effort"] = serde_json::json!("high"); // iws-agent-core retain a supported string option 2026-12-27-05-58
+        assert!(iws_ipp::validation::validate_payload(input_schema, &request).is_ok()); // iws-agent-core accept a supported reasoning effort 2026-12-27-05-58
+        request["reasoning_effort"] = serde_json::json!("xhigh"); // iws-agent-core probe an unsupported reasoning effort 2026-12-27-05-58
+        assert!(iws_ipp::validation::validate_payload(input_schema, &request).is_err()); // iws-agent-core reject values the runtime parser rejects 2026-12-27-05-58
+    } // iws-agent-core finish nullable reasoning-effort contract regression 2026-12-27-05-58
+
     #[test] // iws-agent verify the embedded Agentic profile reference 2026-12-04-03-31
     fn agentic_reference_is_current() { // iws-agent verify IPP profile 2026-12-04-03-43
         let declaration: serde_json::Value = // iws-agent parse the embedded declaration for the profile test 2026-12-04-03-31
