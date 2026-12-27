@@ -164,6 +164,7 @@ impl AgentObject {
             .payload
             .get("message")
             .and_then(Value::as_str)
+            .filter(|message| !message.is_empty()) // iws-agent-core enforce the declared nonempty chat-message input 2026-12-27-10-42
             .ok_or_else(|| ObjectFault {
                 code: "AGENT_INPUT_MESSAGE_REQUIRED".to_owned(),
             })?;
@@ -1294,7 +1295,7 @@ mod tests {
         let backend = Arc::new(UsageBackend::new(None));
         let backend_trait: Arc<dyn ModelBackend> = backend.clone();
         let agent = AgentObject::new(manifest, "usage", backend_trait).expect("agent binds");
-        let mut request = object_request("");
+        let mut request = object_request("x"); // iws-agent-core keep the token-budget fixture within the declared input schema 2026-12-27-10-42
         let history = (0..MAX_AGENT_HISTORY_MESSAGES)
             .map(|_| json!({"role": "user", "content": ""}))
             .collect::<Vec<_>>();
@@ -1584,6 +1585,22 @@ mod tests {
         assert_eq!(error.code, "AGENT_INPUT_MESSAGE_REQUIRED");
         assert_eq!(control.state(), WorkflowState::Failed);
     }
+
+    #[tokio::test] // iws-agent-core reject empty IPP chat messages before model dispatch 2026-12-27-10-42
+    async fn empty_chat_message_is_rejected_before_model_dispatch() { // iws-agent-core align direct Object input with minLength 2026-12-27-10-42
+        let backend = Arc::new(UsageBackend::new(None)); // iws-agent-core record whether invalid input reaches the backend 2026-12-27-10-42
+        let backend_trait: Arc<dyn ModelBackend> = backend.clone(); // iws-agent-core bind the local recording backend 2026-12-27-10-42
+        let agent = AgentObject::new(manifest(), "usage", backend_trait).expect("agent binds"); // iws-agent-core use a valid Agent configuration 2026-12-27-10-42
+        let control = TurnControl::default(); // iws-agent-core observe terminal state for the rejected invocation 2026-12-27-10-42
+        let error = agent // iws-agent-core exercise the public Object entry point 2026-12-27-10-42
+            .process_with_control(object_request(""), control.clone()) // iws-agent-core submit the schema-invalid empty message 2026-12-27-10-42
+            .await // iws-agent-core complete local validation without external work 2026-12-27-10-42
+            .expect_err("an empty message violates the declared IPP input schema"); // iws-agent-core require explicit rejection 2026-12-27-10-42
+
+        assert_eq!(error.code, "AGENT_INPUT_MESSAGE_REQUIRED"); // iws-agent-core retain the established missing-message fault 2026-12-27-10-42
+        assert_eq!(control.state(), WorkflowState::Failed); // iws-agent-core settle rejected input as failed 2026-12-27-10-42
+        assert_eq!(backend.requested_output_tokens(), None); // iws-agent-core prove invalid input never reaches model dispatch 2026-12-27-10-42
+    } // iws-agent-core finish empty-message admission regression 2026-12-27-10-42
 
     #[tokio::test]
     async fn accepted_cancellation_wins_early_input_failure() {
