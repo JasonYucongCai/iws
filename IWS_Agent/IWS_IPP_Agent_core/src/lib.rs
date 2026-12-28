@@ -160,6 +160,15 @@ impl AgentObject {
                 .unwrap_or(&request.context.invocation_id);
             control_loop::validate_scope(scope)?;
         }
+        if let Some(fields) = request.payload.as_object() // iws-agent-core inspect direct request fields against the declared schema 2026-12-27-19-01
+            && fields.keys().any(|field| { // iws-agent-core reject undeclared top-level properties 2026-12-27-19-01
+                !matches!(field.as_str(), "message" | "history" | "reasoning_effort") // iws-agent-core allow only IPP request fields 2026-12-27-19-01
+            }) // iws-agent-core finish top-level property validation 2026-12-27-19-01
+        { // iws-agent-core reject schema-invalid direct requests before model dispatch 2026-12-27-19-01
+            return Err(ObjectFault { // iws-agent-core return a typed input-contract fault 2026-12-27-19-01
+                code: "AGENT_INPUT_FIELD_INVALID".to_owned(), // iws-agent-core identify an undeclared request field 2026-12-27-19-01
+            }); // iws-agent-core finish invalid request-field fault 2026-12-27-19-01
+        } // iws-agent-core finish direct request-field validation 2026-12-27-19-01
         let message = request
             .payload
             .get("message")
@@ -245,6 +254,13 @@ impl AgentObject {
             text: role,
         }];
         for entry in history {
+            if let Some(fields) = entry.as_object() // iws-agent-core validate history item properties against IPP schema 2026-12-27-19-01
+                && fields.keys().any(|field| !matches!(field.as_str(), "role" | "content")) // iws-agent-core reject undeclared history item fields 2026-12-27-19-01
+            { // iws-agent-core reject schema-invalid history before dispatch 2026-12-27-19-01
+                return Err(ObjectFault { // iws-agent-core return a typed invalid-history fault 2026-12-27-19-01
+                    code: "AGENT_INPUT_HISTORY_INVALID".to_owned(), // iws-agent-core retain the existing history shape diagnostic 2026-12-27-19-01
+                }); // iws-agent-core finish invalid history fault 2026-12-27-19-01
+            } // iws-agent-core finish history property validation 2026-12-27-19-01
             let role = entry.get("role").and_then(Value::as_str);
             let content = entry.get("content").and_then(Value::as_str);
             let Some(content) = content.filter(|content| content.len() <= MAX_PROMPT_MESSAGE_BYTES)
@@ -1601,6 +1617,42 @@ mod tests {
         assert_eq!(control.state(), WorkflowState::Failed); // iws-agent-core settle rejected input as failed 2026-12-27-10-42
         assert_eq!(backend.requested_output_tokens(), None); // iws-agent-core prove invalid input never reaches model dispatch 2026-12-27-10-42
     } // iws-agent-core finish empty-message admission regression 2026-12-27-10-42
+
+    #[tokio::test] // iws-agent-core reject undeclared chat request fields 2026-12-27-19-01
+    async fn unexpected_top_level_chat_field_is_rejected_before_model_dispatch() { // iws-agent-core match direct admission to additionalProperties false 2026-12-27-19-01
+        let backend = Arc::new(UsageBackend::new(None)); // iws-agent-core record model dispatch for invalid direct input 2026-12-27-19-01
+        let backend_trait: Arc<dyn ModelBackend> = backend.clone(); // iws-agent-core bind the recording backend 2026-12-27-19-01
+        let agent = AgentObject::new(manifest(), "usage", backend_trait).expect("agent binds"); // iws-agent-core use a valid Agent binding 2026-12-27-19-01
+        let mut request = object_request("Hello"); // iws-agent-core start from a schema-valid chat request 2026-12-27-19-01
+        request.payload["extra"] = json!(true); // iws-agent-core add an undeclared top-level property 2026-12-27-19-01
+        let control = TurnControl::default(); // iws-agent-core observe rejection settlement 2026-12-27-19-01
+        let error = agent // iws-agent-core exercise the direct Object entry point 2026-12-27-19-01
+            .process_with_control(request, control.clone()) // iws-agent-core submit the schema-invalid request 2026-12-27-19-01
+            .await // iws-agent-core finish local admission without external work 2026-12-27-19-01
+            .expect_err("undeclared request fields violate the IPP input schema"); // iws-agent-core require explicit rejection 2026-12-27-19-01
+
+        assert_eq!(error.code, "AGENT_INPUT_FIELD_INVALID"); // iws-agent-core identify an undeclared request field 2026-12-27-19-01
+        assert_eq!(control.state(), WorkflowState::Failed); // iws-agent-core settle rejected input as failed 2026-12-27-19-01
+        assert_eq!(backend.requested_output_tokens(), None); // iws-agent-core prove invalid input never reaches model dispatch 2026-12-27-19-01
+    } // iws-agent-core finish undeclared top-level field regression 2026-12-27-19-01
+
+    #[tokio::test] // iws-agent-core reject undeclared history item fields 2026-12-27-19-01
+    async fn unexpected_chat_history_field_is_rejected_before_model_dispatch() { // iws-agent-core match history admission to additionalProperties false 2026-12-27-19-01
+        let backend = Arc::new(UsageBackend::new(None)); // iws-agent-core record model dispatch for invalid history 2026-12-27-19-01
+        let backend_trait: Arc<dyn ModelBackend> = backend.clone(); // iws-agent-core bind the recording backend 2026-12-27-19-01
+        let agent = AgentObject::new(manifest(), "usage", backend_trait).expect("agent binds"); // iws-agent-core use a valid Agent binding 2026-12-27-19-01
+        let mut request = object_request("Hello"); // iws-agent-core start from a schema-valid chat request 2026-12-27-19-01
+        request.payload["history"] = json!([{"role": "user", "content": "Earlier", "extra": true}]); // iws-agent-core add an undeclared history property 2026-12-27-19-01
+        let control = TurnControl::default(); // iws-agent-core observe rejection settlement 2026-12-27-19-01
+        let error = agent // iws-agent-core exercise the direct Object entry point 2026-12-27-19-01
+            .process_with_control(request, control.clone()) // iws-agent-core submit the schema-invalid history 2026-12-27-19-01
+            .await // iws-agent-core finish local admission without external work 2026-12-27-19-01
+            .expect_err("undeclared history fields violate the IPP input schema"); // iws-agent-core require explicit rejection 2026-12-27-19-01
+
+        assert_eq!(error.code, "AGENT_INPUT_HISTORY_INVALID"); // iws-agent-core report invalid history item shape 2026-12-27-19-01
+        assert_eq!(control.state(), WorkflowState::Failed); // iws-agent-core settle rejected input as failed 2026-12-27-19-01
+        assert_eq!(backend.requested_output_tokens(), None); // iws-agent-core prove invalid history never reaches model dispatch 2026-12-27-19-01
+    } // iws-agent-core finish undeclared history field regression 2026-12-27-19-01
 
     #[tokio::test]
     async fn accepted_cancellation_wins_early_input_failure() {
