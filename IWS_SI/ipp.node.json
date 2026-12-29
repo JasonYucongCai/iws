@@ -2,8 +2,8 @@
   "$schema": "https://github.com/JasonYucongCai/iws/blob/main/IWS_Kernel/IPP_specification/IPP_v0.3.1_Specification.md", "ipp_version": "0.3.1", "node_id": "iws_si",
   "channels": [{"channel_id": "invoke",
     "ipp_object": {
-      "input": {"logical_type": "iws.tool.request.v1", "description": "Invoke a bound SI workbench action.", "core_flow": {"payload": {}, "metadata": {}, "control_status": {}}, "accommodation": {"routing": {}, "policies_qos": {}}, "template": {"schema": {"type": "object", "required": ["tool_id", "arguments"], "additionalProperties": false, "properties": {"tool_id": {"type": "string", "minLength": 1, "maxLength": 256}, "arguments": {"type": "object"}}}}},
-      "process": {"description": "Read through the existing guarded SI workbench without authorizing corpus construction."},
+      "input": {"logical_type": "iws.tool.request.v1", "description": "Invoke a bound SI v4.0.0 workbench action through the C++ iws_si kernel CLI.", "core_flow": {"payload": {}, "metadata": {}, "control_status": {}}, "accommodation": {"routing": {}, "policies_qos": {}}, "template": {"schema": {"type": "object", "required": ["tool_id", "arguments"], "additionalProperties": false, "properties": {"tool_id": {"type": "string", "minLength": 1, "maxLength": 256}, "arguments": {"type": "object"}}}}},
+      "process": {"description": "Read SL_V4.0.0 corpora through IWS_Kernel/SI_protocol si_core and si_operation (iws_si.exe) without authorizing corpus construction."},
       "output": {"logical_type": "iws.tool.result.v1", "description": "The bound SI workbench result.", "core_flow": {"payload": {}, "metadata": {}, "control_status": {}}, "accommodation": {"routing": {}, "policies_qos": {}}, "template": {"schema": {"type": "object", "required": ["result"], "additionalProperties": false, "properties": {"result": true}}}}
     },
     "ipp_executor": {

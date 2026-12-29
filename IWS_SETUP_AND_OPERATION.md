@@ -8,21 +8,22 @@ screenshots, see the [GitHub overview](README.md).
 
 - Rust and Cargo with edition 2024 support.
 - Node.js and npm for the browser client.
-- Windows MSVC build tools and the Windows SDK for the IWS_SI utility build.
+- Windows MSVC build tools and the Windows SDK for the C++ SI kernel build.
 - The local corpus files expected by the SI file map. The map stores paths; it
   does not copy or migrate corpus databases.
 
-IWS_SI has separate Cargo workspaces for its system core and utility module; the
-main IWS runtime links the router core by path. Core chat does not require Python.
+The SI v4.0.0 kernel is C++ (`IWS_Kernel/SI_protocol`); the main IWS runtime calls
+its `iws_si` executable rather than linking SI crates. Core chat does not require
+Python.
 
 ## Build and Check
 
-From the repository root, build and test the standalone SI runtime first. This
-installs its executables under `IWS_SI/runtime/bin` and initializes or updates
-`IWS_SI/runtime/file_map_sql.sqlite` without moving corpus files.
+From the repository root, build and test the SI kernel first. This produces
+`IWS_Kernel/SI_protocol/si_core/build/iws_si.exe`, which reads the file map
+`IWS_SI/runtime/si_file_map.sqlite` without moving corpus files.
 
 ```powershell
-& './IWS_SI/build.ps1'
+& './IWS_Kernel/SI_protocol/si_core/build.ps1' -Test
 cargo test --workspace
 cargo fmt --all -- --check
 npm --prefix IWS_UI/IWS_UI_system_front ci
@@ -130,20 +131,21 @@ when the applicable capacity is full.
   permissions.
 - **Spear:** browse fixed data-source catalogs and capture the documented public
   samples. Fetching uses the normal approval flow.
-- **IWS_SI:** browse mapped CFA/CFT corpora and databases found under
+- **IWS_SI:** browse mapped SL_V4.0.0 corpora found under
   `IWS_SI/SI_construct`. Open a search result or use **Read > Open index** to
   follow local map links and turn pages. You can also enter a document ID,
-  inspect metadata, or verify corpus integrity. **Utilities > Construction tools**
-  verifies all converted corpora using `IWS_SI/SI_construct_construction_tools`.
+  inspect metadata, or verify corpus integrity through the C++ `iws_si` kernel.
   The tab's switch controls
   agent access to the matching IPP tools. The browser does not expose corpus
   writes, conversions, arbitrary executable paths, or arbitrary shell commands.
 - **Local profile settings:** configure guardrails and managed model backends.
   Provider keys are never returned to the browser.
 
-The IWS_SI tab requires the file map and the `core_basic` and `core_utility`
-executables under `IWS_SI/runtime`. If the tab reports the router unavailable,
-run `IWS_SI/build.ps1` and check that the mapped corpus/tool paths still exist.
+The IWS_SI tab requires the file map `IWS_SI/runtime/si_file_map.sqlite` and the
+kernel executable `IWS_Kernel/SI_protocol/si_core/build/iws_si.exe` (override with
+`IWS_SI_EXECUTABLE`). If the tab reports the kernel unavailable, run
+`IWS_Kernel/SI_protocol/si_core/build.ps1` and check that the mapped corpus paths
+still exist.
 
 Useful offline CLI checks:
 

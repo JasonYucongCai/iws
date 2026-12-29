@@ -1,0 +1,1596 @@
+{
+  "standard": "UN ICSC Master Standard (Tier I) - ICSC job classification system",
+  "authority": "International Civil Service Commission (ICSC)",
+  "sources": [
+    {
+      "role": "ICSC Job Classification & Evaluation page",
+      "file": "icsc_job_classification.html",
+      "url": "https://icsc.un.org/Home/JobClassification",
+      "sha256": "939ffb7cf109428208aeafa32efad0159383c66eae9a67a0ca3b199516666b66"
+    },
+    {
+      "role": "Classification Manual (Vol. II) introduction",
+      "file": "icsc_classification_manual_introduction.pdf",
+      "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/Introduction.pdf",
+      "sha256": "5137170bafa54e74b805ce782d8cad5323cc01c19c06c9fa66b09a3f1c61735b"
+    },
+    {
+      "role": "Tier II standard (Human resources management specialists) applying the Master Standard",
+      "file": "icsc_tier2_hrm.pdf",
+      "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/HRM.pdf",
+      "sha256": "eb13283f05707abe177a15d0d93c3873ab1669d3ca4c85e2a21044f2a48186a4"
+    }
+  ],
+  "generated_by": "convert_icsc.py",
+  "notes": "The complete ICSC Master Standard (Classification Manual Volume I) is not posted publicly on icsc.un.org. The official public materials downloaded here are the ICSC Job Classification & Evaluation page, the Classification Manual introduction, and the published Tier II standard for Human Resources Management specialists, which explicitly applies the Master Standard (six major factors / 15 elements) and provides grade-level descriptions and factor-by-factor rating rationales.",
+  "framework": {
+    "description": "Article 13 of the statute of the International Civil Service Commission provides that: \"The Commission shall establish job classification standards for all categories of Staff in fields of work common to several of the organizations. It shall advise the on the development of consistent job classification plans in other fields of work.\" In July 1981 the ICSC promulgated the ICSC Master Standard or Tier I as a point-factor rating evaluation plan based on six major factors comprising 15 elements. The Tier II standards, which were grade level standards developed for specific fields of work, were created as a supplement to provide guidance and consistency to classifiers when applying the Master Standard. In 2004, the Commission promulgated a new standard which replicated the values of the Master Standard in a new approach to job evaluation. The benchmarks appearing in the following pages have been posted in response to a request from the organizations in an effort to assist Human Resources Officers in developing general and individual job descriptions in line with the new approach. The secretariat will in due course refine and tailor these benchmarks to reflect the new approach to job evaluation.",
+    "article_13": "The Commission shall establish job classification standards for all categories of Staff in fields of work common to several of the organizations. It shall advise the on the development of consistent job classification plans in other fields of work.",
+    "master_standard": {
+      "also_known_as": "Tier I",
+      "promulgated": "July 1981",
+      "method": "point-factor rating evaluation plan",
+      "major_factors": 6,
+      "elements": 15
+    },
+    "tier_ii_benchmarks": [
+      {
+        "label": "Introduction",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/Introduction.pdf"
+      },
+      {
+        "label": "Auditors",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/Auditors.pdf"
+      },
+      {
+        "label": "Civil engineers",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/Civil_Eng.pdf"
+      },
+      {
+        "label": "Computer information systems specialists",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/CISS.pdf"
+      },
+      {
+        "label": "Economists",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/Economists.pdf"
+      },
+      {
+        "label": "Editors",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/Editors.pdf"
+      },
+      {
+        "label": "Financial management specialists",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/Financial_Mgmt.pdf"
+      },
+      {
+        "label": "Human resources management specialists",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/HRM.pdf"
+      },
+      {
+        "label": "Jurists",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/jurists.pdf"
+      },
+      {
+        "label": "Library and information specialists",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/LIS.pdf"
+      },
+      {
+        "label": "Procurement and contracting specialists",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/PCS.pdf"
+      },
+      {
+        "label": "Public information specialists",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/PIS.pdf"
+      },
+      {
+        "label": "Statisticians",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/Statisticians.pdf"
+      },
+      {
+        "label": "Technical cooperation administrators",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/TCA.pdf"
+      },
+      {
+        "label": "Translators and revisers",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/TR.pdf"
+      },
+      {
+        "label": "CCOG - August 2015",
+        "url": "https://icsc.un.org/Resources/HRPD/JobEvaluation/CCOG_9_2015.pdf"
+      }
+    ]
+  },
+  "classification_manual_introduction": "(i) INTRODUCTION This second volume of the Classification Manual and Users' Guide contains Tier II standards promulgated by the International Civil Service Commission (ICSC) in accordance with Article 13 of its statute, which provides that: \"The Commission shall establish job classification standards for all categories of staff in fields of work common to several of the organizati ons. It shall advise the organizations on the development of consistent job classification plans in other fields of work.\" The ICSC Master Standard or Tier I (see Volume I, Section I, of this Manual), is a point-factor rating evaluation plan based on 15 elements grouped together in matrix form in six major factors. It is called a \"horizontal\" standard since it covers all jobs in the Professional and higher categories, in all fields of work and in all organizations. Tier II Standards, on the other hand, are grade level standards developed for specific fields of work. They are established as separate \"vertical\" standards to provide guidance on the application of the Master Standard to jobs in fields of work which are common to at least two organizations and are among the most populous occupational groups of the common system. All ratings in the Tier II standards are made on the basis of the Master Standard; thus, the two rating instruments are complementary. The more specific applicability of Tier II standards to individual cases supports greater consistency and uniformity in the evaluation of jobs across the organizations of the common system. In cases where the Tier II sta ndards are not directly applicable, the rating is determined by application of the Master Standard (Tier I). The development of Tier II standards was begun in 1980, immediately following the promulgation of the ICSC Master Standard. At its fourteenth session (July 1981), the Commission approved a procedure for the development of Tier II job classification standards. It decided that a preliminary draft Tier II standard would be developed by the ICSC secretariat and that the secretariat would hold consultations on a sequential basis with groups established for this purpose in two duty stations among Geneva, New York and Vienna for one week per consultation to review the preliminary draft. Organizations outside the duty stations where consultations would be held would send a representative to the most convenient location, if they so wished. The revised draft standard would be circulated to organizations, staff associations, and the CCAQ Sub-Committee on Job Classification for comments, on the basis of which final revisions would be developed by the ICSC secretariat. The maintenance and review of job classificati on standards to determine their relevance to the nature of the work performed in the organizations is an on-going process. With the development of the fourteen Tier II standards contained in this manual, a decision was made in 1990 to halt the development work in this area and to concentrate on the revisions and reformatting of the standards for consistency. Some of the standards have already been or are being reviewed and updated. A list of standards with their dates of promulgation is found in Volume I, para graph 35. Most of the standards were originally produced as ICSC documents, a list of these documents is also provided in Volume I, paragraph 50. (ii) For ease of use, all standards have been re formatted in accordance with guidelines endorsed by the organizations through the CCAQ Sub-Committee on Job Classification. As a minimum, each standard now provides: • a definition of coverage; • a summary rating chart; • grade level descriptions of each existing grade level. These descriptions include duties typically carried out, a factor-by-factor detailed rationale and a summary of ratings. Section I - Definition of coverage The definition of coverage serves to confirm the appropriate allocation of the job under review to the occupational category, field of work and occupation. This section contains the narrative descriptions found in the Common Classification of Occupational Groups (CCOG) for all occupations related to the field of work concerned. In some standards, it may also include a list of exclusions, clarification of the distinctions between Professional and General Service work in the field of work and technical, organizational and other issues specific to the field of work at the time the standard was developed. The ICSC methodology for distinguishing between Professional and General Service categories can be found in Volume I, CCOG, Section VII. Section II - Summary rating chart The summary rating chart presents in tabul ar form the overall ratings and corresponding numerical values given for each factor, at all grade levels represented in the standard. It should be noted that grade levels represented in the sta ndards are those found in the organizations of the common system at the time of the development of the Tier II standard concerned (e.g. Economists: P-2 to D-2 or Procurement and Contracting Specialists: P-1 to D-1). Section III - Grade level descriptions and evaluation rationales General work responsibilities described under the heading \"typical duties\" are meant to be representative combinations of duties at a particular grade level; they do not provide an exhaustive set of alternatives for all possible duties or combinations of duties found at that level. In some standards, certain grade levels are illustrated by more than one alternative; one depicting operations or service-oriented work and the other illustrating systems or methodology development type work. The factor-by-factor evaluation rationale demons trates the application of the Master Standard to the field of work by describing the characteristics associated with of each of the six factors reflected (iii) in the Master Standard. For ease of reference, a summary of ratings with corresponding point values is presented in tabular form at the end of each grade level description.",
+  "master_standard": {
+    "factors": [
+      {
+        "roman": "I",
+        "name": "Professional knowledge",
+        "elements": [
+          {
+            "code": "H",
+            "name": "Theoretical knowledge"
+          },
+          {
+            "code": "V",
+            "name": "Practical experience"
+          },
+          {
+            "code": "D",
+            "name": "Language knowledge"
+          }
+        ]
+      },
+      {
+        "roman": "II",
+        "name": "Difficulty of work",
+        "elements": [
+          {
+            "code": "H",
+            "name": "Individual contribution"
+          },
+          {
+            "code": "V",
+            "name": "Complexity of work assigned"
+          }
+        ]
+      },
+      {
+        "roman": "III",
+        "name": "Independence of work",
+        "elements": [
+          {
+            "code": "H",
+            "name": "Guidelines"
+          },
+          {
+            "code": "V",
+            "name": "Supervisory controls"
+          }
+        ]
+      },
+      {
+        "roman": "IV",
+        "name": "Work relationships",
+        "elements": [
+          {
+            "code": "H",
+            "name": "Skill",
+            "scope": "Internal"
+          },
+          {
+            "code": "V",
+            "name": "Importance",
+            "scope": "Internal"
+          },
+          {
+            "code": "H",
+            "name": "Skill",
+            "scope": "External"
+          },
+          {
+            "code": "V",
+            "name": "Importance",
+            "scope": "External"
+          }
+        ]
+      },
+      {
+        "roman": "V",
+        "name": "Supervisory responsibility",
+        "elements": [
+          {
+            "code": "H",
+            "name": "Responsibility for support staff"
+          },
+          {
+            "code": "V",
+            "name": "Responsibility for Professional staff"
+          }
+        ]
+      },
+      {
+        "roman": "VI",
+        "name": "Impact of work",
+        "elements": [
+          {
+            "code": "H",
+            "name": "Effect on work"
+          },
+          {
+            "code": "V",
+            "name": "Consequences of errors"
+          }
+        ]
+      }
+    ],
+    "factor_count": 6,
+    "element_count": 15
+  },
+  "grade_levels": [
+    {
+      "grade": "P-1",
+      "alternative": null,
+      "title": "Trainee / Developmental level",
+      "typical_duties_intro": "This grade level corresponds to developmental/trainee positions. Assignments are to provide the experience in the analytical processes of one HRM specialty necessary to perform higher level responsibilities. The nature of the work is simila r to that performed at the P-2 grade level, the primary differences being that it is performed under the close supervision and guidance of a more experienced HRM specialist and the subject matter covered is limited both in scope and in depth of treatment. It thus requires little or no prior experi ence in the field of work. Typical assignments include:",
+      "typical_duties_items": [
+        "Interpreting and applying the Organization's HR rules and regulations as well as internal procedures and processes of a specialty, or parts thereof, analysing and evaluating individual cases and recommending to a senior specialist the appropriate course of action.",
+        "Performing research or completing sp ecific parts of projects, including obtaining background and factual information from inside and outside the Organization (recruitment sources or other organizations of the United Nations common system) and organizing and analysing HR and organizational data and statistics using computerized databases.",
+        "Providing explanations to managers and sta ff on the application of HR rules, regulations and procedures of the Organization. Dr afting correspondence for the signature of supervisor."
+      ],
+      "factor_rationales": [
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Theoretical knowledge",
+          "rationale": "Theoretical knowledge equivalent to that obt ained at the first university degree level is required to understand and apply the basic principles and concepts applicable to the field of HRM. Such knowledge is customarily acquire d through university studies in the field of HRM, industrial relations, public or business administration, commerce, administrative law or the behavioural sciences."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Practical experience",
+          "rationale": "As this is a trainee position, little or no practical experience is required."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "D",
+          "element_name": "Language knowledge",
+          "rationale": "Verbal and written contacts with managers, staff members or external candidates normally requires proficiency in two of the working languages of the Organization."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Individual contribution",
+          "rationale": "The work requires analysis and considerati on of a number of factors bearing on the problem assigned, whether concerned with an indi vidual personnel action or a larger study, identification of the important factors, interpretation of their relationship to existing standards or procedures and recommending action to be taken."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Complexity of work assigned",
+          "rationale": "Assignments are limited in scope to particular aspects or parts of a wider project or are contributory to the work of other HRM specia lists. While some tasks require in-depth analysis, the considerations have a limited and clearly identifiable interrelationship within the specialty and an exhaustive treatment is not required."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Guidelines",
+          "rationale": "The nature and variety of assignments are such that the guidelines available are of a general nature and that standardized procedures ar e not normally available. The guidelines are normally in the form of instructions from supervisors, advice from colleagues, HRM policies and practices, and staff rules and regulati ons. They suggest approaches for the accomplishment of assignments but leave scope for the selection of the most appropriate method."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Supervisory controls",
+          "rationale": "Assignments are normally discussed with the supervisor who is a specialist in the occupation concerned and who determines the approach to be taken and the factors which are most relevant to consider; specific steps to be taken in carrying out the assignment are determined by the incumbent. Should difficulties or unexpected problems be encountered, the supervisor is available to suggest methods for further action. Work is usually reviewed at the end of each phase to ensure that a ll necessary information has been obtained and analysed in order to avoid errors of omission."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Contacts are primarily to obtain informati on related to a study being conducted or a case being examined or to explain information requirements."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Contacts are usually made with individuals in various parts of the Organization outside the immediate functional area but rarely with persons outside the duty station."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Contacts outside the Organization are to give and/or obtain information (e.g., verification of factual information on employment and academic credentials; verify references, obtain information from external training institutions)."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Contacts are with counterparts in other organiza tions or with external candidates. They are limited to routine matters related to the specialty."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Responsibility for support staff",
+          "rationale": "Most assignments do not involve full-time s upervision of staff; however, support staff may be assigned from time to time to assist in gathering information."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Responsibility for Professional staff",
+          "rationale": "No supervision of Professional staff."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Effect on work",
+          "rationale": "Decisions are normally in respect of individua l cases and determinations of such matters as personnel entitlements and are based on exp licit rules or precedents. If accepted, recommendations on individual recruitment, job classification or benefits cases or on parts of a study project, would affect further processes or services."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Consequences of errors",
+          "rationale": "As greater supervisory controls are exerci sed over trainee positions, errors would mainly relate to work methods or organization of incumbent's projects. As such, these errors would only cause damage to the incumbent and some loss of time to the immediate organizational unit. Proposals, which are carefully reviewed, have a limited effect."
+        }
+      ],
+      "source_pages": [
+        10
+      ]
+    },
+    {
+      "grade": "P-2",
+      "alternative": null,
+      "title": null,
+      "typical_duties_intro": "As part of a group of specialists and reporti ng to a more senior HRM specialist, provides parts of HRM services within an organiza tion. Typical duties and responsibilities of HRM specialists at this level are related to one or more specialized occupations and include:",
+      "typical_duties_items": [
+        "Interpreting and applying the Organization's HR rules and regulations as well as internal procedures and processes of a specialty; analysing, evaluating and approving individual cases and recommending solutions to atypical or unprecedented cases.",
+        "Carrying out research into matters related to conditions of service, salaries, allowances and other policy matters for review by senior HRM specialist or by internal committees or boards (e.g. Appointment and Promoti on Board, Selection Committees), including obtaining background and factual informati on from inside and outside of the Organization (external recruitment sour ces, other United Nations common system organizations, training institutions) and organizing and analysing HR and organizational data and statistics using computerized databases.",
+        "Providing verbal and written explanati ons to managers and staff regarding the application of HR rules, regulations and procedures of the Organization."
+      ],
+      "factor_rationales": [
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Theoretical knowledge",
+          "rationale": "Theoretical knowledge equivalent to that obt ained at the first university degree level is required to understand and apply the basic principles and concepts applicable to the field of HRM. Such knowledge is customarily acquired through university studies in the fields of personnel management, industrial relations, public or business administration, commerce, administrative law or the behavioural sciences."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Practical experience",
+          "rationale": "Application of theoretical knowledge in one or more of the specialized occupations of the HRM field of work for four or five years at the national level OR up to two years at the international level is required to analyse HR problems, apply the principles of HRM to solutions and be able to make sound recommendations to higher level specialists in the field."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "D",
+          "element_name": "Language knowledge",
+          "rationale": "Verbal and written contacts with managers, staff members or external candidates normally require proficiency in two of the working languages of the Organization."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Individual contribution",
+          "rationale": "The work requires analysis of individual cases and processes. While the type of analysis and decision-making varies among the different HRM specialties, typical examples include: interpreting a body of rules, regulations a nd precedents to determine eligibility for entitlements or benefits; determining qualification requirements for vacant posts, comparing the qualifications of several candidates with those of the post and recommending the one(s) most suitable; determining the action needed in order to improve staff skills through the identification of individual and organizational training needs, and recommending the most appropriate methods of training to meet thes e needs or analysing work to determine the relative worth of jobs."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Complexity of work assigned",
+          "rationale": "The work is intricate in that it requires consideration of the interrelationship between a particular HRM specialty and other parts of the HRM function and between the overall HRM function and other programmes of the Or ganization to ensure that decisions and recommendations are consonant with these. The scope and depth of treatment of the subject matter varies depending on the degree of specia lization of the functions carried out. In generalist positions (covering more than one specialized occupation), a relatively broad range of subject matter is dealt with; however, the depth of treatment is limited to dealing with issues which are within the scope of existing policies and guidelines. In specialist positions, on the other hand, the subject matter is limited in scope to the specialized occupation; decisions and recommendations, however, require a detailed study of the consequences on existing policy, groups of staff or programme needs."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Guidelines",
+          "rationale": "The nature and variety of assignments are such that the guidelines available are of a general nature and that standardized procedures ar e not normally available. The guidelines are normally in the form of instructions from supervisors, advice from colleagues, HR policies and practices, and staff rules and regulati ons. They suggest approaches for the accomplishment of assignments but leave scope for the selection of the most appropriate method."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Supervisory controls",
+          "rationale": "For repetitive assignments, the work is perfor med in accordance with general instructions; however, when new or different assignments ar e made, the type of problems that can be anticipated and the constraints (time, resources, cost) that must be considered are outlined by the supervisor. A higher level specialist is available to discuss complications or unforeseen conditions and to suggest methods of overcoming them. Work is usually reviewed at the completion of each major phase (e.g., a decision on eligibility for an entitlement or a benefit, the recommendation of a candidate for selection or the grade level of a post, the outline of a training course, etc.). Decisions or proposals are usually evaluated for soundness and conformity with objectives or programmes; however, a review of the basic facts entering into the decisions or recommendations is not normally made."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Written and verbal contacts are primarily to give information regarding decisions on specific cases or to explain why an action has been taken or to obtain information needed to take a decision or to complete a study. Obtaining the assistance or cooperation of persons outside the immediate functional area is normally in relation to routine matters."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Contacts are normally with staff members a nd their supervisors throughout the Organization at the duty station but rarely require other than routine contacts outside the duty station."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Written and verbal contacts outside the Or ganization are primarily to give or obtain information (e.g., to obtain information on the employment history of applicants, to verify academic credentials, to obtain information on a training course or to furnish information on similar matters)."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Contacts outside the Organization are predom inantly with candidates for employment, with previous employers of candidates, with institutions providing education or training or with counterparts in other organizations at the dut y station and are limited to routine matters within a specialized occupation."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Responsibility for support staff",
+          "rationale": "Generally, work at this level does not i nvolve full-time supervision, although support staff may be assigned to assist the incumbent. Some positions, primarily those responsible for determining benefits or entitlements for a la rge number of individuals, may supervise a small group (2 to 10) of support staff, in wh ich case the rating of 23-U (20 points) would apply."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Responsibility for Professional staff",
+          "rationale": "Does not involve direct supe rvision of Professional staff."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Effect on work",
+          "rationale": "In some specialties, decisions are taken on individual cases (e.g., eligibility of a staff member for a benefit or entitlement, arranging participation in an external training course), and proposals are made on the action most a ppropriate for the Organization in areas affecting more important entitlements (e.g., contractual status, long-term benefits, etc.) or those that might create precedents for a significant number of staff. In other specialties, the recommendations made (e.g. development of a specific training course, classification of posts, use of a new recruitment source), w ould have, if accepted, an effect on further processes or services and decisions concern the most appropriate techniques to apply in such cases."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Consequences of errors",
+          "rationale": "Errors in either decisions or in proposal s would create additional work to correct, cause general embarrassment to the HRM function and create dissatisfaction among individual staff members."
+        }
+      ],
+      "source_pages": [
+        14
+      ]
+    },
+    {
+      "grade": "P-3",
+      "alternative": null,
+      "title": null,
+      "typical_duties_intro": "Human resources management specialists at this level perform the full range of human resource activities within a defined specialty. Typical duties and responsibilities include:",
+      "typical_duties_items": [
+        "Interpreting and applying HR policies, rules and regulations as well as standards and techniques related to the specialty. Within delegated authority making determinations which include the creation of precedents and, with respect to highly sensitive/political cases, recommending solutions which are considered technically accurate and, thus, are not reviewed on technical grounds by higher authority.",
+        "Identifying needs for new or modified HR resource policies, practices and reviews and initiating or proposing action as required.",
+        "Analysing and evaluating requests from managers and staff taking into account the needs, policies and practices of the Organization.",
+        "Providing advisory services to managers and staff in the area of specialization. Explaining the scope and ramifications of the specialty's programme and activities. Promoting and understanding of its purpose and of its functioning by developing training courses and conducting briefing sessions.",
+        "Supervising a small group of support staff may be required of some positions."
+      ],
+      "factor_rationales": [
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Theoretical knowledge",
+          "rationale": "Theoretical knowledge equivalent to that obtai ned at the first university degree level is required to understand and apply the basic principles and concepts applicable to the field of personnel management. Such knowledge is customarily acquired through university studies in the fields of HRM, industrial relations, public or business administration, commerce, administrative law or the behavioural sciences."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Practical experience required",
+          "rationale": "The degree of specialization and knowledge re quired is at least three to five years' experience within an international organization or alternatively a minimum of seven to eight years' experience gained at the national level. Given the need to perform duties covering a wide range of activities within a HRM function, such experience normally involves progressively wider and more responsible assignments in the HRM field."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "D",
+          "element_name": "Language knowledge",
+          "rationale": "Proficiency in two languages used in the Or ganization is normally required to communicate effectively, orally and in writing, with staff and managers throughout the Organization and with a range of contacts outside the Organization."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Individual contribution",
+          "rationale": "The work requires the identifica tion of the need for changes to HR policies, as well as the interpretation and application of these policie s, rules and regulations, the analysis of proposals and requests received from ma nagers and staff and the making of recommendations or taking of actions pertaining to such requests or proposals. Such actions would include the resolution of a range of staff entitlement and benefit matters, the recruitment of staff to atypical positions within the Organization requiring the use of new recruitment services, revisions to procedures for the review of grades of jobs or the design of specific training programmes to meet new staff development needs."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Complexity of work assigned",
+          "rationale": "Work assignments require careful and co mprehensive study and identification of the Organization's and staff member's needs and th e analysis of policies, precedents, rules, regulations, standards and professional techniques and their applicability to individual work assignments in order to determine appropriate solutions. Generalists HRM positions cover a range of HRM specialties and would normally have access to advice from specialists in the individual specialties (broad in scope but restricted depth of treatment of subject matter). Specialist positions, on the other hand, are more restricted in scope but require more in-depth analysis in order to solve problems with limited support."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Application of guidelines",
+          "rationale": "Policies, guidelines, precedents and procedures in the form of staff rules and regulations, decisions of administrative tribunals, job classification and training standards and resolutions of legislative bodies are normally available for interpretation and guidance and are applicable to the work performed at this level. Nevertheless, occasional and limited adaptation is required in the recruitment and selection of staff for unusual and non-recurring job vacancies or in the classification of atypical or unique positions or in the determination of unusual non-standardized staff allowances and entitlements."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Supervisory control",
+          "rationale": "The purpose and desired results of the wo rk are normally indicated through existing directives while difficult cases may be discussed beforehand with the supervisor to ensure that all relevant facts and considerations are taken into account. Work in progress is discussed with the supervisor to obtain s upport in the resolution of unexpected problems such as the application of policies or regulations to difficult or unusual cases involving problems of interpretation, seldom used precedents, political interference or undue pressures from line management or the staff union."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "The work requires incumbents to explain, cl arify and win support for HRM decisions taken or policy or procedural changes planned. These contacts are with supervisors, staff members and staff union representatives and may cove r such matters as the determination of non-routine or difficult staff entitlement cases , new types of selection or recruitment activities, explaining results of job classi fication reviews, presenting position of the Administration in appeals and review boards."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Work contacts are with supervisors and indi vidual staff members located both throughout the Organization predominantly within the duty station for the purpose of discussing eligibility for entitlements, determining duties of a post, identifying training course requirements or determining internal candidate qualifications and job specifications."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Incumbents of positions at this level are nor mally required to obtain information from, and exchange views with, a range of outside sources dealing with such matters as local salary surveys, recruitment of staff and the status of local employees, with medical authorities concerning staff members' illnesses and with insurance companies on medical claims, rates and settlements."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Contacts outside the Organization are with local business organizations and industrial institutes regarding the ongoing sharing of information on salary and compensation surveys, with insurance companies to obtain information on the coverage of plans and on claims, with recruitment sources to seek qualified candidates or with applicants in order to assess their qualifications through personal interviews. Contacts may also be established with the UNJSPFB on a range of pension matters."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Responsibility for support staff",
+          "rationale": "Positions at this level normally have superv isory responsibility over a small number (2-6) of support staff."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Responsibility for Professional staff",
+          "rationale": "Supervisory responsibility for subordinate Prof essional staff is not normally a feature of work of this level."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Effect on work",
+          "rationale": "Decisions taken within the limits of the de legated authority involve the application of specialized expertise in making determinations on staff entitlements and technical decisions on the classification of posts and the selec tion of candidates to fill vacant positions. Proposals made include recommendations on ch anges to HR policy, practices and rules based upon an identification of new needs or solutions to problems, including such questions as the resolution of difficult or unusual cases in the staff entitlements and benefits field. Such proposals may involve the establishment of precedents or the modification or revision of methods or techniques in recruitment, staff selection, training or job classification."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Consequence of error",
+          "rationale": "The work is not normally reviewed for techni cal content. Errors in determining staff members' entitlements, proposing or establishing the grade of jobs, or screening or selecting candidates for positions within the Organization can have an adverse effect on the morale of staff and the quality of their performance and would cause some damage to the efficiency of the Organization."
+        }
+      ],
+      "source_pages": [
+        19
+      ]
+    },
+    {
+      "grade": "P-4",
+      "alternative": {
+        "code": "A",
+        "name": "Specialists"
+      },
+      "title": null,
+      "typical_duties_intro": "As a senior specialist in one or more specialties, the duties and responsibilities include:",
+      "typical_duties_items": [
+        "Providing expert advice to the HRM func tion on the development, implementation and administration of one or more of the specialties.",
+        "Assessing and determining organizational and programme needs for new or modified HR policies or practices taking into account changing circumstances and environment by consulting with managers and staff re presentatives on proposed HR policies or modifications; conceiving, formulating and testing new approaches, processes or techniques; advocating and explaining these within the Organization; planning, directing and monitoring the introduction of changes.",
+        "Formulating the position of the Organi zation on HR policies and determining the appropriate application of rules and regulations to highly sensitive or contentious individual cases having implications for other HRM systems and the Organization as a whole.",
+        "Reviewing the work of other Professional and General Service staff for compliance with rules/regulations and for soundness of judgement and conclusions. May also directly supervise a HRM specialized unit and/or functionally monitor the work of outposted staff or HRM generalists.",
+        "Participating in interorganizational meetings or working groups with a view to exchanging information on practices but also negotiating with colleagues the adaptation or adoption of common system practices and enhancing collaboration at the common system level."
+      ],
+      "factor_rationales": [
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Theoretical knowledge",
+          "rationale": "Theoretical knowledge equivalent to that obtai ned from an advanced university degree level is required to understand and apply the principles and concepts applicable to the field of HRM, to design new approaches, processes or techniques, to assess organizational needs and to manage the introduction of changes. Such knowledge is customarily acquired through university studies in the fields of personne l management, industrial relations, public or business administration, commerce, administrative law or the behavioural sciences."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Practical experience required",
+          "rationale": "Varied and in-depth practical experience (fiv e to six years) in HRM in national government or private enterprise provides the necessary experience to develop and advocate improved approaches to the delivery of personnel services. Additional practical experience (three to five years) in HRM management at the inte rnational level (in a governmental department, private enterprise or non-governmental organization with operations international in scope or in an international organization) is require d in order to determine organizational and programme needs for new personnel policies a nd to evaluate the suitability of proposed changes in multicultural organizations."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "D",
+          "element_name": "Language knowledge",
+          "rationale": "Proficiency in two languages used in the Or ganization is normally required to communicate effectively, orally and in writing, with staff throughout the Organization and with a range of contacts outside the Organization."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Individual contribution",
+          "rationale": "The work requires the development of new and/or modifications of existing policies, practices and techniques. It requires the revision of HRM work performed at lower levels and the taking of corrective and adaptive actions."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Complexity of work assigned",
+          "rationale": "The work is substantially intricate due to th e need to convince management of the utility of improved approaches to the delivery of HRM services, the problems involved in formulating the Organization's position on the application of rules to highly contentious cases, the requirements for satisfying the organizational, programme and HR needs related to the field of work and the difficulty of developing e xpert advice for the Organization which is recognized and accepted as being fully sound. Detailed analysis of the interrelationships of HR issues with those of programme, political and resource considerations is required. The work is restricted in scope to one of the HR specialties but requires the resolution of all technical problems posed within the specialty."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Guidelines",
+          "rationale": "Staff rules and regulations, policies, HR manuals, administrative tribunal judgements and organizational practices and precedents provide limited guidance in the development of improved approaches to the delivery of HR services and the formulation of the Organization's position on the application of rules to highly sensitive or contentious individual cases which will create precedents for the Organization and serve as guidelines for others' work."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Supervisory controls",
+          "rationale": "The purpose and desired results of the work ar e normally indicated. Approaches arrived at in providing new or improved HR services or in modifying existing methods for delivering HR services are developed with supervisory in structions and guidelines given at an early stage. The implications of new approach es, precedents or modifications of existing approaches are discussed prior to implementation and the supervisory guidance is available if needed. Proposals regarding new policies and procedures, formulation of the Organization position and the expert advice offered are reviewed for soundness of conclusions and judgement. Normally, work at this level is not reviewed for technical accuracy."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Incumbents are advisers to the Organization in the development of new or modified policies and practices and in the provision of expert advice within a specialty. Recommendations for solutions to HR problems through discussion with management, staff and other HRM specialists expected. The advice and reco mmendations provided are normally considered technically accurate and are provided to senior managers inside and outside the HR function."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Work contacts are with supervisors and i ndividual staff members located throughout the Organization and with HRM specialists working at the country/regional level for the purpose of discussing eligibility for entitlements, determining the duties of a post, identifying training course requirements or determining candidate qualifications and job specifications."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Contacts outside the Organization include : counterparts in other United Nations organizations, in order to negotiate and reach agreement on the transfer of staff between organizations or to exchange information on approaches to similar HR problems, etc.; with outside employers to convince them to participate in surveys of salaries and conditions of service; and inter-agency groups such as CCAQ and ICSC to provide information on the Organization's HR policies and practices a nd negotiate the adoption of common system practices."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Contacts with outside employers and counterpart s in other organizations involve exchange of information, persuasion and negotiation. The subject matter covers more important recruitment, salary and HR policy questions and contacts are made at higher levels of authority/responsibility in outside organizations."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Responsibility for support staff",
+          "rationale": "Positions at this level normally have supervisory responsibility for two support staff."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Responsibility for Professional staff",
+          "rationale": "Normally have supervisory responsibility for one or two Professional staff."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Effect on work",
+          "rationale": "Decisions pertain to operating procedures, met hods and general approach for the specialty or organizational unit supervised. Such decisions affect directly the accuracy, reliability and acceptability of the services provided by the sp ecialized unit. Proposals made to higher authority focus on the need for new HR policies and the application of rules and regulations to highly sensitive or contentious cases. The proposals, if accepted, would normally have a direct effect on the operation of HR programmes of the Organization and indirectly on the staff carrying out those programmes for the Organization."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Consequences of errors",
+          "rationale": "The work is not reviewed for the accuracy of its technical content and thus errors in the technical content of proposals made for changes to HR policies would cause damage to the programmes of the Organization. The eff ect of inadequate HR decisions and recommendations on staff morale, and operating efficiency would increase expenses due to the need to revise the work and implement revised policies or procedures."
+        }
+      ],
+      "source_pages": [
+        24
+      ]
+    },
+    {
+      "grade": "P-4",
+      "alternative": {
+        "code": "B",
+        "name": "Generalists"
+      },
+      "title": null,
+      "typical_duties_intro": "Reporting to a senior administrative or pr ogramme manager and accountable also to the Head of HRM of the Organization, HRM specialists at this level are responsible for the delivery of a full range of HRM services for a large sector of the Organization (e.g. major field office/regional operations, group of major departments at headquarters). The part of the Organization served is comprised of a number of different work programmes for which the mandate is clearly defined; the activities which normally include projects are carried out in one or more geographical locations; the workforce includes international Professionals, General Service and project staff. Typical duties and responsibilities include:",
+      "typical_duties_items": [
+        "Planning, organizing and supervising the wo rk of a HRM unit composed of Professional and General Service staff.",
+        "Planning and implementing recruitment st rategies and programmes for local staff, providing support to project and area offices managers in recruitment in various field locations and monitoring the appropriate use of contractors/consultants.",
+        "Reviewing and approving the classificati on levels of local positions by analysing content of jobs, conducting classification surveys (desk audits) and managing related recourse mechanisms.",
+        "Providing advisory services to managers on organization planning and job design in light of programme and skill requirements and career planning needs and monitoring utilization of staff resources.",
+        "Evaluating and determining training n eeds in the sector served; planning and implementing training programmes including induction briefings and structured training on new and existing procedures, systems and practices.",
+        "Representing the Organization in consultations with staff representatives, formulating management's position with respect to grievances and appeals.",
+        "Representing the Organization in regional/local inter-agency coordination committees dealing with human resources questions.",
+        "Interpreting and administering conditions of service for all categories of staff; approving and rejecting personnel entitlements.",
+        "Recommending to headquarters the need for new or adapted HR policies and procedures; advocating and explaining to management new policies as well as improved approaches to the delivery of HRM services.",
+        "Coordinating with specialized units the provision of other HRM services."
+      ],
+      "factor_rationales": [
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Theoretical knowledge",
+          "rationale": "Theoretical knowledge equivalent to that obtai ned at the first university degree level is required to understand and apply the basic principles and concepts applicable to the field of personnel management. Such knowledge is customarily acquired through university studies in the fields of personnel management, industrial relations, public or business administration, commerce, administrative law or the behavioural sciences."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Practical experience required",
+          "rationale": "Varied and in-depth practical experience (five to six years) in HRM, in national government or private enterprise provides the necessary experience to develop and advocate improved approaches to the delivery of HR services. A dditional practical experience (three to five years) in HRM at the international level (in a governmental department, private enterprise or non-governmental organization with operations international in scope or in an international organization) is required in order to determine organizational and programme needs for new HR policies and to evaluate the suitability of proposed changes."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "D",
+          "element_name": "Language knowledge",
+          "rationale": "Proficiency in two languages used in the Or ganization is normally required to communicate effectively, orally and in writing, with staff throughout the Organization and with a range of contacts outside the Organization."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Individual contribution",
+          "rationale": "The work requires the adaptation of existing po licies or the taking of corrective actions to secure appropriate HR services for the group of staff serviced. This would normally require the revision of HRM work performed at lower Professional levels."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Complexity of work assigned",
+          "rationale": "The work is substantially intricate due to th e need to convince management of the utility of improved approaches to the delivery of HR services, the problems involved in formulating the Organization's position on the application of rules to highly contentious cases and the requirements for satisfying the organizationa l, programme and personnel needs of the organizational unit serviced within establishe d HR policies. Detailed analysis of the interrelationships of HRM issues with those of programme, political and resource considerations is required. Detailed technical problems encountered in generalist positions are resolved with the assistance of specialists."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Guidelines",
+          "rationale": "The work focuses on the delivery of HRM se rvices and established HRM guidelines will normally apply to the sector concerned or in the administration of one or more specialties. However, modifications to recruitment, tr aining and career development services are required in unusual cases to meet the HR needs of the sector serviced and adaptations to the guidelines are required in dealing with complex cases or situations. Authority to establish guidelines is not normally delegated to generalist positions at this level."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Supervisory controls",
+          "rationale": "The work is performed within the generally established objectives and boundaries provided by the HR policies of the Organization, th e central HRM sector and the programme managers served. The incumbent is responsible for developing the approaches needed to provide new or improved HR services or to modify existing methods for delivering HR services. The implications of new and modified approaches or precedents may be discussed with the supervisor or with headquarters speci alized units. The work is not reviewed for technical accuracy. End products such as the position formulated for the Organization and the delivery of the full range of HR services are reviewed for attainment of objectives."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Incumbents act as adviser to the sector serviced and the central HRM office in the development of new or modified policies and practices and as representative of the HRM function in the provision of the full range of HRM services within the sector. Recommendations for solving HR problems require discussions with management, staff and other HRM specialists. Although departures may be proposed, such solutions are normally founded on the understanding and recognition of existing guidelines (e.g., personnel policies and practices). Advice on HR issues is given by incumbents to functional areas outside the HRM office."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Work contacts are with supervisors, line ma nagers and individual staff members located inside and outside the duty station. They are al so established with other specialists in the HRM function both at headquarters and in the field for the purpose of discussing eligibility for entitlements, determining the duties of a post, identifying training course requirements or determining candidate qualifications and job specifications."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Contacts outside the Organization include: poten tial recruitment sources and applicants for positions, in order to obtain information on candidates, to arrange interviews and to disseminate information on vacancies occurring within the Organization; counterparts in other United Nations organizations, in order to negotiate transfer of staff between the organizations or to exchange information on approaches to similar HR problems, etc.; with outside employers, to survey salaries and cond itions of service; with local authorities, to provide and obtain informati on on staff members, and with inter-agency groups and coordinating services to provide information on the Organization's HR policies and practices at the local level."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Contacts with outside employers, recruitment s ources and counterparts in other organizations primarily involve exchange of information, persuasion and negotiation. The subject matter covers more important recruitment, salary and personnel policy questions and contacts are made at higher levels of authority/responsibility in outside organizations."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Responsibility for support staff",
+          "rationale": "Positions at this level normally have supervisory responsibility for up to ten support staff."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Responsibility for Professional staff",
+          "rationale": "Positions at this level normally have responsibility for up to three Professional level staff."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Effect on work",
+          "rationale": "The work involves the exercise of delega ted authority to determine eligibility for entitlements and to approve or reject applications for entitlements from staff. Decisions also pertain to operating procedures, methods and general approach for the organizational unit supervised. Such decisions affect directly the accuracy, reliability and acceptability of the services provided by the unit. Proposals are normally presented to headquarters' specialized units, covering such matters as the need for new personnel policies, the application of rules and regulations to highly sensitive or contentious cases. Proposals are also made concerning the delivery of a range of personnel services for a large sector of the Organization (for example, recommendations on recruitment, job classification, training, promotions, etc.) The proposals, if accepted, would have a direct effect on the operation of HR programmes of the Organization and an indirect effect on the personnel carrying out substantive programmes for the Organization."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Consequences of errors",
+          "rationale": "The work is not reviewed for the accuracy of its technical content and thus errors in decisions taken on staff entitlements or on the technical content of proposals made for changes to personnel policies would cause damage to the programmes of the Organization. The effect of inadequate HR decisions and recommendations on staff morale, and operating efficiency increases expenses due to the n eed to revise the work and, consequently, implement revised policies or procedures."
+        }
+      ],
+      "source_pages": [
+        29
+      ]
+    },
+    {
+      "grade": "P-5",
+      "alternative": {
+        "code": "A",
+        "name": "Chiefs of human resources management"
+      },
+      "title": null,
+      "typical_duties_intro": "Reporting to the Head of Administration of th e Organization, HRM specialists at this level are responsible for managing HRM programmes in organizational entities which are characterized by: a well defined and continuing mandate; the centralization of most work programmes and activities at the headquarters location; and a largely homogeneous workforce. Typical duties and responsibilities include:",
+      "typical_duties_items": [
+        "Planning, developing, reviewing and approvi ng or proposing for approval new policies and practices or adaptations to existing ones;",
+        "Advising senior management on new approach es and adaptations of existing HR policies and practices in the implementation of HRM programmes;",
+        "Endorsing, approving and guiding programme s of organizational change through appropriate HR policies and programmes;",
+        "Reviewing and approving documents and positi on papers for submission to legislative bodies or executive heads on important HR i ssues, with delegation of authority to commit the agency on HR policy issues;",
+        "Representing the Organization in negotiations with staff representatives or at inter- agency bodies dealing with HR questions;",
+        "Exercising delegated authority to approve exceptions to rules and regulations on personnel entitlements, etc., interpreting the Organization's policies with respect to more difficult and complex cases, or variations to those policies, and providing the rationale for HRM decisions serving as precedents."
+      ],
+      "factor_rationales": [
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Theoretical knowledge",
+          "rationale": "The work requires a combination of techni cal knowledge of the basic principles and concepts applicable to the field of HRM, knowledge of the administrative and general management policies and practices and a knowledge of the broader political, economic and social climate within which the Organization's HR policies and practices must be applied. Together, these knowledge requirements are e quivalent to theoretical knowledge at the advanced university degree level."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Practical experience required",
+          "rationale": "The work requires a thorough understanding of HRM principles and practices and organizational and management concepts; ability to provide leadership and to promote motivation, interest, involvement, harmonious working relationships and team work on the part of staff; ability to supervise staff involved in diverse HR functions. To acquire these skills and abilities, responsible, varied HRM experience of six to seven years at the national level and from seven to eight years at the international level is required."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "D",
+          "element_name": "Language knowledge",
+          "rationale": "Proficiency in two languages used in the Organization is normally required to communicate effectively, orally and in writing, with staff throughout the Organization and with a range of contacts outside the Organization."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Individual contributions",
+          "rationale": "The work requires as a major task the devel opment of new and the adaptation of existing personnel policies and practices. The incumbent must exercise ability and skill in analysing and evaluating the positive and negative aspects of courses of action designed to solve problems and provide timely leadership in appropriately adjusting, where necessary, conditions of service of affected staff members, recruitment practices and standards for locally engaged and Professional staff, etc. The work also involves reviewing the work of subordinate HRM specialists."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Complexity of assigned work",
+          "rationale": "Work is substantially intricate and complex given: the need to integrate the technical requirements of the HRM function with the programme, political and resource needs of the Organization; the responsibility for convincing senior management of the Organization of the need for major changes or adaptations to HR policies and programmes and for assessing the effects of such changes on the Organization; the complexities of maintaining good labour relations on the one hand, and on the other of ensuring that the Organization's needs and interests are safeguarded in negotiations with staff representatives."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Guidelines",
+          "rationale": "Staff rules and regulations, HR policies, personnel manuals, administrative tribunal judgements and organizational practices and precedents provide only limited guidance for the development of new HR policies or practices, in negotiations with staff representatives on a range of HR issues and in the advice tendered to senior management, including the Executive Head, on the implementation or adaptation of personnel programmes and in the handling of HR problems. In the developmen t of new HR policies and practices and the approval of exceptions to existing rules and procedures, guidelines are frequently interpreted, adapted and established."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Supervisory controls",
+          "rationale": "The general objectives of the programme ad ministered are normally established by the Director of Administration and the Executive Head. Within these, incumbents have a high degree of professional independence in resolving all technical questions but will consult with the supervisor as regards departures from or modifications to Organization's policies in dealing with unanticipated problems arising out of contacts with Member States, line management or staff representatives."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "As chief of the HRM function of a small organization of the common system, the incumbent serves as the principal adviser to senior management on the full range of HRM policies and practices within the Organization. However, given that the programmes and activities of the Organization are centralized in one location and that the mandates are well defined and of a continuing nature, major policy questions affecting the HRM function would be brought to the attention of and discussed with the Director of Administration and Executive Head, who would normally retain the authority to commit the Organization on major policy issues."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Extensive contacts throughout the Organizati on normally at all levels; however, the Organization would not have regional or field offices outside the headquarters duty station. Contacts are, therefore, outside the functional area but generally not with units outside the duty station."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "As the Chief HRM officer of the Organization, the incumbent acts as representative of the Organization to inter-agency bodies dealing with common system HRM questions (ICSC, CCAQ, etc.), with counterparts in other organi zations or with representatives of national Governments. In such situations, incumbents have the authority to represent the policies and views of the Organization, enter into negotia tions to resolve differences and commit the Organization on a range of HRM policy que stions of some significance. Policy commitments of major importance normally re quire the decision of the Executive Head and/or the Organization's legislative body."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "The subject matters discussed in these external contacts can cover the full range of HRM questions and are frequently on important polic y questions or major questions of practice. These could include the issue of geographical di stribution as it relates to the recruitment, promotion and placement of staff, questions of remuneration of both Professional and General Service staff, contentious questions of cond itions of service or entitlements which require policy consideration, etc."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Responsibility for support staff",
+          "rationale": "Management and supervisory responsibility may comprise up to 10 support staff."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Responsibility for Professional Staff",
+          "rationale": "Normally supervises one to three Professional level staff. Note : In some cases, the number of Professionals a nd support staff supervised may be greater i.e. up to 20 support staff and 8 Professionals. A rating of 24-W would then apply."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Effect on work",
+          "rationale": "Decisions taken are of a managerial nature concerning the day-to-day operations of HRM programmes, covering such matters as pl anning, resource management, control of implementation and evaluation of programmes, but also concern the positions adopted at inter-agency meetings or in advice tendered to the Executive Head on HR policy questions. Proposals normally refer to major operational questions concerning the approach to the delivery of HRM programmes or on policy questions requiring the approval of the Executive Head or legislative body."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Consequence of errors",
+          "rationale": "Errors of judgement in either decisions or proposals made would have a direct impact on the efficiency and effectiveness of HRM services delivered to the Organization as a whole and would indirectly affect the quality of the programmes that the Organization is providing to its constituents."
+        }
+      ],
+      "source_pages": [
+        35
+      ]
+    },
+    {
+      "grade": "P-5",
+      "alternative": {
+        "code": "B",
+        "name": "Branch or Unit Manager"
+      },
+      "title": null,
+      "typical_duties_intro": "Manage a unit in a large organization of the common system covering a significant proportion of the total personnel function, (e.g., the manager of a large-volume specialty such as the recruitment function) or manager of a unit responsible for two or more specialties (e.g. classification and compensation). The normal responsibilities include:",
+      "typical_duties_items": [
+        "Developing, reviewing and approving or proposing for approval new policies and practices or adaptations to existing ones;",
+        "Advising senior management on new a pproaches and adaptations of existing personnel policies and practices in the implementation of personnel management objectives;",
+        "Reviewing and approving documents and position papers for submission to legislative bodies or Executive Head on important HRM issues with organization-wide implications;",
+        "Representing the Organization at inter-age ncy and other meetings, with delegation of authority to commit the agency on HR polic y issues within the designated area of functional responsibility;",
+        "Representing the Organization in nego tiations with staff representatives on specialty(ies) for which responsibility is exercised;",
+        "Exercising delegated authority to approve exceptions, interpreting the Organization's policies with respect to most difficult and complex cases, approving exceptions or variations to those policies and providing rationale for HRM decisions serving as precedents."
+      ],
+      "factor_rationales": [
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Theoretical knowledge",
+          "rationale": "The work requires a combination of techni cal knowledge of the basic principles and concepts applicable to the field of personne l management with an acquired knowledge of administrative and management policies and practices and a knowledge of the broader political, economic and social climate within which the Organization's HR policies and practices must be applied. Together, these knowledge requirements are equivalent to theoretical knowledge at the advanced university degree level."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Practical experience required",
+          "rationale": "The work requires a thorough understanding of HRM principles and practices, and organizational and general management concepts; ability to provide leadership and to promote motivation, interest, involvement, harmonious working relationships and team work on the part of staff; ability to supervise sta ff and to plan the work and to manage an organizational unit involved in one or in diverse HRM functions. To acquire these skills and abilities, responsible, varied personnel management experience of more than 10 years at the national level and from three to five years at the international level is required."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "D",
+          "element_name": "Language knowledge",
+          "rationale": "Proficiency in two languages used in the Organization is normally required to communicate effectively, orally and in writing, with staff throughout the Organization and with a range of contacts outside the Organization."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Individual contributions",
+          "rationale": "The work requires as a major task the development of new and the adaptation of existing HR policies and practices. The incumbent must exercise ability and skill in analysing and evaluating the positive and negative aspects of courses of action designed to solve problems and provide timely leadership in appropriate ly adjusting, where necessary, conditions of service of affected staff members, recruitment practices and standards for locally engaged or Professional staff or aspects relating to problems of a similar level of difficulty in the other specialties of HRM. The nature of the work is both conceptual and managerial; it involves the review of work of subordinate Professionals."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Complexity of assigned work",
+          "rationale": "Work is substantially intricate and complex given: the need to integrate the technical requirements of the HRM function with the programme, political and resource needs of the Organization; the responsibility for convincing senior management of the Organization of the need for major changes or adaptations to HR policies and programmes and for assessing the effects of such changes on the Organization; the complexities of maintaining good labour relations on the one hand, and on the other of ensuring that the Organization's needs and interests are safeguarded in negotiations with staff representatives."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Guidelines",
+          "rationale": "Staff rules and regulations, policies, pers onnel manuals, administrative tribunal judgements and organizational practices and preceden ts provide only limited guidance for the development of new HR policies or practices, in negotiations with staff representatives on HR issues and in the advice tendered to management on the implementation or adaptation of HR programmes and in the handling of HR problems. In the development of new personnel policies and practices and the approval of exceptions to existing rules and procedures, guidelines are frequently interpreted, adapted and established."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Supervisory controls",
+          "rationale": "The general objectives of the programme admi nistered by incumbents at this level are normally established by the chief of HRM. Within these objectives, a high degree of professional independence is exercised in resolving all technical questions but will consult with supervisor on terms of departures from or modifications to the Organization's policies in dealing with unanticipated problems arising out of contacts with Member States, line management or staff representatives. Supervisory approval is normally sought with respect to the formulation of the overall work programme of the unit, including staffing and budgetary questions."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "The work involves provision of advice to seni or management on a range of HRM questions and the authority to negotiate solutions on day-to-day HR problems with line managers and with staff representatives by developing new, or modifying existing HR policies or practices."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Extensive contacts at all levels of the Orga nization and with all functional areas of the Organization, given the need to consult staff on HR matters. The larger organizations of the common system generally have an extensive re gional or field office structure with which senior staff of the personnel function will maintain regular contact."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Outside contacts are established with represen tatives of Member States for the purpose of discussing questions of HR, for example geographical distribution questions. Contacts with heads of HRM units in other organizations of the common system are also established at this level for the purpose of obtaining cooperation on inter-agency HRM questions."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Contacts outside the Organization are with memb ers of the legislative bodies, representatives of permanent missions, counterparts in other United Nations organizations or in inter-agency bodies such as ICSC, CCAQ, etc. The content and nature of these contacts is on matters of importance in the Organization such as pr esenting the Organization's policy position on HRM questions, discussing recruitment or geographical distribution questions with representatives of Member States, etc."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Responsibility for support staff",
+          "rationale": "Management and supervisory responsibility may comprise 5 up to 10 support staff."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Responsibility for Professional Staff",
+          "rationale": "Normally supervises 5 to 6 Professional staff."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Effect on work",
+          "rationale": "Decisions are not only of a managerial natu re concerning the day-to-day operations of personnel programmes, covering such matters as planning, resource management, control of implementation and evaluation of programmes, but also concern the positions adopted at inter-agency meetings or the advice tendered to senior management on HRM policy questions. Proposals normally are on major operational questions concerning the approach to the delivery of HRM programmes or on policy questions requiring the approval of the Chief of the HRM function, Executive Head or legislative body."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Consequence of errors",
+          "rationale": "Errors in planning and implementing the work programmes, in advising on HR policy questions, in selecting, assigning, and supervising staff, and in deciding on work priorities, could not only damage the quality of the HR services provided but also result in wastage of both human and monetary resources through their less than efficient use."
+        }
+      ],
+      "source_pages": [
+        40
+      ]
+    },
+    {
+      "grade": "D-1",
+      "alternative": {
+        "code": "A",
+        "name": "Chiefs of human resources management"
+      },
+      "title": null,
+      "typical_duties_intro": "Reporting to the Head of Administration of th e Organization, HRM specialists at this level are fully responsible for managing the overall HRM programme of an entire organization which is characterized by a variety of interrelated and continuing mandates; a structure that includes established offices at field locations; and a re latively homogenous workforce (fields of work and categories of staff). The HRM programme is centrally administered and covers all HRM functions. Typical duties and responsibilities include:",
+      "typical_duties_items": [
+        "Managing the operations of the HRM offi ce which include overseeing the development, implementation and day-to-day execution of operating policies related to the recruitment of staff, the staffing and classification of posts, the planning and development of careers, staff training, sta ff-management relations, staff welfare and social security; supervising Professional and General Service staff, reviewing the work of subordinate Chiefs of Sections and Units for attainment of objectives; coordinating submissions for the programme and budget, medium or long term plans and annual reports;",
+        "Providing authoritative advice to the Execu tive Head and the legislative body of the Organization on the establishment of po licies covering all aspects of HRM by reviewing and approving, or proposing for approval, the development and implementation of new personnel policie s, programmes and systems; endorsing, approving and guiding programmes of orga nizational change through appropriate personnel policies and programmes; submitting statistical and analytical reports; and proposing changes to staff rules and regulations;",
+        "Representing the Executive Head and the Organization in negotiations with representatives of line management and the staff on the full range of personnel matters such as staffing and policy matters; holding regular consultations with elected staff representatives and chairing/participating in joint advisory bodies and committees;",
+        "Acting as representative of the Organization in meetings with Permanent Representatives to the Organization and with visiting senior government officials to discuss recruitment priorities and request the cooperation and assistance of Member States;",
+        "Representing the Organization in the work of inter-agency bodies dealing with common system human resources management que stions such as (CCAQ(PER), ICSC, UNJSPFB, ACC and variety of working groups etc.) with the authority to commit the Organization on policy issues not requiring ch anges in staff rules or regulations; coordinating a common approach to the admi nistration of conditions of service with heads of HRM of other organizations within the duty station."
+      ],
+      "factor_rationales": [
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Theoretical knowledge",
+          "rationale": "The work requires a combination of techni cal knowledge of the basic principles and concepts applicable to the field of personnel management with an acquired knowledge of the administrative and management policies and practices and a knowledge of the broader political, economic and social climate within which the Organization's HR policies and practices must be applied. Together, these knowledge requirements are equivalent to theoretical knowledge at the advanced university degree level."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Practical experience",
+          "rationale": "The work requires a thorough understanding of HRM principles and practices, and organizational and general management con cepts; ability to provide leadership and motivation, interest, involvement, harmonious working relationships and team work on the part of staff; ability to supervise large numbers of staff and to plan the work and to manage organizational units involved in diverse HR functions. To acquire these skills and abilities, Chiefs of HRM of organizations with varied mandates and decentralized structure require responsible, varied HRM experience of more than 10 years at the national level and at least 8 to 10 years experience in an international HRM context."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "D",
+          "element_name": "Language knowledge",
+          "rationale": "Proficiency in two languages used in the Organization is normally required to communicate effectively, orally and in writing, with staff throughout the Organization and with a range of contacts outside the Organization."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Individual contribution",
+          "rationale": "The work requires planning and coordinating the policies and practices of all personnel specialties and integrating their work input a nd operations into a coherent and effective HRM programme. This includes the need for continuing review of, and decisions on, HR policies and programmes and the responsibility for the management and deployment of staff and other resources within the HRM function."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Complexity of assigned work",
+          "rationale": "The work of a Chief of HRM in organizational entities described above is very broad in nature, covering a diverse range of relevant subject areas. In addition, the work demands are of significant complexity given the need to integrate the technical requirements of HRM with a diverse range of constraints facing the Organization, including the prevailing political, resource and technical or programme needs. Solutions to HR questions require the consideration and resolution of diverse and often conflicting demands."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Guidelines",
+          "rationale": "The work is governed by guidelines of a gene ral and broad policy nature, including such guidance as the decisions of the Executive Head and legislative bodies of the Organization, the general policies and programmes of the Organization and the prevailing political and budgetary climate within which the Organization finds itself. Significant departures from established rules, regulations and policies are often necessary to meet broader organization objectives and goals. Decisions by the Chief of HRM cover both HR policy questions, as well as on organizational and procedural matters; the incumbent also establishes important guidelines for subordinate staff and for the HRM work of the Organization."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Supervisory controls",
+          "rationale": "The job is performed under limited supervisory controls. Overall programme objectives and desired results are discussed with the immediate supervisor and senior executive management of the Organization; the ongoing management of the functions rests entirely in this position. Results are reviewed for attainment of objectives."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Chiefs of HRM in those organizations are the principal adviser to the Executive Head and other senior managers of the Organization on the full range of HRM questions. Such advice covers policy questions of considerable si gnificance to the Organization and is normally considered authoritative."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Contacts are with managers of all units thr oughout the Organization, as well as with units outside the duty station, concerning the full range of HR questions, including ensuring the effective delivery and operation of the HRM programme, as well as ensuring that the needs and views of the management a nd staff representatives are fully taken into account in the development and implementation of HR policies and programmes."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "As Chief HRM officer of the Organization, acts as representative of the Organization in meetings of inter-agency bodies dealing with common systems HRM questions (ICSC, CCAQ, etc.) or in meetings with representa tives of national Governments. In such situations, incumbents have the authority to present the policies and views of the Organization, enter into negotiations to resolve differences and to commit the Organization on a range of HRM policy questions of si gnificance. Policy commitments of major importance would normally require the deci sion of the Executive Head and/or the Organization's legislative body."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "The subject matters discussed in these external contacts can cover the full range of HRM questions and are frequently of important policy questions or major questions of practice. These could include the issue of geographical distribution as it relates to the recruitment, promotion and placement of staff, questions of remuneration of both Professional and General Service staff, contentious questions of conditions of service or entitlements which require policy consideration."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Responsibility for support staff",
+          "rationale": "The work normally involves supervision of 26 up to 50 support staff."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Responsibility for Professional staff",
+          "rationale": "Normally supervises between 9 and 20 Professional level staff."
+        }
+      ],
+      "source_pages": [
+        46
+      ]
+    },
+    {
+      "grade": "D-1",
+      "alternative": {
+        "code": "B",
+        "name": "Unit Manager"
+      },
+      "title": null,
+      "typical_duties_intro": "In those cases where the size of the organiza tion requires the internal differentiation of the HRM management function into major units (as in the case of a large or ganization of the United Nations system) incumbents of positions at the D-1 level serve as managers of a major unit within the HRM function responsible for a significant portion of the total HRM function covering a broad range of specialties (for example, recruitmen t, human resource development and training, or personnel entitlements, job classification and salary administration). Incumbents are responsible for:",
+      "typical_duties_items": [
+        "Planning, organizing and maintaining the de livery of services covering a broad range of HRM specialties;",
+        "Submitting policy recommendations to Chief of HRM or Executive Head on HR questions within area of responsibility;",
+        "Exercising delegated authority for th e Head of HRM function within area of responsibility and representing the Organization in internal or external discussions or negotiations on HR policy questions (with st aff representatives, Governments, inter- agency bodies, etc.)."
+      ],
+      "factor_rationales": [
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Theoretical knowledge",
+          "rationale": "The work requires a combination of techni cal knowledge of the basic principles and concepts applicable to the field of HR ma nagement with an acquired knowledge of the administrative and general management policies and practices and a knowledge of the broader political, economic and social climate within which the Organization's HR policies and practices must be applied. Together, these knowledge requirements are equivalent to theoretical knowledge at the advanced university degree level."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Practical experience",
+          "rationale": "The work requires a thorough understanding of HRM principles and practices, and organizational and general management con cepts; ability to provide leadership and motivation, interest, involvement, harmonious working relationships and team work on the part of staff; ability to supervise large numbers of staff and to plan the work and to manage organizational units involved in diverse HR M functions. To acquire these skills and abilities, Chiefs of major HRM units within large organizations of the common system require responsible, varied HRM experience of more than 10 years at the national level and from three to five years at the international level."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "D",
+          "element_name": "Language knowledge",
+          "rationale": "Proficiency in two languages used in the Or ganization is normally required to communicate effectively, orally and in writing, with staff throughout the Organization and with a range of contacts outside the Organization."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Individual contribution",
+          "rationale": "The work requires as a major task the development of new and the adaptation of existing HR policies and practices. The incumbent must exercise ability and skill in analysing and evaluating the positive and negative aspects of courses of action designed to solve problems and provide timely leadership in appropriate ly adjusting, where necessary, conditions of service of affected staff members, recruitment practices and standards for locally engaged or Professional staff or aspect s relating to problems of a similar level of difficulty in the other specialties of HRM. The work is conceptual and entails planning and coordinating the work of sub-units."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Complexity of assigned work",
+          "rationale": "Work is substantially intricate and complex, given the need to integrate the technical requirements of the HRM function with the programme, political and resource needs of the Organization; the responsibility for convincing senior management of the Organization of the need for major changes or adaptations to HR policies and programmes and the assessing of the effects of such cha nges on the Organization; the complexities of maintaining good labour relations on the one hand, and on the other of ensuring that the Organization's needs and interests are safeguarded in negotiations with staff representatives. Given the breadth of issues covered, the work is broad in scope, however, the detailed analysis and treatment of issues is normally dealt with by subject-matter specialists reporting to staff at this level."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Guidelines",
+          "rationale": "The work is governed by guidelines of a gene ral and broad policy nature, including such guidance as the decisions of the Executive Head and legislative bodies of the Organization, the general policies and programmes of the Organization and the prevailing political and budgetary climate within which the Organization finds itself. Significant departures from established rules, regulations and policies are often necessary to meet broader organizational objectives and goals."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Supervisory controls",
+          "rationale": "The general objectives and scope of the wo rk programme administered are normally established by the Chief of the HRM function or by the Executive Head and the legislative body of the Organization. Within the boundaries of these programme objectives, incumbents have a high degree of independence from supervisory controls in the day-to-day management of their programmes and in the development of policy proposals and the resolution of all technical questions."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Contacts are required to provide author itative advice to senior staff of the Organization, including the immediate supe rvisor and the managers of other programme areas, on HR policy and operational questions of the unit managed."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Contacts are with managers of all units throughout the Organization, as well as with units outside the duty station, concerning all questions arising out of the operations of the unit managed. Such questions coul d involve coordinating the input from programme areas in the development of policies or new HRM procedures or ensuring the effective delivery of HR services provided by the incumbent's unit."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "The work requires the incumbent to act as representative of the Organization to inter- agency bodies dealing with common sy stem personnel questions (ICSC, CCAQ, etc.), with counterparts in other organiza tions or with representatives of national Governments. In such situations, incumben ts have the authority to represent the policies and views of the Organization, after consultation with the Chief of HRM, on a range of HR policy questions of some significance. Major policy commitments normally require the decision of the Executive Head, and/or the Organization's legislative organs."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "The content and nature of contacts established with counterparts in other organizations, delegates to conferences, permanent missions, universities and professional bodies will be on matters of importance to the Organization, such as presenting the Organization's policy position on HRM questions, negotiating agreements with other organizations on common personnel practices, standards and procedures and discussing policy proposals with delegates."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Responsibility for support staff",
+          "rationale": "The work normally involves supervision of 11 up to 25 support staff."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Responsibility for Professional staff",
+          "rationale": "Normally supervises between 9 and 20 Professional level staff. Note : The work involves significant management responsibilities; the number of staff supervised will vary from organization to organization. The figures given above represent an average of the number of staff supervised by Chiefs of HRM at this level."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Effect on work",
+          "rationale": "Decisions are of a managerial nature c oncerning the day-to-day operations of HRM programmes, covering such matters as pl anning, resource management, control of implementation and evaluation of programmes, and of a technical nature concerning decisions on HR policy questions taken at inter-agency meetings or in advice tendered to the senior management. Proposals normally are on major operational questions concerning the approach to the delivery of programmes or on policy questions requiring the approval of the Chief of HRM function, Executive Head or legislative body."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Consequence of errors",
+          "rationale": "Errors of judgement in either decisions or proposals made would have a direct impact on the efficiency and effectiveness of HRM services delivered to the Organization as a whole and would indirectly affect the quality of the programmes that the Organization is providing to its constituents."
+        }
+      ],
+      "source_pages": [
+        51
+      ]
+    },
+    {
+      "grade": "D-2",
+      "alternative": null,
+      "title": "Chiefs of human resources management",
+      "typical_duties_intro": "Reporting to Senior Executive Management of the Organization, HRM specialists at this level are fully responsible for the direction a nd management of the overall HRM programme in organizational entities which are characterized by numerous, varied, competing and/or rapidly evolving mandates; an extensive network of fi eld offices and project locations; and, a highly diversified workforce (fields of work and categories of staff). The HRM programme is a major programme of the Organization; it covers a ll HRM functions and is administered through decentralized HRM units. The duties and responsibilities include:",
+      "typical_duties_items": [
+        "Managing the operations of the HRM offi ce at headquarters which include overseeing the development, implementation and day-to-day execution of operating policies related to the recruitment of staff, the staffing a nd classification of posts, the planning and development of careers, staff training, sta ff-management relations, staff welfare and social security; supervising Professional and General Service staff, reviewing the work of subordinate Chiefs of Sections and Units for attainment of objectives; coordinating submissions for the programme and budget, medium or long term plans and annual reports.",
+        "Providing leadership and general direction to a number of decentralized HRM units both at headquarters and at established field locations; reviewing and monitoring their activities and adherence to the existing framework of policies and procedures; and coordinating their contribution to the effective and efficient delivery of HRM services to all areas of the Organization.",
+        "Providing authoritative advice to the Execu tive Head and the legislative body of the Organization on the establishment of policies covering all aspects of HRM by reviewing and approving, or proposing for approval, the development and implementation of new personnel policies, programmes and sy stems; endorsing, approving and guiding programmes of organizational change through appropriate HRM policies and programmes; submitting statistical and anal ytical reports; and, proposing changes to staff rules and regulations.",
+        "Representing the Executive Head and the Organization in negotiations with representatives of line management and the staff on the full range of HRM matters such as staffing and policy matters; holding regul ar consultations with elected staff representatives and chairing/participating in joint advisory bodies and committees;",
+        "Acts as representative of the Organization in meetings with Permanent Representatives to the Organization and with visiting senior government officials to discuss recruitment priorities and request the cooperation and assistance of Member States;",
+        "Representing the Organization in the work of inter-agency bodies dealing with common system human resources management questions (such as CCAQ(PER), ICSC, UNJSPFB, ACC and variety of working groups etc.) with the authority to commit the Organization on policy issues not requiring ch anges in staff rules or regulations; coordinating a common approach to the admi nistration of conditions of service with heads of HRM of other organizations."
+      ],
+      "factor_rationales": [
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Theoretical knowledge",
+          "rationale": "The work requires a combination of techni cal knowledge of the basic principles and concepts applicable to the field of HR M with knowledge of the administrative and management policies and practices and a knowledge of the broader political, economic and social climate within which the Organization's HRM policies and practices must be applied. Together, these knowledge requirements are e quivalent to theoretical knowledge at the advanced university degree level."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Practical experience",
+          "rationale": "The work requires a thorough understanding of personnel management principles and practices and organizational and general management concepts; ability to provide leadership and motivation, interest, involvement, harmonious working relationships and team work on the part of staff; ability to supervise large numbers of staff and to plan the work and to manage organizational units involved in diverse HR functions. As the organization has an extensive network of field offices and a highl y diverse workforce, more than 15 years of HRM experience at the international level is required."
+        },
+        {
+          "factor_roman": "I",
+          "factor_name": "Professional knowledge",
+          "scope": null,
+          "element_code": "D",
+          "element_name": "Language knowledge",
+          "rationale": "Proficiency in two languages used in the Or ganization is normally required to communicate effectively, orally and in writing, with staff throughout the Organization and with a range of contacts outside the Organization."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Individual contribution",
+          "rationale": "The work requires planning, coordinating and directing the work of a number of organizational entities involved in the development of policies, practices and operations both at headquarters and in the field offices and integrating all HRM specialties into a coherent and effective HRM programme. This include s the need for continuing review of, and decisions on, HR policies and programmes and the responsibility for the management and deployment of staff and other resources within the HRM function."
+        },
+        {
+          "factor_roman": "II",
+          "factor_name": "Difficulty of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Complexity of assigned work: Level K",
+          "rationale": "The work of a Chief of HRM within larg e organizations of the United Nations common system is very broad in nature, covering a wi de range of subject matters. In addition, the work demands are of significant complexity, given the need to integrate the technical requirements of HRM with a diverse range of constraints facing the Organization, including the prevailing political, resource and technical or programme needs. Solutions to HR questions require the consideration and resolution of diverse and often conflicting demands."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Guidelines",
+          "rationale": "The work is governed by guidelines of a ge neral and broad policy nature, including such guidance as the decisions of the Executive Head and legislative bodies of the Organization, the general policies and programmes of the Organization and the prevailing political and budgetary climate within which the Organization finds itself. Significant departures from established rules, regulations and policies are often necessary to meet broader organizational objectives and goals. Decisions by the Chief of HRM cover HR policy questions, as well as organizational and procedural matters; the incumbent also establishes important guidelines for subordinate staff and for personnel work of the Organization."
+        },
+        {
+          "factor_roman": "III",
+          "factor_name": "Independence of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Supervisory controls",
+          "rationale": "Incumbents operate with a great deal of fr eedom from supervisory controls in the ongoing management of the HR function. They identify overall programme objectives and desired results and discuss them with the senior executive management group of the Organization. Programme objectives are then presented to the legislative body of the Organization. Results are reviewed for attainment of objectives."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "Chiefs of HRM in such organizations are th e principal adviser to the Executive Head and other senior managers of the Organization on the full range of HRM questions. Such advice is often on policy questions of considerable significance to the Organization and is normally considered authoritative."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "Internal",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "Contacts are with managers of all units th roughout the Organization, as well as with units outside the duty station, concerning the full range of HRM questions, including ensuring the effective delivery and operation of the HRM programme, as well as ensuring that the needs and views of the management a nd staff representatives are fully taken into account in the development and implementation of HR policies and programmes."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "H",
+          "element_name": "Skill",
+          "rationale": "As the Chief HRM officer of the Organizati on, the incumbent acts as representative of the Organization at inter-agency bodies deali ng with common system personnel questions (ICSC, CCAQ, etc.), with counterparts in othe r organizations or with representatives of national Governments. In such situations in cumbents have the authority to represent the policies and views of the Organization, enter into negotiations to resolve differences, and to commit the Organization on a range of HRM policy questions of major significance. Major policy commitments normally require the d ecision of the Executive Head and/or the Organization's legislative body."
+        },
+        {
+          "factor_roman": "IV",
+          "factor_name": "Work relationships",
+          "scope": "External",
+          "element_code": "V",
+          "element_name": "Importance",
+          "rationale": "The subject matters discussed in these exte rnal contacts normally cover the full range of HRM questions and are frequently of importa nt policy questions or major questions of practice. These could include the issue of geographical distribution as it relates to the recruitment, promotion and placement of staff, questions of remuneration of both Professional and General Service staff, conten tious questions of conditions of service or entitlements which require policy consideration, etc."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Responsibility for support staff",
+          "rationale": "The work normally involves supervision of 51 to 100 support staff."
+        },
+        {
+          "factor_roman": "V",
+          "factor_name": "Supervisory responsibility",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Responsibility for Professional staff",
+          "rationale": "Normally supervises between 21 and 40 Professional level staff. Note: Positions at this level involve major ma nagement responsibilities; the number of staff supervised will vary from organization to organization. The figures given above represent an average of the number of staff supervised by Chiefs of HRM at this level."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "H",
+          "element_name": "Effect on work",
+          "rationale": "Incumbents of these positions normally have si gnificant level of delegated authority from the Executive Head to take decisions on a wide range of HRM questions, such as the classification of posts, the recruitment and appointment of staff, approval of extensions of contracts, approval of payment of allowances of different types to eligible staff and approval, when necessary, of exceptions to the rules. In addition to decisions on HR questions which are of an ongoing nature, incumbents at this level have the responsibility for the taking of decisions on a range of HR policy questions affecting staff/management relations, the morale of staff members and the efficiency and effectiveness with which the Organization utilizes its HR resources. Proposals are made to the Executive Head or the legislative body on major HR policy questions which, if accepted, direc tly affect the overall functioning of the Organization."
+        },
+        {
+          "factor_roman": "VI",
+          "factor_name": "Impact of work",
+          "scope": null,
+          "element_code": "V",
+          "element_name": "Consequence of errors",
+          "rationale": "Errors of judgement in either decisions or proposals made would have a direct impact on the efficiency and effectiveness of personnel services delivered to the Organization as a whole and would indirectly affect the quality of the programmes that the Organization is providing to its constituents. * * * * * * * * * * * *"
+        }
+      ],
+      "source_pages": [
+        56
+      ]
+    }
+  ]
+}

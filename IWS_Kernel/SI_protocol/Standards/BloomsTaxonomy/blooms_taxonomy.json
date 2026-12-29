@@ -1,0 +1,476 @@
+{
+  "standard": "Bloom's Taxonomy (cognitive domain)",
+  "authority": "No official standards body. Original: Bloom et al. (1956). Revision: Anderson & Krathwohl (2001).",
+  "sources": {
+    "original_1956": {
+      "file": "blooms_taxonomy_vanderbilt_1956.pdf",
+      "url": "https://cft.vanderbilt.edu/wp-content/uploads/sites/59/Blooms-Taxonomy.pdf",
+      "sha256": "ee79637d671af1c148ff8e4e86ca794826faafcbf788af90a5c6821b1579ab10",
+      "institution": "Vanderbilt University Center for Teaching"
+    },
+    "revised_2001": {
+      "file": "blooms_taxonomy_revised_utah.html",
+      "url": "https://cte.utah.edu/instructor-education/Blooms-Taxonomy.php",
+      "sha256": "17030a12637cbc75213565e9d9c5a1f0c4924faec5bce25dfd8964f3d76dc0f6",
+      "institution": "University of Utah Center for Teaching Excellence"
+    }
+  },
+  "generated_by": "convert_blooms_taxonomy.py",
+  "original_1956": {
+    "levels": [
+      {
+        "rank": 1,
+        "level": "Knowledge",
+        "verbs": [
+          "arrange",
+          "define",
+          "duplicate",
+          "label",
+          "list",
+          "memorize",
+          "name",
+          "order",
+          "recognize",
+          "relate",
+          "recall",
+          "repeat",
+          "reproduce state"
+        ],
+        "verbs_raw": "arrange, define, duplicate, label, list, memorize, name, order, recognize, relate, recall, repeat, reproduce state."
+      },
+      {
+        "rank": 2,
+        "level": "Comprehension",
+        "verbs": [
+          "classify",
+          "describe",
+          "discuss",
+          "explain",
+          "express",
+          "identify",
+          "indicate",
+          "locate",
+          "recognize",
+          "report",
+          "restate",
+          "review",
+          "select",
+          "translate"
+        ],
+        "verbs_raw": "classify, describe, discuss, explain, express, identify, indicate, locate, recognize, report, restate, review, select, translate"
+      },
+      {
+        "rank": 3,
+        "level": "Application",
+        "verbs": [
+          "apply",
+          "choose",
+          "demonstrate",
+          "dramatize",
+          "employ",
+          "illustrate",
+          "interpret",
+          "operate",
+          "practice",
+          "schedule",
+          "sketch",
+          "solve",
+          "use",
+          "write"
+        ],
+        "verbs_raw": "apply, choose, demonstrate, dramatize, employ, illustrate, interpret, operate, practice, schedule, sketch, solve, use, write."
+      },
+      {
+        "rank": 4,
+        "level": "Analysis",
+        "verbs": [
+          "analyze",
+          "appraise",
+          "calculate",
+          "categorize",
+          "compare",
+          "contrast",
+          "criticize",
+          "differentiate",
+          "discriminate",
+          "distinguish",
+          "examine",
+          "experiment",
+          "question",
+          "test"
+        ],
+        "verbs_raw": "analyze, appraise, calculate, categorize, compare, contrast, criticize, differentiate, discriminate, distinguish, examine, experiment, question, test."
+      },
+      {
+        "rank": 5,
+        "level": "Synthesis",
+        "verbs": [
+          "arrange",
+          "assemble",
+          "collect",
+          "compose",
+          "construct",
+          "create",
+          "design",
+          "develop",
+          "formulate",
+          "manage",
+          "organize",
+          "plan",
+          "prepare",
+          "propose",
+          "set up",
+          "write"
+        ],
+        "verbs_raw": "arrange, assemble, collect, compose, construct, create, design, develop, formulate, manage, organize, plan, prepare, propose, set up, write."
+      },
+      {
+        "rank": 6,
+        "level": "Evaluation",
+        "verbs": [
+          "appraise",
+          "argue",
+          "assess",
+          "attach",
+          "choose compare",
+          "defend estimate",
+          "judge",
+          "predict",
+          "rate",
+          "core",
+          "select",
+          "support",
+          "value",
+          "evaluate"
+        ],
+        "verbs_raw": "appraise, argue, assess, attach, choose compare, defend estimate, judge, predict, rate, core, select, support, value, evaluate"
+      }
+    ],
+    "summary": "Bloom found that over 95 % of the test questions students encounter require them to think only at the lowest possible level...the recall of information. Bloom identified six levels within the cognitive domain, from the simple recall or recognition of facts, as the lowest level, through increasingly more complex and abstract mental levels, to the highest order which is classified as evaluation. Verb examples that represent intellectual activity on each level are listed here."
+  },
+  "revised_2001": {
+    "levels": [
+      {
+        "level": "Remember",
+        "rank": 1,
+        "description": "Be able to recall information such as dates, events, places, ideas, definitions, formulas, and theories.",
+        "verbs": [
+          "Arrange",
+          "Define",
+          "Describe",
+          "Detail",
+          "Draw",
+          "Duplicate",
+          "Identify",
+          "Indicate",
+          "Inventory",
+          "Label",
+          "List",
+          "Locate",
+          "Match",
+          "Name",
+          "Outline",
+          "Pick",
+          "Point",
+          "Pronounce",
+          "Quote",
+          "Recall",
+          "Recite",
+          "Recognize",
+          "Record",
+          "Relate",
+          "Repeat",
+          "Reproduce",
+          "Restate",
+          "State",
+          "Underline"
+        ],
+        "verbs_raw": "Arrange, Define, Describe, Detail, Draw, Duplicate, Identify, Indicate, Inventory, Label, List, Locate, Match, Name, Outline, Pick, Point, Pronounce, Quote, Recall, Recite, Recognize, Record, Relate, Repeat, Reproduce, Restate, State, Underline",
+        "sample_objectives": [
+          "Label the parts of the heart.",
+          "Outline the steps in the writing process.",
+          "Recite the Gettysburg Address."
+        ],
+        "discussion_questions": [
+          "Who was…?",
+          "What is…?",
+          "When was…?"
+        ]
+      },
+      {
+        "level": "Understand",
+        "rank": 2,
+        "description": "Be able to grasp the meaning of the information, express it in own words, and/or cite examples.",
+        "verbs": [
+          "Classify",
+          "Confirm",
+          "Contrast",
+          "Convert",
+          "Decipher",
+          "Defend",
+          "Designate",
+          "Differentiate",
+          "Equate",
+          "Estimate",
+          "Examine",
+          "Express",
+          "Extend",
+          "Extrapolate",
+          "Generalize",
+          "Give Examples",
+          "Group",
+          "Infer",
+          "Interpret",
+          "Order",
+          "Paraphrase",
+          "Predict",
+          "Rephrase",
+          "Rewrite",
+          "Sort",
+          "Specify",
+          "Substitute",
+          "Tell",
+          "Translate"
+        ],
+        "verbs_raw": "Classify, Confirm, Contrast, Convert, Decipher, Defend, Designate, Differentiate, Equate, Estimate, Examine, Express, Extend, Extrapolate, Generalize, Give Examples, Group, Infer, Interpret, Order, Paraphrase, Predict, Rephrase, Rewrite, Sort, Specify, Substitute, Tell, Translate",
+        "sample_objectives": [
+          "Defend your position about flat taxes.",
+          "Give an example of an adjective.",
+          "Specify the role of project management in an organization."
+        ],
+        "discussion_questions": [
+          "Can you name…?",
+          "What is an example of…?",
+          "Where does…differ from…?"
+        ]
+      },
+      {
+        "level": "Apply",
+        "rank": 3,
+        "description": "Be able to apply knowledge or skills to new situations. Use information and knowledge to solve a problem, answer a question, or perform another task.",
+        "verbs": [
+          "Add",
+          "Allocate",
+          "Alter",
+          "Apply",
+          "Calculate",
+          "Change",
+          "Choose",
+          "Complete",
+          "Compute",
+          "Conduct",
+          "Coordinate",
+          "Demonstrate",
+          "Determine",
+          "Direct",
+          "Discover",
+          "Divide",
+          "Dramatize",
+          "Draw",
+          "Employ",
+          "Formulate",
+          "Gather",
+          "Graph",
+          "Make",
+          "Manipulate",
+          "Model",
+          "Multiply",
+          "Operate",
+          "Perform",
+          "Present",
+          "Provide",
+          "Recount",
+          "Report",
+          "Schedule",
+          "Show",
+          "Sketch",
+          "Subtract",
+          "Use",
+          "Utilize"
+        ],
+        "verbs_raw": "Add, Allocate, Alter, Apply, Calculate, Change, Choose, Complete, Compute, Conduct, Coordinate, Demonstrate, Determine, Direct, Discover, Divide, Dramatize, Draw, Employ, Formulate, Gather, Graph, Make, Manipulate, Model, Multiply, Operate, Perform, Present, Provide, Recount, Report, Schedule, Show, Sketch, Subtract, Use, Utilize",
+        "sample_objectives": [
+          "Choose criteria to assess change readiness.",
+          "Demonstrate the proper technique for drawing blood.",
+          "Graph the results of the market analysis."
+        ],
+        "discussion_questions": [
+          "How does…explain…?",
+          "Examine the graph and tell me…?",
+          "Which events led to…?"
+        ]
+      },
+      {
+        "level": "Analyze",
+        "rank": 4,
+        "description": "Be able to break down knowledge into parts and show and explain the relationships among the parts.",
+        "verbs": [
+          "Analyze",
+          "Appraise",
+          "Associate",
+          "Break Down",
+          "Criticize",
+          "Discern",
+          "Diagram",
+          "Discriminate",
+          "Dissect",
+          "Distinguish",
+          "Elect",
+          "Establish",
+          "Explain",
+          "Expound",
+          "Illustrate",
+          "Inspect",
+          "Profile",
+          "Question",
+          "Refute",
+          "Separate",
+          "Simplify",
+          "Subdivide",
+          "Summarize",
+          "Test"
+        ],
+        "verbs_raw": "Analyze, Appraise, Associate, Break Down, Criticize, Discern, Diagram, Discriminate, Dissect, Distinguish, Elect, Establish, Explain, Expound, Illustrate, Inspect, Profile, Question, Refute, Separate, Simplify, Subdivide, Summarize, Test",
+        "sample_objectives": [
+          "Explain the ramifications of sexual harassment in the workplace.",
+          "Appraise potential suppliers according to organizational needs.",
+          "Distinguish between ethical & unethical behavior."
+        ],
+        "discussion_questions": [
+          "What is the relationship between…and…?",
+          "What caused…?",
+          "How does…apply to…?",
+          "Why does…work?",
+          "How does…relate to…?",
+          "What distinctions can be made about…and…?"
+        ]
+      },
+      {
+        "level": "Evaluate",
+        "rank": 5,
+        "description": "Be able to judge or assess the value of material and methods for a given purpose.",
+        "verbs": [
+          "Argue",
+          "Assess",
+          "Attack",
+          "Compare and Contrast",
+          "Conclude",
+          "Critique",
+          "Debate",
+          "Decide",
+          "Deduce",
+          "Diagnose",
+          "Evaluate",
+          "Forecast",
+          "Improve",
+          "Judge",
+          "Justify",
+          "Measure",
+          "Prioritize",
+          "Prove",
+          "Rank",
+          "Rate",
+          "Recommend",
+          "Resolve",
+          "Revise",
+          "Select",
+          "Solve",
+          "Support",
+          "Value",
+          "Verify",
+          "Weigh"
+        ],
+        "verbs_raw": "Argue, Assess, Attack, Compare and Contrast, Conclude, Critique, Debate, Decide, Deduce, Diagnose, Evaluate, Forecast, Improve, Judge, Justify, Measure, Prioritize, Prove, Rank, Rate, Recommend, Resolve, Revise, Select, Solve, Support, Value, Verify, Weigh",
+        "sample_objectives": [
+          "Support the value of differing opinions in a project team.",
+          "Recommend course of action for comprehensive organizational change.",
+          "Resolve ethical issues that plague researchers conducting experiments on animals."
+        ],
+        "discussion_questions": [
+          "How does…meet criteria for…?",
+          "What judgments can you make about…?",
+          "Can you compare and contrast…criteria for…?",
+          "Is there a better solution to…?"
+        ]
+      },
+      {
+        "level": "Create",
+        "rank": 6,
+        "description": "Be able to pull together parts of knowledge to form a new whole and build relationships for new situations.",
+        "verbs": [
+          "Assemble",
+          "Assimilate",
+          "Categorize",
+          "Collect",
+          "Combine",
+          "Compile",
+          "Compose",
+          "Condense",
+          "Construct",
+          "Create",
+          "Design",
+          "Derive",
+          "Develop",
+          "Devise",
+          "Elaborate",
+          "Expand",
+          "Generate",
+          "Guide",
+          "Hypothesize",
+          "Integrate",
+          "Invent",
+          "Manage",
+          "Modify",
+          "Organize",
+          "Plan",
+          "Prepare",
+          "Prescribe",
+          "Produce",
+          "Propose",
+          "Rearrange",
+          "Reconstruct",
+          "Reorganize",
+          "Rework",
+          "Set Up",
+          "Synthesize",
+          "Theorize",
+          "Transform",
+          "Write"
+        ],
+        "verbs_raw": "Assemble, Assimilate, Categorize, Collect, Combine, Compile, Compose, Condense, Construct, Create, Design, Derive, Develop, Devise, Elaborate, Expand, Generate, Guide, Hypothesize, Integrate, Invent, Manage, Modify, Organize, Plan, Prepare, Prescribe, Produce, Propose, Rearrange, Reconstruct, Reorganize, Rework, Set Up, Synthesize, Theorize, Transform, Write",
+        "sample_objectives": [
+          "Devise a plan to deal with violence in your community.",
+          "Design an instructional unit to meet the needs of online students.",
+          "Modify the training process for a business or organization."
+        ],
+        "discussion_questions": [
+          "What would happen if…?",
+          "Can you compile the data to…?",
+          "How can we solve…?",
+          "How many ways can you…?",
+          "What hypotheses can you make?",
+          "Why?"
+        ]
+      }
+    ],
+    "knowledge_dimension": [
+      {
+        "type": "Factual",
+        "description": "terminology and details"
+      },
+      {
+        "type": "Conceptual",
+        "description": "relationships among pieces of concepts or theories"
+      },
+      {
+        "type": "Procedural",
+        "description": "processes and methods of theories and problems"
+      },
+      {
+        "type": "Metacognitive",
+        "description": "learning strategies and processes"
+      }
+    ],
+    "summary": "Benjamin Bloom led a team of researchers in the 1950s to establish behaviors associated with learning; the outcome of this study was Bloom’s Taxonomy of Learning (1956). Forty years later, one of his students, Lorin Anderson, revised the taxonomy to accommodate progressions in pedagogy. The revised taxonomy has altered categories and now includes verbs associated with each of the six aspects of cognition. The graph demonstrates the six aspects of learning, Remembering, Understanding, Applying, Analyzing, Evaluating, and Creating, in combination with a brief explanation of the process, and verbs teachers can use to get students to think on these levels. Here, Bloom’s Taxonomy is situated in the four types of knowledge, Factual Knowledge of terminology and details, Conceptual Knowledge of relationships among pieces of concepts or theories, Procedural Knowledge of processes and methods of theories and problems, and Metacognitive Knowledge of learning strategies and processes. This chart starts with factual knowledge and remembering and builds in complexity as it moves clockwise. A comprehensive lesson will require students to apply multiple types of knowledge and cognitive skills."
+  }
+}

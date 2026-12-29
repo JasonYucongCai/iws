@@ -20,7 +20,6 @@ use iws_news_monitor::{
     server::render_dashboard_representation,
 };
 use iws_recursive_improvement::RecursiveImprovementTools;
-use iws_si_construct::{SiConstructTools, VERIFY_TOOL_ID as SI_CONSTRUCT_VERIFY_TOOL_ID};
 use iws_spear::{FETCH_PUBLIC_SAMPLE_TOOL_ID, SpearTools};
 use iws_system_utility::audit::SqliteAuditStore;
 use iws_ui_connection::UiApplicationError;
@@ -35,11 +34,10 @@ const MEDICAL_IMAGE: &str = "arsenal_medical_image";
 const MULTI_AGENT_CONSTRUCT: &str = "arsenal_multi_agent_construct";
 const NEWS_MONITOR: &str = "arsenal_news_monitor";
 const KNOWLEDGE_GRAPH: &str = "arsenal_knowledge_graph";
-const SI_CONSTRUCT: &str = "arsenal_si_construct";
 const IWS_SI: &str = "iws_si";
 const SKILL: &str = "arsenal_skill";
-const CAPABILITY_IDS: [&str; 10] = [OCR, SPEAR, RECURSIVE_IMPROVEMENT, MEDICAL_IMAGE,
-    MULTI_AGENT_CONSTRUCT, NEWS_MONITOR, KNOWLEDGE_GRAPH, SI_CONSTRUCT, IWS_SI, SKILL];
+const CAPABILITY_IDS: [&str; 9] = [OCR, SPEAR, RECURSIVE_IMPROVEMENT, MEDICAL_IMAGE,
+    MULTI_AGENT_CONSTRUCT, NEWS_MONITOR, KNOWLEDGE_GRAPH, IWS_SI, SKILL];
 const WORKBENCH_ACTION: &str = "iws.local.workbench";
 const OCR_ROOT: &str = "IWS_Aresenal/OCR_module_arsenal";
 const OCR_RUNNER: &str = "RapidOCR_source_tools/rapidocr_tool.py";
@@ -137,9 +135,6 @@ impl Capabilities {
             if let Some(provider) = open_knowledge_graph(workspace) {
                 providers.push((KNOWLEDGE_GRAPH.to_owned(), provider));
             }
-            if let Some(provider) = open_si_construct(workspace) {
-                providers.push((SI_CONSTRUCT.to_owned(), provider));
-            }
         }
         let skill_root = workspace.and_then(crate::skill_arsenal::workspace_arsenal_root);
         let services = Arc::new(CapabilityServices { si_workbench, news_monitor_state, ocr_root, providers, skill_root });
@@ -194,7 +189,7 @@ impl Capabilities {
     }
 
     pub async fn run(&self, id: &str, input: &str) -> Result<Value, UiApplicationError> {
-        if !matches!(id, OCR | SPEAR | NEWS_MONITOR | KNOWLEDGE_GRAPH | SI_CONSTRUCT | IWS_SI | SKILL) {
+        if !matches!(id, OCR | SPEAR | NEWS_MONITOR | KNOWLEDGE_GRAPH | IWS_SI | SKILL) {
             return Err(UiApplicationError::NotFound);
         }
         if self.registry.available(id) != Some(true) {
@@ -243,7 +238,6 @@ impl CapabilityServices {
             SKILL => crate::skill_arsenal::prepare(self.skill_root.as_deref().ok_or(ToolFault::NotFound)?, input).await,
             NEWS_MONITOR => self.run_news_monitor(input).await,
             KNOWLEDGE_GRAPH => self.run_knowledge_graph(input).await,
-            SI_CONSTRUCT => self.run_si_construct(input).await,
             IWS_SI => self.run_iws_si(input).await,
             _ => Err(ToolFault::NotFound),
         }
@@ -379,18 +373,6 @@ impl CapabilityServices {
         )
     }
 
-    async fn run_si_construct(&self, action: &str) -> Result<Value, ToolFault> {
-        if action != "verify" {
-            return Err(ToolFault::InvalidRequest);
-        }
-        let result = self
-            .invoke_provider(SI_CONSTRUCT, SI_CONSTRUCT_VERIFY_TOOL_ID, json!({}))
-            .await?;
-        Ok(
-            json!({"text":serde_json::to_string_pretty(&result).map_err(|_| ToolFault::InvalidResult)?}),
-        )
-    }
-
     async fn run_iws_si(&self, input: &str) -> Result<Value, ToolFault> {
         self.si_workbench
             .as_ref()
@@ -482,7 +464,6 @@ fn capability_declaration(id: &str) -> Option<&'static str> {
         KNOWLEDGE_GRAPH => include_str!("../../../IWS_Aresenal/knowledge_graph/_shared_system_and_IPP/ipp.node.json"),
         SPEAR => include_str!("../../../IWS_Spear/ipp.node.json"),
         IWS_SI => include_str!("../../../IWS_SI/ipp.node.json"),
-        SI_CONSTRUCT => include_str!("../../../IWS_SI/SI_construct_construction_tools/ipp.node.json"),
         SKILL => include_str!("../../../IWS_Aresenal/skill_arsenal/_shared_system_and_IPP/ipp.node.json"),
         _ => return None,
     })
@@ -530,16 +511,6 @@ fn open_knowledge_graph(workspace: &Path) -> Option<Arc<dyn ToolProvider>> {
         return None;
     }
     Some(Arc::new(KnowledgeGraphTools::new(database_path)))
-}
-
-fn open_si_construct(workspace: &Path) -> Option<Arc<dyn ToolProvider>> {
-    let manifest = workspace
-        .join("IWS_SI")
-        .join("SI_construct_construction_tools")
-        .join("conversion_manifest.json");
-    manifest
-        .is_file()
-        .then(|| Arc::new(SiConstructTools::new(workspace.to_path_buf())) as Arc<dyn ToolProvider>)
 }
 
 fn register_tool_contract(
@@ -766,32 +737,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn si_construct_workbench_uses_linked_verifier_without_cli_or_target() { // iws-si verify workbench integration without local build artifacts 2026-12-02-09-53
-        let directory = tempfile::tempdir().unwrap(); // iws-si isolate the verification fixture from production data 2026-12-02-09-53
-        let workspace = directory.path(); // iws-si bind verification to the synthetic workspace 2026-12-02-09-53
-        let construct = workspace.join("IWS_SI/SI_construct_construction_tools"); // iws-si supply only the verifier discovery path 2026-12-02-09-53
-        std::fs::create_dir_all(&construct).unwrap(); // iws-si create no executable or corpus directories in the fixture 2026-12-02-09-53
-        let corpus = json!({"source_folder":"fixture","source_directory":"fixture","project_title":"Fixture","project_slug":"fixture","assets_folder":"fixture","database_path":"missing.sqlite","assets_path":"missing","graph_node_count":0,"graph_edge_count":0,"markdown_note_count":0,"graph_only_node_count":0,"note_only_node_count":0,"source_note_link_count":0,"merged_edge_count":0,"resolved_edge_count":0,"unresolved_edge_count":0,"copied_file_count":0,"copied_bytes":0,"database_bytes":0}); // iws-si provide a synthetic record that only references absent data 2026-12-02-10-00
-        let corpora: Vec<_> = (1..=6).map(|entry| { // iws-si exercise missing corpus reports with the required inventory size 2026-12-02-10-00
-            let mut item = corpus.clone(); // iws-si give each synthetic entry an independent record 2026-12-02-10-00
-            item["entry_number"] = json!(entry); // iws-si number each fixture entry 2026-12-02-10-00
-            item["corpus_folder"] = json!(format!("_fixture_{entry}")); // iws-si assign distinct missing corpus names 2026-12-02-10-00
-            item // iws-si return the isolated fixture record 2026-12-02-10-00
-        }).collect(); // iws-si finish the read-only verification fixture 2026-12-02-10-00
-        let manifest = json!({"format":"iws.si_construct_manifest","version":"1","protocol":"SL_V3.0.9","generated_at_utc":"fixture","source_root":"fixture","repeated_source_entries":0,"corpora":corpora}); // iws-si select the existing verifier contract with synthetic inventory only 2026-12-02-10-00
-        let manifest_path = construct.join("conversion_manifest.json"); // iws-si locate the manifest in the test workspace 2026-12-02-09-53
-        let original = serde_json::to_vec(&manifest).unwrap(); // iws-si snapshot the read-only verification input 2026-12-02-09-53
-        std::fs::write(&manifest_path, &original).unwrap(); // iws-si install only the temporary manifest 2026-12-02-09-53
-        let store = Arc::new(SqliteAuditStore::open(workspace.join("audit.sqlite")).await.unwrap()); // iws-si exercise the real IPP binding with temporary audit storage 2026-12-02-09-53
-        let state = Capabilities::open(store, Some(workspace)).await.unwrap(); // iws-si discover the linked provider without a CLI 2026-12-02-09-53
-        state.set(SI_CONSTRUCT.into(), true).await.unwrap(); // iws-si use the existing capability exposure control 2026-12-02-09-53
-        let result = state.run(SI_CONSTRUCT, "verify").await.unwrap(); // iws-si invoke the registered workbench verification action 2026-12-02-09-53
-        let report: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap(); // iws-si require a real serialized verifier report 2026-12-02-09-53
-        assert_eq!(report["verified_corpus_count"], 0); // iws-si avoid claiming nonexistent corpora were verified 2026-12-02-09-53
-        assert_eq!(report["failed_corpora"].as_array().unwrap().len(), 6); // iws-si confirm every absent corpus was reported 2026-12-02-09-53
-        assert!(state.run(SI_CONSTRUCT, "build-all").await.unwrap()["error"].is_string()); // iws-si keep construction unavailable through the workbench 2026-12-02-09-53
-        assert_eq!(std::fs::read(&manifest_path).unwrap(), original); // iws-si prove the verifier did not rewrite its input 2026-12-02-09-53
-    } // iws-si finish the artifact-independent verification regression 2026-12-02-09-53
+    async fn iws_si_requires_the_cpp_kernel_and_legacy_construct_capability_is_gone() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path();
+        std::fs::create_dir_all(workspace.join("IWS_SI/runtime")).unwrap();
+        std::fs::write(workspace.join("IWS_SI/runtime/si_file_map.sqlite"), b"").unwrap();
+        let store = Arc::new(SqliteAuditStore::open(workspace.join("audit.sqlite")).await.unwrap());
+        let state = Capabilities::open(store, Some(workspace)).await.unwrap();
+        let status = state.status();
+        let entry = |id: &str| status.as_array().unwrap().iter().find(|entry| entry["id"] == id).cloned();
+        assert_eq!(entry(IWS_SI).unwrap()["available"], false); // no kernel executable in this workspace
+        assert!(entry("arsenal_si_construct").is_none());
+        assert!(matches!(state.set("arsenal_si_construct".into(), true).await, Err(UiApplicationError::NotFound)));
+    }
 
     #[tokio::test] // iws-si retain the existing spear test registration 2026-12-02-09-53
     async fn spear_tool_gate_persists_and_rejects_disabled_invocations() {
@@ -802,7 +760,7 @@ mod tests {
                 .unwrap(),
         );
         let state = Arc::new(Capabilities::open(store.clone(), None).await.unwrap());
-        let inner = Arc::new(iws_agent_tools::ReadOnlySiTools::open(directory.path()).unwrap());
+        let inner = Arc::new(EmptyInnerTools);
         let mut manifest =
             serde_json::from_str(include_str!("../../../examples/agent.offline.json")).unwrap();
         let tools = CapabilityTools::attach(inner, state.clone(), &mut manifest);
@@ -855,7 +813,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let inner = Arc::new(iws_agent_tools::ReadOnlySiTools::open(directory.path()).unwrap());
+        let inner = Arc::new(EmptyInnerTools);
         let mut manifest =
             serde_json::from_str(include_str!("../../../examples/agent.offline.json")).unwrap();
         let tools = CapabilityTools::attach(inner, state.clone(), &mut manifest);
@@ -897,6 +855,16 @@ mod tests {
             );
             state.set(capability.to_owned(), false).await.unwrap();
         }
+    }
+
+    /// Base Agent catalog without tools, so capability tests observe only capability-provided descriptors.
+    struct EmptyInnerTools;
+
+    #[async_trait::async_trait]
+    impl ToolProvider for EmptyInnerTools {
+        fn descriptors(&self) -> &[ToolDescriptor] { &[] }
+        fn is_enabled(&self, _: &str) -> bool { false }
+        async fn invoke(&self, _: &str, _: Value) -> Result<Value, ToolFault> { Err(ToolFault::NotFound) }
     }
 
     const CONTINUATION_TOOL_ID: &str = "fixture.capability_lookup"; // iws-system identify the deterministic capability adapter tool 2026-12-02-23-35
@@ -1008,7 +976,7 @@ mod tests {
             arsenal_root: None, // iws-system avoid external Arsenal discovery 2026-12-02-23-35
             updates: tokio::sync::Mutex::new(()), // iws-system initialize isolated preference coordination 2026-12-02-23-35
         }); // iws-system finish capability state construction 2026-12-02-23-35
-        let inner = Arc::new(iws_agent_tools::ReadOnlySiTools::open(directory.path()).unwrap()); // iws-system reuse the standard inner Agent tool provider 2026-12-02-23-35
+        let inner = Arc::new(EmptyInnerTools); // iws-system reuse the standard inner Agent tool provider 2026-12-02-23-35
         let mut manifest = serde_json::from_str(include_str!("../../../examples/agent.offline.json")).unwrap(); // iws-system bind descriptors against the existing offline Agent manifest 2026-12-02-23-35
         let tools = Arc::new(CapabilityTools::attach(inner, state, &mut manifest).with_caller(ServiceCaller::new( // iws-system use the exact production caller-binding API 2026-12-02-23-35
             "iws-agent-basic-tools".into(), "invoke".into(), // iws-system bind the adapter to the active parent Object channel 2026-12-02-23-35

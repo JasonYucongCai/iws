@@ -61,7 +61,7 @@ function parseCatalog(output: CapabilityOutput): SiCatalog {
   if (!output.text) throw new Error("The IWS_SI router returned no catalog.");
   const value: unknown = JSON.parse(output.text);
   if (!isRecord(value)
-    || value.protocol !== "SL_V3.0.9"
+    || value.protocol !== "SL_V4.0.0"
     || !Array.isArray(value.databases)
     || !value.databases.every((entry) => isRecord(entry)
       && typeof entry.database_key === "string"
@@ -151,7 +151,6 @@ export function SIWorkbench() {
   }, [refreshVersion]);
 
   const capability = capabilities?.find((entry) => entry.id === "iws_si");
-  const construction = capabilities?.find((entry) => entry.id === "arsenal_si_construct");
   const visibleDatabases = (catalog?.databases ?? []).filter((entry) => {
     const matchesTab = catalogTab === "constructs" ? entry.constructed : !entry.constructed;
     const needle = filter.trim().toLocaleLowerCase();
@@ -218,28 +217,10 @@ export function SIWorkbench() {
     } finally { setPending(false); }
   }
 
-  async function verifyConstructs() {
-    if (pending || !construction?.enabled) return;
-    setPending(true);
-    setResult("");
-    setError("");
-    try { setResult(showOutput(await api.runCapability("arsenal_si_construct", "verify"))); }
-    catch (caught) { setError(caught instanceof Error ? caught.message : "Could not verify constructed corpora."); }
-    finally { setPending(false); }
-  }
-
-  async function toggleVerifier(enabled: boolean) {
-    setSavingCapability(true);
-    setError("");
-    try { setCapabilities(await api.setCapability("arsenal_si_construct", enabled)); }
-    catch (caught) { setError(caught instanceof Error ? caught.message : "Could not update SI verification access."); }
-    finally { setSavingCapability(false); }
-  }
-
   return <section className="workspace-panel si-workspace-panel" aria-labelledby="si-title">
     <div className="panel-heading si-panel-heading">
       <div>
-        <p className="eyebrow">Scientific Infrastructure · SL V3.0.9</p>
+        <p className="eyebrow">Scientific Infrastructure · SL V4.0.0</p>
         <h1 id="si-title">IWS_SI</h1>
       </div>
       <div className="si-header-actions">
@@ -294,13 +275,6 @@ export function SIWorkbench() {
           <p className="si-utility-note">Corpus writing and conversion remain operator-managed.</p>
         </div> : <>
           <aside className="si-catalog-browser" aria-label={catalogTab === "constructs" ? "SI Construct corpora" : "Mapped SI corpora"}>
-            {catalogTab === "constructs" && <div className="si-reader-actions">
-              <label className="capability-switch">
-                <input role="switch" type="checkbox" aria-label="Enable SI Construct verifier" checked={Boolean(construction?.enabled)} disabled={savingCapability || pending || !construction?.available} onChange={(event) => void toggleVerifier(event.target.checked)} />
-                <span>Verifier</span>
-              </label>
-              <button type="button" className="panel-button" disabled={pending || !construction?.enabled} onClick={() => void verifyConstructs()}><Check size={14} />Verify corpora</button>
-            </div>}
             <label className="panel-search"><Search size={16} /><input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter corpora" aria-label="Filter corpora" /></label>
             <div className="si-database-list">
               {visibleDatabases.map((entry) => <button
@@ -332,7 +306,7 @@ export function SIWorkbench() {
                 {operation === "search" && <label>Search terms<input value={query} maxLength={256} onChange={(event) => setQuery(event.target.value)} required placeholder="Search this corpus" /></label>}
                 {operation === "read" && <label>SI document ID<input value={selector} maxLength={256} onChange={(event) => setSelector(event.target.value)} required placeholder="Paste an SI_ID or unique selector" /></label>}
                 {operation === "inspect" && <p className="si-action-description">Read corpus metadata from the selected database.</p>}
-                {operation === "verify" && <p className="si-action-description">Check SQLite integrity, schema, foreign keys, and full-text coverage.</p>}
+                {operation === "verify" && <p className="si-action-description">Verify against SI v4.0.0: schema, SQLite integrity, full-text index, SI_IDs, classification, local maps, and facsimiles.</p>}
                 <div className="si-reader-actions">
                   {operation === "read" && <button className="panel-button" type="button" disabled={pending || !capability?.available} onClick={() => void openPage()}><BookOpen size={14} />{page && !page.index ? "First document" : "Open index"}</button>}
                   <button className="panel-button primary-panel-button" type="submit" disabled={pending || !capability?.available || (operation === "search" && !query.trim()) || (operation === "read" && !selector.trim())}>

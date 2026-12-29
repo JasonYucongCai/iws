@@ -24,7 +24,7 @@ export const capabilityInfo = {
   medical_image: { id: "arsenal_medical_image", folder: "IWS_Aresenal/medical_image", title: "Medical Image", name: "Analysis graph", detail: "Research-only graph · not a diagnosis", icon: Activity, heading: Activity },
   multi_agent_construct: { id: "arsenal_multi_agent_construct", folder: "IWS_Aresenal/multi_agent_constract", title: "Multi-Agent Construct", name: "IPP and workflow validation", detail: "Validation only · no agents are activated", icon: UsersRound, heading: UsersRound },
   news_monitor: { id: "arsenal_news_monitor", folder: "IWS_Aresenal/news_monitor", title: "News Monitor", name: "Local news monitor", detail: "Fixed NPR, BBC, and CNN sources · one-shot fetch", icon: Newspaper, heading: Newspaper },
-  knowledge_graph: { id: "arsenal_knowledge_graph", folder: "IWS_Aresenal/knowledge_graph", title: "Knowledge Graph", name: "SI corpus graph", detail: "Read-only SL v3.0.9 corpus search and traversal", icon: Network, heading: Network },
+  knowledge_graph: { id: "arsenal_knowledge_graph", folder: "IWS_Aresenal/knowledge_graph", title: "Knowledge Graph", name: "SI corpus graph", detail: "Read-only SL v4.0.0 corpus search and traversal", icon: Network, heading: Network },
   spear: { id: "spear_catalog", folder: "IWS_Spear/Spear", title: "Spear", name: "Data source catalog", detail: "Historical and global catalog · fixed public samples can be captured locally", icon: ChartNoAxesCombined, heading: ChartNoAxesCombined },
 } as const;
 export type CapabilityViewId = keyof typeof capabilityInfo;

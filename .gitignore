@@ -57,6 +57,8 @@ desktop.ini
 /OCR_runs/
 /.cargo/
 
+/assets/
+
 # Ignore these project trees while retaining their directory placeholders.
 /IWS_Aresenal/**
 !/IWS_Aresenal/.gitkeep
@@ -80,17 +82,21 @@ desktop.ini
 /IWS_Kernel/**
 !/IWS_Kernel/.gitkeep
 
-# SI local data, reference files, and build output.
+# SI v4.0.0 kernel (C++ si_core/si_operation, protocol, Standards) is tracked;
+# its protocol history, Python test suite, and MSVC build output stay local.
+!/IWS_Kernel/SI_protocol/
+!/IWS_Kernel/SI_protocol/**
+/IWS_Kernel/SI_protocol/SI_protocol_history/
+/IWS_Kernel/SI_protocol/si_tests/
+/IWS_Kernel/SI_protocol/si_core/build/
+
+# SI local data and reference files (corpora, file map, source assets).
 /IWS_SI/runtime/
 /IWS_SI/Assets/*
 !/IWS_SI/Assets/.gitkeep
 /IWS_SI/SI_construct/*
 !/IWS_SI/SI_construct/.gitkeep
-/IWS_SI/SI_database_md_version/
-/IWS_SI/Markdown_Examples.ipynb
-/IWS_SI/New Text Document.txt
-/IWS_SI/20261028 Instruction on SI.md
-/IWS_SI/SI_construct_construction_tools/_tools/target/
+/IWS_SI/si_viewer/__pycache__/
 
 # Generated implementation report.
 /IMPLEMENTATION_REPORT 20261021.md

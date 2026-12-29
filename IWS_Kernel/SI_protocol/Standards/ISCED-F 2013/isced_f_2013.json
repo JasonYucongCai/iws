@@ -1,0 +1,4667 @@
+{
+  "standard": "ISCED-F 2013",
+  "title": "International Standard Classification of Education: Fields of education and training 2013 (ISCED-F 2013) - Detailed field descriptions",
+  "authority": "UNESCO Institute for Statistics (UIS)",
+  "source": {
+    "file": "international-standard-classification-of-education-fields-of-education-and-training-2013-detailed-field-descriptions-2015-en.pdf",
+    "url": "https://www.uis.unesco.org/sites/default/files/medias/fichiers/2025/04/international-standard-classification-of-education-fields-of-education-and-training-2013-detailed-field-descriptions-2015-en.pdf",
+    "sha256": "3f463bb91d7ae89f17f12fcbd53d7746db46c81c140e49183518b8d7804e8564",
+    "pages": 96
+  },
+  "generated_by": "convert_isced_f_2013.py",
+  "notes": "Classification hierarchy (broad/narrow/detailed codes) is parsed from Appendix II (Numerical code list); definitions, lists of programmes classified here, inclusions and exclusions are parsed from the main detailed-field description pages.",
+  "counts": {
+    "broad_fields": 12,
+    "narrow_fields": 58,
+    "detailed_fields": 149,
+    "detailed_fields_with_description": 92,
+    "classified_here_items": 692,
+    "described_codes_not_in_appendix_ii": []
+  },
+  "broad_fields": [
+    {
+      "code": "00",
+      "label": "Generic programmes and qualifications",
+      "narrow_field_codes": [
+        "000",
+        "001",
+        "002",
+        "003",
+        "009"
+      ]
+    },
+    {
+      "code": "01",
+      "label": "Education",
+      "narrow_field_codes": [
+        "011",
+        "018"
+      ]
+    },
+    {
+      "code": "02",
+      "label": "Arts and humanities",
+      "narrow_field_codes": [
+        "020",
+        "021",
+        "022",
+        "023",
+        "028",
+        "029"
+      ]
+    },
+    {
+      "code": "03",
+      "label": "Social sciences, journalism and information",
+      "narrow_field_codes": [
+        "030",
+        "031",
+        "032",
+        "038",
+        "039"
+      ]
+    },
+    {
+      "code": "04",
+      "label": "Business, administration and law",
+      "narrow_field_codes": [
+        "040",
+        "041",
+        "042",
+        "048",
+        "049"
+      ]
+    },
+    {
+      "code": "05",
+      "label": "Natural sciences, mathematics and statistics",
+      "narrow_field_codes": [
+        "050",
+        "051",
+        "052",
+        "053",
+        "054",
+        "058",
+        "059"
+      ]
+    },
+    {
+      "code": "06",
+      "label": "Information and Communication Technologies (ICTs)",
+      "narrow_field_codes": [
+        "061",
+        "068"
+      ]
+    },
+    {
+      "code": "07",
+      "label": "Engineering, manufacturing and construction",
+      "narrow_field_codes": [
+        "070",
+        "071",
+        "072",
+        "073",
+        "078",
+        "079"
+      ]
+    },
+    {
+      "code": "08",
+      "label": "Agriculture, forestry, fisheries and veterinary",
+      "narrow_field_codes": [
+        "080",
+        "081",
+        "082",
+        "083",
+        "084",
+        "088",
+        "089"
+      ]
+    },
+    {
+      "code": "09",
+      "label": "Health and welfare",
+      "narrow_field_codes": [
+        "090",
+        "091",
+        "092",
+        "098",
+        "099"
+      ]
+    },
+    {
+      "code": "10",
+      "label": "Services",
+      "narrow_field_codes": [
+        "100",
+        "101",
+        "102",
+        "103",
+        "104",
+        "108",
+        "109"
+      ]
+    },
+    {
+      "code": "99",
+      "label": "Field unknown",
+      "narrow_field_codes": [
+        "999"
+      ]
+    }
+  ],
+  "narrow_fields": [
+    {
+      "code": "000",
+      "label": "Generic programmes and qualifications not further defined",
+      "broad_field_code": "00",
+      "detailed_field_codes": [
+        "0000"
+      ]
+    },
+    {
+      "code": "001",
+      "label": "Basic programmes and qualifications",
+      "broad_field_code": "00",
+      "detailed_field_codes": [
+        "0011"
+      ]
+    },
+    {
+      "code": "002",
+      "label": "Literacy and numeracy",
+      "broad_field_code": "00",
+      "detailed_field_codes": [
+        "0021"
+      ]
+    },
+    {
+      "code": "003",
+      "label": "Personal skills and development",
+      "broad_field_code": "00",
+      "detailed_field_codes": [
+        "0031"
+      ]
+    },
+    {
+      "code": "009",
+      "label": "Generic programmes and qualifications not elsewhere classified",
+      "broad_field_code": "00",
+      "detailed_field_codes": [
+        "0099"
+      ]
+    },
+    {
+      "code": "011",
+      "label": "Education",
+      "broad_field_code": "01",
+      "detailed_field_codes": [
+        "0110",
+        "0111",
+        "0112",
+        "0113",
+        "0114",
+        "0119"
+      ]
+    },
+    {
+      "code": "018",
+      "label": "Inter-disciplinary programmes and qualifications involving education",
+      "broad_field_code": "01",
+      "detailed_field_codes": [
+        "0188"
+      ]
+    },
+    {
+      "code": "020",
+      "label": "Arts and humanities not further defined",
+      "broad_field_code": "02",
+      "detailed_field_codes": [
+        "0200"
+      ]
+    },
+    {
+      "code": "021",
+      "label": "Arts",
+      "broad_field_code": "02",
+      "detailed_field_codes": [
+        "0210",
+        "0211",
+        "0212",
+        "0213",
+        "0214",
+        "0215",
+        "0219"
+      ]
+    },
+    {
+      "code": "022",
+      "label": "Humanities (excluding languages)",
+      "broad_field_code": "02",
+      "detailed_field_codes": [
+        "0220",
+        "0221",
+        "0222",
+        "0223",
+        "0229"
+      ]
+    },
+    {
+      "code": "023",
+      "label": "Languages",
+      "broad_field_code": "02",
+      "detailed_field_codes": [
+        "0230",
+        "0231",
+        "0232",
+        "0239"
+      ]
+    },
+    {
+      "code": "028",
+      "label": "Inter-disciplinary programmes and qualifications involving arts and humanities",
+      "broad_field_code": "02",
+      "detailed_field_codes": [
+        "0288"
+      ]
+    },
+    {
+      "code": "029",
+      "label": "Arts and humanities not elsewhere classified",
+      "broad_field_code": "02",
+      "detailed_field_codes": [
+        "0299"
+      ]
+    },
+    {
+      "code": "030",
+      "label": "Social sciences, journalism and information not further defined",
+      "broad_field_code": "03",
+      "detailed_field_codes": [
+        "0300"
+      ]
+    },
+    {
+      "code": "031",
+      "label": "Social and behavioural sciences",
+      "broad_field_code": "03",
+      "detailed_field_codes": [
+        "0310",
+        "0311",
+        "0312",
+        "0313",
+        "0314",
+        "0319"
+      ]
+    },
+    {
+      "code": "032",
+      "label": "Journalism and information",
+      "broad_field_code": "03",
+      "detailed_field_codes": [
+        "0320",
+        "0321",
+        "0322",
+        "0329"
+      ]
+    },
+    {
+      "code": "038",
+      "label": "Inter-disciplinary programmes and qualifications involving social sciences, journalism and information",
+      "broad_field_code": "03",
+      "detailed_field_codes": [
+        "0388"
+      ]
+    },
+    {
+      "code": "039",
+      "label": "Social sciences, journalism and information not elsewhere classified",
+      "broad_field_code": "03",
+      "detailed_field_codes": [
+        "0399"
+      ]
+    },
+    {
+      "code": "040",
+      "label": "Business, administration and law not further defined",
+      "broad_field_code": "04",
+      "detailed_field_codes": [
+        "0400"
+      ]
+    },
+    {
+      "code": "041",
+      "label": "Business and administration",
+      "broad_field_code": "04",
+      "detailed_field_codes": [
+        "0410",
+        "0411",
+        "0412",
+        "0413",
+        "0414",
+        "0415",
+        "0416",
+        "0417",
+        "0419"
+      ]
+    },
+    {
+      "code": "042",
+      "label": "Law",
+      "broad_field_code": "04",
+      "detailed_field_codes": [
+        "0421"
+      ]
+    },
+    {
+      "code": "048",
+      "label": "Inter-disciplinary programmes and qualifications involving business, administration and law",
+      "broad_field_code": "04",
+      "detailed_field_codes": [
+        "0488"
+      ]
+    },
+    {
+      "code": "049",
+      "label": "Business, administration and law not elsewhere classified",
+      "broad_field_code": "04",
+      "detailed_field_codes": [
+        "0499"
+      ]
+    },
+    {
+      "code": "050",
+      "label": "Natural sciences, mathematics and statistics not further defined",
+      "broad_field_code": "05",
+      "detailed_field_codes": [
+        "0500"
+      ]
+    },
+    {
+      "code": "051",
+      "label": "Biological and related sciences",
+      "broad_field_code": "05",
+      "detailed_field_codes": [
+        "0510",
+        "0511",
+        "0512",
+        "0519"
+      ]
+    },
+    {
+      "code": "052",
+      "label": "Environment",
+      "broad_field_code": "05",
+      "detailed_field_codes": [
+        "0520",
+        "0521",
+        "0522",
+        "0529"
+      ]
+    },
+    {
+      "code": "053",
+      "label": "Physical sciences",
+      "broad_field_code": "05",
+      "detailed_field_codes": [
+        "0530",
+        "0531",
+        "0532",
+        "0533",
+        "0539"
+      ]
+    },
+    {
+      "code": "054",
+      "label": "Mathematics and statistics",
+      "broad_field_code": "05",
+      "detailed_field_codes": [
+        "0540",
+        "0541",
+        "0542"
+      ]
+    },
+    {
+      "code": "058",
+      "label": "Inter-disciplinary programmes and qualifications involving natural sciences, mathematics and statistics",
+      "broad_field_code": "05",
+      "detailed_field_codes": [
+        "0588"
+      ]
+    },
+    {
+      "code": "059",
+      "label": "Natural sciences, mathematics and statistics not elsewhere classified",
+      "broad_field_code": "05",
+      "detailed_field_codes": [
+        "0599"
+      ]
+    },
+    {
+      "code": "061",
+      "label": "Information and Communication Technologies (ICTs)",
+      "broad_field_code": "06",
+      "detailed_field_codes": [
+        "0610",
+        "0611",
+        "0612",
+        "0613",
+        "0619"
+      ]
+    },
+    {
+      "code": "068",
+      "label": "Inter-disciplinary programmes and qualifications involving Information and Communication Technologies (ICTs)",
+      "broad_field_code": "06",
+      "detailed_field_codes": [
+        "0688"
+      ]
+    },
+    {
+      "code": "070",
+      "label": "Engineering, manufacturing and construction not further defined",
+      "broad_field_code": "07",
+      "detailed_field_codes": [
+        "0700"
+      ]
+    },
+    {
+      "code": "071",
+      "label": "Engineering and engineering trades",
+      "broad_field_code": "07",
+      "detailed_field_codes": [
+        "0710",
+        "0711",
+        "0712",
+        "0713",
+        "0714",
+        "0715",
+        "0716",
+        "0719"
+      ]
+    },
+    {
+      "code": "072",
+      "label": "Manufacturing and processing",
+      "broad_field_code": "07",
+      "detailed_field_codes": [
+        "0720",
+        "0721",
+        "0722",
+        "0723",
+        "0724",
+        "0729"
+      ]
+    },
+    {
+      "code": "073",
+      "label": "Architecture and construction",
+      "broad_field_code": "07",
+      "detailed_field_codes": [
+        "0730",
+        "0731",
+        "0732"
+      ]
+    },
+    {
+      "code": "078",
+      "label": "Inter-disciplinary programmes and qualifications involving engineering, manufacturing and construction",
+      "broad_field_code": "07",
+      "detailed_field_codes": [
+        "0788"
+      ]
+    },
+    {
+      "code": "079",
+      "label": "Engineering, manufacturing and construction not elsewhere classified",
+      "broad_field_code": "07",
+      "detailed_field_codes": [
+        "0799"
+      ]
+    },
+    {
+      "code": "080",
+      "label": "Agriculture, forestry, fisheries and veterinary not further defined",
+      "broad_field_code": "08",
+      "detailed_field_codes": [
+        "0800"
+      ]
+    },
+    {
+      "code": "081",
+      "label": "Agriculture",
+      "broad_field_code": "08",
+      "detailed_field_codes": [
+        "0810",
+        "0811",
+        "0812",
+        "0819"
+      ]
+    },
+    {
+      "code": "082",
+      "label": "Forestry",
+      "broad_field_code": "08",
+      "detailed_field_codes": [
+        "0821"
+      ]
+    },
+    {
+      "code": "083",
+      "label": "Fisheries",
+      "broad_field_code": "08",
+      "detailed_field_codes": [
+        "0831"
+      ]
+    },
+    {
+      "code": "084",
+      "label": "Veterinary",
+      "broad_field_code": "08",
+      "detailed_field_codes": [
+        "0841"
+      ]
+    },
+    {
+      "code": "088",
+      "label": "Inter-disciplinary programmes and qualifications involving agriculture, forestry, fisheries and veterinary",
+      "broad_field_code": "08",
+      "detailed_field_codes": [
+        "0888"
+      ]
+    },
+    {
+      "code": "089",
+      "label": "Agriculture, forestry, fisheries and veterinary not elsewhere classified",
+      "broad_field_code": "08",
+      "detailed_field_codes": [
+        "0899"
+      ]
+    },
+    {
+      "code": "090",
+      "label": "Health and welfare not further defined",
+      "broad_field_code": "09",
+      "detailed_field_codes": [
+        "0900"
+      ]
+    },
+    {
+      "code": "091",
+      "label": "Health",
+      "broad_field_code": "09",
+      "detailed_field_codes": [
+        "0910",
+        "0911",
+        "0912",
+        "0913",
+        "0914",
+        "0915",
+        "0916",
+        "0917",
+        "0919"
+      ]
+    },
+    {
+      "code": "092",
+      "label": "Welfare",
+      "broad_field_code": "09",
+      "detailed_field_codes": [
+        "0920",
+        "0921",
+        "0922",
+        "0923",
+        "0929"
+      ]
+    },
+    {
+      "code": "098",
+      "label": "Inter-disciplinary programmes and qualifications involving health and welfare",
+      "broad_field_code": "09",
+      "detailed_field_codes": [
+        "0988"
+      ]
+    },
+    {
+      "code": "099",
+      "label": "Health and welfare not elsewhere classified",
+      "broad_field_code": "09",
+      "detailed_field_codes": [
+        "0999"
+      ]
+    },
+    {
+      "code": "100",
+      "label": "Services not further defined",
+      "broad_field_code": "10",
+      "detailed_field_codes": [
+        "1000"
+      ]
+    },
+    {
+      "code": "101",
+      "label": "Personal services",
+      "broad_field_code": "10",
+      "detailed_field_codes": [
+        "1010",
+        "1011",
+        "1012",
+        "1013",
+        "1014",
+        "1015",
+        "1019"
+      ]
+    },
+    {
+      "code": "102",
+      "label": "Hygiene and occupational health services",
+      "broad_field_code": "10",
+      "detailed_field_codes": [
+        "1020",
+        "1021",
+        "1022",
+        "1029"
+      ]
+    },
+    {
+      "code": "103",
+      "label": "Security services",
+      "broad_field_code": "10",
+      "detailed_field_codes": [
+        "1030",
+        "1031",
+        "1032",
+        "1039"
+      ]
+    },
+    {
+      "code": "104",
+      "label": "Transport services",
+      "broad_field_code": "10",
+      "detailed_field_codes": [
+        "1041"
+      ]
+    },
+    {
+      "code": "108",
+      "label": "Inter-disciplinary programmes and qualifications involving services",
+      "broad_field_code": "10",
+      "detailed_field_codes": [
+        "1088"
+      ]
+    },
+    {
+      "code": "109",
+      "label": "Services not elsewhere classified",
+      "broad_field_code": "10",
+      "detailed_field_codes": [
+        "1099"
+      ]
+    },
+    {
+      "code": "999",
+      "label": "Field unknown",
+      "broad_field_code": "99",
+      "detailed_field_codes": [
+        "9999"
+      ]
+    }
+  ],
+  "detailed_fields": [
+    {
+      "code": "0000",
+      "label": "Generic programmes and qualifications not further defined",
+      "label_appendix": "Generic programmes and qualifications not further defined",
+      "broad_field": {
+        "code": "00",
+        "label": "Generic programmes and qualifications"
+      },
+      "narrow_field": {
+        "code": "000",
+        "label": "Generic programmes and qualifications not further defined"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0011",
+      "label": "Basic programmes and qualifications",
+      "label_appendix": "Basic programmes and qualifications",
+      "broad_field": {
+        "code": "00",
+        "label": "Generic programmes and qualifications"
+      },
+      "narrow_field": {
+        "code": "001",
+        "label": "Basic programmes and qualifications"
+      },
+      "description": "Basic programmes and qualifications are designed to provide participants with fundamental skills in reading, writing and arithmetic along with an elementary understanding of other subjects such as history, geography, natural science, social science, art and music, and in some cases religious instruction. These programmes and qualifications are normally offered a t primary and lower secondary levels. Broad, non -specialised programmes at upper secondary level are also classified here even if there is some concentration on, for example, humanities, social science, natural science etc. Vocational programmes and qualifications are included here only by way of exception.",
+      "classified_here": [
+        "Basic programmes and qualifications",
+        "Broad, generic (non-specialised) programmes and qualifications",
+        "General programmes and qualifications with no specific subject emphasis",
+        "Programmes and qualifications at primary level"
+      ],
+      "inclusions": "Basic programmes and qualifications at upper secondary level (in some countries at lower secondary level) with some emphasis on e.g. humanities, social sciences or natural sciences but still covering other fields of knowledge are included in this detailed field. In some countr ies such programmes or qualifications are offered on a modular basis and should also be classified here.",
+      "exclusions": "Programmes that are considered as general in the programme orientation sense (non - vocational) but have a clear emphasis on a detailed, narr ow or broad field are excluded from this detailed field and included in one of the broad fields 01 -10, depending on the subject covered.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        5
+      ]
+    },
+    {
+      "code": "0021",
+      "label": "Literacy and numeracy",
+      "label_appendix": "Literacy and numeracy",
+      "broad_field": {
+        "code": "00",
+        "label": "Generic programmes and qualifications"
+      },
+      "narrow_field": {
+        "code": "002",
+        "label": "Literacy and numeracy"
+      },
+      "description": "Literacy and numeracy are programmes or qualifications arranged mainly for adults, designed to teach fundamental skills in reading, writing and arithmetic. The typical age range of participants can be used to distinguish between detailed field 0011 ‘Basic programmes and qualifications’ and this detailed field.",
+      "classified_here": [
+        "Basic remedial programmes for youth or adults",
+        "Literacy",
+        "Numeracy"
+      ],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        6
+      ]
+    },
+    {
+      "code": "0031",
+      "label": "Personal skills",
+      "label_appendix": "Personal skills and development",
+      "broad_field": {
+        "code": "00",
+        "label": "Generic programmes and qualifications"
+      },
+      "narrow_field": {
+        "code": "003",
+        "label": "Personal skills and development"
+      },
+      "description": "Personal skills are defined by reference to the effects on the individual’s capacity (mental, social etc.). This detailed field covers personal skills programmes not included in 00 11 ‘Basic programmes and qualifications’ or 00 21 ‘Literacy and numeracy’, giving key compet encies and transferable skills.",
+      "classified_here": [
+        "Argumentation and presentation",
+        "Assertiveness training",
+        "Communication skills",
+        "Co-operation",
+        "Development of behavioural capacities",
+        "Development of mental skills",
+        "Job-seeking programmes",
+        "Parenting courses",
+        "Public speaking",
+        "Self-esteem skills",
+        "Social competence",
+        "Time management"
+      ],
+      "inclusions": "Education and training in leadership in the context of personal development is included here. Education and training related to the work place or to work assignments is included in this detailed field if it has more to do with personal development than work development. Personal skills courses can be taught at the workplace, but still be classified here based on their content. Programmes for people with special needs on how to cope with their daily life are included here",
+      "exclusions": "Study of leadership in the context of management is excluded from this group and included in detailed field 0413 ‘Management and administration’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        6
+      ]
+    },
+    {
+      "code": "0099",
+      "label": "Generic programmes and qualifications not elsewhere classified",
+      "label_appendix": "Generic programmes and qualifications not elsewhere classified",
+      "broad_field": {
+        "code": "00",
+        "label": "Generic programmes and qualifications"
+      },
+      "narrow_field": {
+        "code": "009",
+        "label": "Generic programmes and qualifications not elsewhere classified"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0110",
+      "label": "Education not further defined",
+      "label_appendix": "Education not further defined",
+      "broad_field": {
+        "code": "01",
+        "label": "Education"
+      },
+      "narrow_field": {
+        "code": "011",
+        "label": "Education"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0111",
+      "label": "Education science",
+      "label_appendix": "Education science",
+      "broad_field": {
+        "code": "01",
+        "label": "Education"
+      },
+      "narrow_field": {
+        "code": "011",
+        "label": "Education"
+      },
+      "description": "Education science is the study of the learning process and the theories, methods and techniques of imparting knowledge to others.",
+      "classified_here": [
+        "Curriculum studies",
+        "Didactics",
+        "Educational assessment, testing and measurement",
+        "Educational evaluation and research",
+        "Paedagogical sciences"
+      ],
+      "inclusions": null,
+      "exclusions": "Teacher training programmes which combine education science with t he practice of teaching are excluded from this detailed field and included in one of the detailed fields for teacher training (0112-0114).",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        7
+      ]
+    },
+    {
+      "code": "0112",
+      "label": "Training for pre-school teachers",
+      "label_appendix": "Training for pre-school teachers",
+      "broad_field": {
+        "code": "01",
+        "label": "Education"
+      },
+      "narrow_field": {
+        "code": "011",
+        "label": "Education"
+      },
+      "description": "Training for pre -school teachers is the study of the theories, methods and practice of teaching very young children up to 7 years of age within formal school settings at pre -primary or early childhood educational development levels.",
+      "classified_here": [
+        "Early childhood teaching (within formal school settings)",
+        "Pre-primary teacher training"
+      ],
+      "inclusions": null,
+      "exclusions": "Training in caring for children outside formal school setting s is excluded from this detailed field and included in detailed field 0922 “Child care and youth services”",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        7
+      ]
+    },
+    {
+      "code": "0113",
+      "label": "Teacher training without subject specialisation",
+      "label_appendix": "Teacher training without subject specialisation",
+      "broad_field": {
+        "code": "01",
+        "label": "Education"
+      },
+      "narrow_field": {
+        "code": "011",
+        "label": "Education"
+      },
+      "description": "Training for teachers without subject specialisation is the study of the theories, methods and practice of providing children between approximately 5 and 15 years of age with the fundamental skills in reading, writing and mathematics along with an elementary understanding of other subjects such as history, geography, social science etc . and laying the foundation for lifelong learning. Subject specialisation is stressed less than in detailed field 0114 ‘Teacher training with subject specialisation’. The study of teaching children with special needs is included in this detailed field , likewise the study of teaching adults fundamental reading and writing skills and teaching immigrants these types of skills in their home or first language.",
+      "classified_here": [
+        "Class teacher training",
+        "Indigenous teacher training",
+        "Primary teaching",
+        "Teacher training for children with special needs"
+      ],
+      "inclusions": "The study of teaching adults basic literacy and numeracy skills is included here. Teacher’s aide (teaching assistant) is also included here.",
+      "exclusions": "Teacher training with subject specialisation even if intended for the teaching of children in primary or lower secondary education is excluded from this detailed field and included in detailed field 0114 ‘Teacher training with subject specialisation’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        7,
+        8
+      ]
+    },
+    {
+      "code": "0114",
+      "label": "Teacher training with subject specialisation",
+      "label_appendix": "Teacher training with subject specialisation",
+      "broad_field": {
+        "code": "01",
+        "label": "Education"
+      },
+      "narrow_field": {
+        "code": "011",
+        "label": "Education"
+      },
+      "description": "Teacher training with subject specialisation is the study of the theories, methods and practice of teaching a speci fic subject, mostly at secondary or higher levels of education . Programmes and qualifications included in this detailed field often comprise both studies as well as the subject/subjects that are going to be taught.",
+      "classified_here": [
+        "Teacher training  arts and crafts",
+        "Teacher training  commercial subjects",
+        "Teacher training  music",
+        "Teacher training  nursing",
+        "Teacher training  physical training",
+        "Teacher training – second languages",
+        "Teacher training  specific theoretical subjects, e.g. English, mathematics, history",
+        "Teacher training  technical subjects",
+        "Teacher training – vocational subjects",
+        "Training of driving instructors",
+        "Training of trainers"
+      ],
+      "inclusions": "Teacher training courses for university teachers, instructors of work place and working life skills and in practical and artistic subjects are included here.",
+      "exclusions": "Training of sports trainers is excluded from th is detailed field and included in detailed field 1014 ‘Sports’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        8
+      ]
+    },
+    {
+      "code": "0119",
+      "label": "Education not elsewhere classified",
+      "label_appendix": "Education not elsewhere classified",
+      "broad_field": {
+        "code": "01",
+        "label": "Education"
+      },
+      "narrow_field": {
+        "code": "011",
+        "label": "Education"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0188",
+      "label": "Inter-disciplinary programmes and qualifications involving education",
+      "label_appendix": "Inter-disciplinary programmes and qualifications involving education",
+      "broad_field": {
+        "code": "01",
+        "label": "Education"
+      },
+      "narrow_field": {
+        "code": "018",
+        "label": "Inter-disciplinary programmes and qualifications involving education"
+      },
+      "description": "Inter-disciplinary programmes and qualifications to which the greatest intended learning time is devoted to education are classified here.",
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        9
+      ]
+    },
+    {
+      "code": "0200",
+      "label": "Arts and humanities not further defined",
+      "label_appendix": "Arts and humanities not further defined",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "020",
+        "label": "Arts and humanities not further defined"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0210",
+      "label": "Arts not further defined",
+      "label_appendix": "Arts not further defined",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "021",
+        "label": "Arts"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0211",
+      "label": "Audio-visual techniques and media production",
+      "label_appendix": "Audio-visual techniques and media production",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "021",
+        "label": "Arts"
+      },
+      "description": "Audio-visual techniques and media production is the study of techniques and skills to produce books or newspapers, radio or TV pro duction, film or video production, recorded music production and graphic reproduction. It includes programmes and qualifications in methods of colour repr oduction, photography and computer graphics. Study of combining pictures, words and decorations in the production of books, magazines, posters, adverts etc. is also included.",
+      "classified_here": [
+        "Animation",
+        "Bookbinding",
+        "Camera operating",
+        "Compositing (printing)",
+        "Computer game production",
+        "Computer type-setting",
+        "Film and video production",
+        "Graphic design",
+        "Graphic reproduction",
+        "Illustration",
+        "Interactive media design",
+        "Media techniques",
+        "Multimedia production",
+        "Photography",
+        "Pre-press operations",
+        "Print finishing and binding",
+        "Printing",
+        "Publishing design, lay-out",
+        "Radio and TV production",
+        "Recorded music production",
+        "Sound techniques",
+        "Type-setting"
+      ],
+      "inclusions": "Desktop publishing and lay-out are included here.",
+      "exclusions": "Programmes and qualifications in the use of specific software applications for desktop publishing and website development are excluded from this detailed field and included in detailed field 0611 ‘Computer use”. Study of journalism (wording and content of m essages) is excluded from this detailed field and included in detailed field 0321 ‘Journalism and reporting’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        10
+      ]
+    },
+    {
+      "code": "0212",
+      "label": "Fashion, interior and industrial design",
+      "label_appendix": "Fashion, interior and industrial design",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "021",
+        "label": "Arts"
+      },
+      "description": "Fashion, interior and industrial design is the study of creatively combining line, form and fabric in designing and constructing e.g. fashion garments, industrial products and interiors.",
+      "classified_here": [
+        "Costume design",
+        "Design of industrial products",
+        "Fashion design",
+        "Interior architecture",
+        "Interior design",
+        "Stage designing",
+        "Window dressing"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of Building design is excluded from this detailed field and included in detailed field 0731 ‘Architecture and town planning’. Study of Industrial design is excluded fr om this detailed field if emphasis is given to technical subjects and not to artistic design, and included in the appropriate detailed field under 071 ‘Engineering and engineering trades’. Publishing design and graphic design are excluded from this detailed field and included in detailed field 0211 ‘Audio-visual techniques and media production’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        11
+      ]
+    },
+    {
+      "code": "0213",
+      "label": "Fine arts",
+      "label_appendix": "Fine arts",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "021",
+        "label": "Arts"
+      },
+      "description": "Fine arts is the study of visu al forms of creative expression , dealing with theory, history, techniques, performance and production in fine arts.",
+      "classified_here": [
+        "Art theory",
+        "Calligraphy",
+        "Etching",
+        "Fine art printmaking",
+        "History of art",
+        "Painting",
+        "Philosophy of art",
+        "Sculpture"
+      ],
+      "inclusions": null,
+      "exclusions": "Training in ceramics, pottery etc is excluded from this detailed field and included in detailed field 0214 ‘Handicrafts’. Study of architecture is excluded from this detailed field and included in detailed field 0731 ‘Architecture and town planning’. Teacher training in arts is excluded from this detailed field and included in detailed field 0114 ‘Teacher training with subject specialisation’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        11
+      ]
+    },
+    {
+      "code": "0214",
+      "label": "Handicrafts",
+      "label_appendix": "Handicrafts",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "021",
+        "label": "Arts"
+      },
+      "description": "Handicrafts is the study of techniques and skills in a chosen craft, such as jewellery, pottery, weaving, woodcarving etc.",
+      "classified_here": [
+        "Ceramics",
+        "Crafts, folk arts and artisan",
+        "Decorative metal crafts",
+        "Indigenous crafts",
+        "Embroidery",
+        "Floristry (flower arranging)",
+        "Glass arts and craft",
+        "Goldsmithing",
+        "Jewellery",
+        "Making of musical instruments (not industrial)",
+        "Musical instruments (repairing and tuning)",
+        "Silversmithing",
+        "Stone carving (craft)",
+        "Weaving (craft)",
+        "Woodcarving"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of industrial (large scaled mechanised) production of pottery, woven materials, embroidery etc. is excluded from this field and included in one of the detailed fields under broad field 07 ‘Engineering, manufacturing and construction’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        12
+      ]
+    },
+    {
+      "code": "0215",
+      "label": "Music and performing arts",
+      "label_appendix": "Music and performing arts",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "021",
+        "label": "Arts"
+      },
+      "description": "Music and performing arts is the study of the principles and techniques associated with performance involving music, speech, movement, mime, characterisation, improvisation and stage craft.",
+      "classified_here": [
+        "Acting and directing",
+        "Ballet",
+        "Choreography",
+        "Circus",
+        "Composition (music)",
+        "Conducting (music)",
+        "Creative and performance art",
+        "Dance",
+        "Drama",
+        "History of film and theatre",
+        "History of music",
+        "Music",
+        "Music conducting",
+        "Musicology",
+        "Theatre/Theatre sciences"
+      ],
+      "inclusions": "Study of music and performing arts history and theory is included here.",
+      "exclusions": "Teacher training in music and other performing arts is excluded from this detailed field and included in detailed field 0114 ‘Teacher training with subject specialisation’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        12,
+        13
+      ]
+    },
+    {
+      "code": "0219",
+      "label": "Arts not elsewhere classified",
+      "label_appendix": "Arts not elsewhere classified",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "021",
+        "label": "Arts"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0220",
+      "label": "Humanities (excluding languages) not further defined",
+      "label_appendix": "Humanities (excluding languages) not further defined",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "022",
+        "label": "Humanities (excluding languages)"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0221",
+      "label": "Religion and theology",
+      "label_appendix": "Religion and theology",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "022",
+        "label": "Humanities (excluding languages)"
+      },
+      "description": "Religion and theology is the study of religious beliefs, concepts, symbols, expressions and texts of spirituality.",
+      "classified_here": [
+        "Religious history",
+        "Study of sacred books",
+        "Study of different religions",
+        "Theology"
+      ],
+      "inclusions": "Included in this detailed field are programmes for children and young people, usually given in religious schools or seminars, in monasteries etc ., aiming to develop an interest in the tenets of their religion and sufficient familiarity with its philosophy to assist in the propagation of their faith.",
+      "exclusions": "Basic programmes given in religious schools, seminars etc . containing religious instruction but not emphasising it or leading to a religious vocation, are excluded from this detailed field and included in 0011 ‘Basic programmes and qualifications ’. Islamic sharia programmes and qualifications are excluded from this detailed field and included in detailed field 0421 ‘Law’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        13
+      ]
+    },
+    {
+      "code": "0222",
+      "label": "History and archaeology",
+      "label_appendix": "History and archaeology",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "022",
+        "label": "Humanities (excluding languages)"
+      },
+      "description": "History is the study of past events, especially the political, social and economic development of a country, a continent or the world. History of medicine is classified here , likewise the study of history of science and ideas. Archaeology is the study of ancient civilisations by scientific analysis of what is found in the ground.",
+      "classified_here": [
+        "Archaeology",
+        "Cultural history",
+        "Folklore studies",
+        "History",
+        "History of literature",
+        "History of medicine",
+        "History of science and ideas",
+        "History of technology"
+      ],
+      "inclusions": "Restoration and preservation of artistic heritage are included here.",
+      "exclusions": "Study of literature combined with study of a specific language is excluded from this detailed field and included in detailed field 0232 ‘Literature and linguistics’. Study of classical languages (Latin etc.) is excluded from this detailed field and included in detailed field 0231 ‘Language acquisition’. Study of History of art is excluded from this detailed field and included in detailed field 0213 ‘Fine arts’. Study of Music and performing arts his tory is excluded from this detailed field and included in detailed field 0215 ‘Music and performing arts’. Study of Economic history/history of economics is excluded from this detailed field and included in detailed field 0311 ‘Economics’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        13,
+        14
+      ]
+    },
+    {
+      "code": "0223",
+      "label": "Philosophy and ethics",
+      "label_appendix": "Philosophy and ethics",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "022",
+        "label": "Humanities (excluding languages)"
+      },
+      "description": "Philosophy and ethics is the study of philosophy, ethics and related subjects dealing with the conception of life.",
+      "classified_here": [
+        "Ethics",
+        "Logic",
+        "Morals",
+        "Philosophy"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of religion is excluded from this detailed field and included in detailed field 0221 ‘Religion’. Study of Philosophy of arts is excluded from this detailed field and is included in detailed field 0213 ‘Fine arts’",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        14
+      ]
+    },
+    {
+      "code": "0229",
+      "label": "Humanities (except languages) not elsewhere classified",
+      "label_appendix": "Humanities (except languages) not elsewhere classified",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "022",
+        "label": "Humanities (excluding languages)"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0230",
+      "label": "Languages not further defined",
+      "label_appendix": "Languages not further defined",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "023",
+        "label": "Languages"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0231",
+      "label": "Language acquisition",
+      "label_appendix": "Language acquisition",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "023",
+        "label": "Languages"
+      },
+      "description": "Language acquisition is the study of the structure and composition of languages taught as second or foreign languages (i.e. that are intended for non -native or non-fluent speakers of the language). It includes the study of related cultures, l iterature, linguistics and phonetics if related to the specific language being acquired and forms part of the same programme or qualification . Classical or dead languages are included here as it is assumed there are no native speakers of the language and hence the manner of teaching and the content of the curriculum are more similar to the teaching of foreign languages.",
+      "classified_here": [
+        "Classical languages",
+        "Exogenous languages",
+        "Foreign languages",
+        "Interpretation",
+        "Phonetics",
+        "Second languages, for example English as a second language",
+        "Sign language",
+        "Sign language interpreting",
+        "Translation"
+      ],
+      "inclusions": "Language and linguistics studies are included here if the linguistics are related to a specific language or languages being acquired and forming part of the same programme or qualification. Translation and interpretation are included here.",
+      "exclusions": "The study of the mother tongue or first language (i.e. that are intended for native, fluent or competent speakers of the language) , even if this language is not a national language of the country of study (e.g. programmes for immigrants learning their mother tongue) are excluded from this detailed field and included in detailed field 0232 ‘Literature and linguistics’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        14,
+        15
+      ]
+    },
+    {
+      "code": "0232",
+      "label": "Literature and linguistics",
+      "label_appendix": "Literature and linguistics",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "023",
+        "label": "Languages"
+      },
+      "description": "Literature and linguistics is here defined as the study of language(s) intended for native, fluent or competent speakers of the language. It includes the study of related literature and linguistics and may or may not include the structure and composition of the language.",
+      "classified_here": [
+        "Creative writing",
+        "First language",
+        "Indigenous languages",
+        "Linguistics",
+        "Literature",
+        "“Mother tongue” languages",
+        "Native first languages"
+      ],
+      "inclusions": "Languages taught as the first language ( “mother tongue”), even if the language is not the national language of the country of study (e.g. programmes for immigrants in their home or first language) are included here . Local and regional languages are included here if they are first languages spoken by a significant minority in the country and are intended for at least competent speakers of the language. Study of comparative literature is included here. Study of general linguistics (not related to the study of a particular language) is included here. Study of literature in general (not combined with study of a special language) is included here.",
+      "exclusions": "Language programmes are excluded from this detailed field if the language is taught as a foreign or a second language, and are then included in 0231 ‘Language acquisition’. Programmes in literacy and numeracy are excluded from this detailed field and included in detailed field 0021 ‘Literacy and numeracy’. Sign language programmes are excluded from this detailed field and included in detailed field 0231 ‘Language acquisition’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        15,
+        16
+      ]
+    },
+    {
+      "code": "0239",
+      "label": "Languages not elsewhere classified",
+      "label_appendix": "Languages not elsewhere classified",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "023",
+        "label": "Languages"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0288",
+      "label": "Inter-disciplinary programmes and qualifications involving arts and humanities",
+      "label_appendix": "Inter-disciplinary programmes and qualifications involving arts and humanities",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "028",
+        "label": "Inter-disciplinary programmes and qualifications involving arts and humanities"
+      },
+      "description": "Inter-disciplinary programmes and qualifications to which the greatest intended learning time is devoted to arts and humanities are classified here.",
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        16
+      ]
+    },
+    {
+      "code": "0299",
+      "label": "Arts and humanities not elsewhere classified",
+      "label_appendix": "Arts and humanities not elsewhere classified",
+      "broad_field": {
+        "code": "02",
+        "label": "Arts and humanities"
+      },
+      "narrow_field": {
+        "code": "029",
+        "label": "Arts and humanities not elsewhere classified"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0300",
+      "label": "Social sciences, journalism and information not further defined",
+      "label_appendix": "Social sciences, journalism and information not further defined",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "030",
+        "label": "Social sciences, journalism and information not further defined"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0310",
+      "label": "Social and behavioural sciences not further defined",
+      "label_appendix": "Social and behavioural sciences not further defined",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "031",
+        "label": "Social and behavioural sciences"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0311",
+      "label": "Economics",
+      "label_appendix": "Economics",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "031",
+        "label": "Social and behavioural sciences"
+      },
+      "description": "Economics is the study of economic policy, economic theory and economic decisionmaking.",
+      "classified_here": [
+        "Econometrics",
+        "Economic history",
+        "Economics",
+        "Political economics"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of economics where emphasis is given to business studies is excluded from this detailed field and classified under 041 ‘ Business and administration ’. Study of home economics is excluded from this detailed field and included in the detailed field 1011 ‘Domestic services’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        17
+      ]
+    },
+    {
+      "code": "0312",
+      "label": "Political sciences and civics",
+      "label_appendix": "Political sciences and civics",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "031",
+        "label": "Social and behavioural sciences"
+      },
+      "description": "Political science s and civics is the study of government and political principles or practice. The study of the rights and duties of the citizens are included here.",
+      "classified_here": [
+        "Civics",
+        "Human rights",
+        "International relations",
+        "Peace and conflict studies",
+        "Political history",
+        "Political science",
+        "Public policy studies"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of political economics is excluded from this detailed field and included in the detailed field 0311 ‘Economics’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        17
+      ]
+    },
+    {
+      "code": "0313",
+      "label": "Psychology",
+      "label_appendix": "Psychology",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "031",
+        "label": "Social and behavioural sciences"
+      },
+      "description": "Psychology is the study of the human mind and behaviour as a result of individual differences, experience and environment.",
+      "classified_here": [
+        "Cognitive science",
+        "Psychoanalysis",
+        "Psychology",
+        "Psychotherapy"
+      ],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        17
+      ]
+    },
+    {
+      "code": "0314",
+      "label": "Sociology and cultural studies",
+      "label_appendix": "Sociology and cultural studies",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "031",
+        "label": "Social and behavioural sciences"
+      },
+      "description": "Sociology and cultural studies is the study of human beings and the way they behave in groups and in relation to society. The study of ethnology and social anthropology are included here, likewise the study of human and social geography.",
+      "classified_here": [
+        "Criminology",
+        "Cultural geography",
+        "Cultural studies",
+        "Demography/population studies",
+        "Ethnology",
+        "Gender studies",
+        "Social anthropology",
+        "Sociology"
+      ],
+      "inclusions": null,
+      "exclusions": "Social welfare where emphasis is given to practical social work is excluded from this detailed field and included in detailed field 0923 ‘Social work and counselling’. Physical geography is excluded from this detailed field and included in detailed field 0532 ‘Earth science’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        18
+      ]
+    },
+    {
+      "code": "0319",
+      "label": "Social and behavioural sciences not elsewhere classified",
+      "label_appendix": "Social and behavioural sciences not elsewhere classified",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "031",
+        "label": "Social and behavioural sciences"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0320",
+      "label": "Journalism and information not further defined",
+      "label_appendix": "Journalism and information not further defined",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "032",
+        "label": "Journalism and information"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0321",
+      "label": "Journalism and reporting",
+      "label_appendix": "Journalism and reporting",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "032",
+        "label": "Journalism and information"
+      },
+      "description": "Journalism and reporting is the study of the theory and practices of journalism/reporting as part of the field of mass communication. Journalism and reporting is about the wording and content of messages. It comprises news reporting, writing commentaries and feature stories of public interest etc.",
+      "classified_here": [
+        "Broadcast journalism",
+        "Editing",
+        "Information (wording and content)",
+        "Journalism",
+        "Mass communication (wording and content)",
+        "News reporting"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of techniques for mass communication (e.g. printing and radio/TV production) is excluded from this detailed field and included in detailed field 0211 ‘Audio-visual techniques and media production’. Study of lay -out and publishing design is excluded f rom this detailed field and included in detailed field 0211 ‘Audio-visual techniques and media production’. Study of public relations is excluded from this detailed field and included in detailed field 0414 ‘Marketing and advertising’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        18,
+        19
+      ]
+    },
+    {
+      "code": "0322",
+      "label": "Library, information and archival studies",
+      "label_appendix": "Library, information and archival studies",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "032",
+        "label": "Journalism and information"
+      },
+      "description": "Library, information and archival studies is the study of the methods of selecting, acquiring, organizing and storing collections of information, and facilitating the use of information. Museum and library studies are included here.",
+      "classified_here": [
+        "Archival sciences",
+        "Curatorial studies",
+        "Documentation",
+        "Information science",
+        "Library studies",
+        "Museum documentation",
+        "Museum studies",
+        "Museology"
+      ],
+      "inclusions": null,
+      "exclusions": "Restoration and preservation of artistic heritage are excluded from this field and included in field 0222 ‘History and archaeology’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        19
+      ]
+    },
+    {
+      "code": "0329",
+      "label": "Journalism and information not elsewhere classified",
+      "label_appendix": "Journalism and information not elsewhere classified",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "032",
+        "label": "Journalism and information"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0388",
+      "label": "Inter-disciplinary programmes and qualifications involving social sciences, journalism and information",
+      "label_appendix": "Inter-disciplinary programmes and qualifications involving social sciences, journalism and information",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "038",
+        "label": "Inter-disciplinary programmes and qualifications involving social sciences, journalism and information"
+      },
+      "description": "Inter-disciplinary programmes and qualifications to which the greatest intended learning time is devoted to social sciences, journalism and information are classified here.",
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        19
+      ]
+    },
+    {
+      "code": "0399",
+      "label": "Social sciences, journalism and information not elsewhere classified",
+      "label_appendix": "Social sciences, journalism and information not elsewhere classified",
+      "broad_field": {
+        "code": "03",
+        "label": "Social sciences, journalism and information"
+      },
+      "narrow_field": {
+        "code": "039",
+        "label": "Social sciences, journalism and information not elsewhere classified"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0400",
+      "label": "Business, administration and law not further defined",
+      "label_appendix": "Business, administration and law not further defined",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "040",
+        "label": "Business, administration and law not further defined"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0410",
+      "label": "Business and administration not further defined",
+      "label_appendix": "Business and administration not further defined",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "041",
+        "label": "Business and administration"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0411",
+      "label": "Accounting and taxation",
+      "label_appendix": "Accounting and taxation",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "041",
+        "label": "Business and administration"
+      },
+      "description": "Accounting and taxation is the study of maintaining, auditing and recording financial transactions.",
+      "classified_here": [
+        "Accounting",
+        "Auditing",
+        "Bookkeeping",
+        "Tax accounting",
+        "Tax management"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of tax laws is excluded from this detailed field and included in detailed field 0421 ‘Law’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        20
+      ]
+    },
+    {
+      "code": "0412",
+      "label": "Finance, banking and insurance",
+      "label_appendix": "Finance, banking and insurance",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "041",
+        "label": "Business and administration"
+      },
+      "description": "Finance, banking and insurance is the study of planning, directing, organizing and controlling financial activities and services. It includes the control and monitoring of the financial resources of organizations, institutions and individuals, a nd the provision of financial services at the corporate and individual level.",
+      "classified_here": [
+        "Bank teller studies",
+        "Banking and finance",
+        "Finance theory",
+        "Insurance",
+        "Investment analysis",
+        "Investments and securities",
+        "Pension insurance",
+        "Social insurance",
+        "Stock-broking"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of actuarial science is excluded from this detailed field and included in detailed field 0542 ‘Statistics’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        20
+      ]
+    },
+    {
+      "code": "0413",
+      "label": "Management and administration",
+      "label_appendix": "Management and administration",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "041",
+        "label": "Business and administration"
+      },
+      "description": "Management and administration is the study of planning, directing and operating the functions and activities of organizations and institutions. Programmes in management also including administration, economics, finance etc. are included here if emphasis is given to manag ement and administration.",
+      "classified_here": [
+        "Administration",
+        "Educational management",
+        "Employment management",
+        "Entrepreneurship",
+        "Health administration",
+        "Logistic management",
+        "Management science",
+        "Office management",
+        "Organizational theory and behaviour",
+        "Personnel administration",
+        "Personnel management",
+        "‘Start your own business’ courses",
+        "Supply change management",
+        "Training management"
+      ],
+      "inclusions": "Study of leadership in the context of management is included here.",
+      "exclusions": "Training in leadership in the context of personal development is excluded from this detailed field and included in detailed field 0031 ‘Personal skills’. Study of administration in the meaning of office work is excluded from this detailed field and included in detailed field 0415 ‘Secretarial and office work’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        20,
+        21
+      ]
+    },
+    {
+      "code": "0414",
+      "label": "Marketing and advertising",
+      "label_appendix": "Marketing and advertising",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "041",
+        "label": "Business and administration"
+      },
+      "description": "Marketing and advertising is the study of promoting the exchange processes of goods and services between organizations and/or individuals, and the study of consumer behaviour and requirements. It includes the study of the role of product development, pricing, distribution, promotion and sales in order to maximise business performance.",
+      "classified_here": [
+        "Advertising",
+        "Consumer behaviour",
+        "Market research",
+        "Marketing",
+        "Merchandising",
+        "Public relations"
+      ],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        21
+      ]
+    },
+    {
+      "code": "0415",
+      "label": "Secretarial and office work",
+      "label_appendix": "Secretarial and office work",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "041",
+        "label": "Business and administration"
+      },
+      "description": "Secretarial and office work is the study of administrative procedures and practi ces, office technology and clerical, shorthand and keyboard skills. Specialised secretarial programmes (bilingual, medical, law, accounting etc) are included if the programme has secretarial work as its objective, rather than work as specialised assistants.",
+      "classified_here": [
+        "Administrative and secretarial services",
+        "Clerical programmes",
+        "Data entry",
+        "Foreign language secretary programmes",
+        "Keyboard skills",
+        "Legal secretary programmes",
+        "Medical secretary programmes",
+        "Operation of office equipment",
+        "Receptionist training",
+        "Secretarial programmes",
+        "Shorthand",
+        "Switchboard operating",
+        "Typing"
+      ],
+      "inclusions": "Broad secretarial programmes comprising among other thing s computer courses are included here.",
+      "exclusions": "Separate programmes or qualifications in using a specific computer software are excluded from this detailed field and included under detailed field 0611 ‘Computer use”. Office management is excluded from this detailed field and included in detailed field 0413 ‘Management and administration’. Hotel receptionist programmes are excluded from this detailed field and included in detailed field 1013 ‘Hotel, restaurant and catering’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        22
+      ]
+    },
+    {
+      "code": "0416",
+      "label": "Wholesale and retail sales",
+      "label_appendix": "Wholesale and retail sales",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "041",
+        "label": "Business and administration"
+      },
+      "description": "Wholesale and retail sales is the study of buying and selling goods and services, including stock management, pricing practices, loss prevention, sales systems and procedures. It includes the study of the workings and current trends of the wholesale and retail industries. Selling of buildings and properties is also included.",
+      "classified_here": [
+        "Auctioneering",
+        "Consumer services",
+        "Demonstration techniques",
+        "Purchasing",
+        "Real-estate business",
+        "Retailing",
+        "Stock-keeping",
+        "Ware-housing",
+        "Wholesaling"
+      ],
+      "inclusions": "Study of buying and selling buildings and properties is included here.",
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        22,
+        23
+      ]
+    },
+    {
+      "code": "0417",
+      "label": "Work skills",
+      "label_appendix": "Work skills",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "041",
+        "label": "Business and administration"
+      },
+      "description": "Work skills is the study of the structure and function of working life. It comprises programmes, mainly given as staff training, related to the working place and to work assignments.",
+      "classified_here": [
+        "Clients’ needs",
+        "Company knowledge",
+        "Customer service training",
+        "‘Introduction to work’ courses",
+        "Organization at work",
+        "Quality assurance",
+        "Trade union courses (general)",
+        "Work development"
+      ],
+      "inclusions": "Staff training related to the work place or work assignments is included here.",
+      "exclusions": "Training related to the work place or work assignments is excluded from this detailed field if it has more to do with personal development than work development and is included in detailed field 0031 ‘Personal skills’. Staff training which can be classified to any other field is excluded from this detailed field and included in the appropriate field (e.g. quality courses should, if technical, be included in the detailed fields under 071 ‘Engineering and engineering trades’.) Programmes in work environment should be included in detailed field 1022 ‘Occupational health and safety’. Programmes, mostly at tertiary level, dealing with working life in general in terms of the labour market, the social partners, industrial psychology etc. are excluded from this detailed field and included in the detailed fields under 031 ‘Social and behaviour sciences’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        23
+      ]
+    },
+    {
+      "code": "0419",
+      "label": "Business and administration not elsewhere classified",
+      "label_appendix": "Business and administration not elsewhere classified",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "041",
+        "label": "Business and administration"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0421",
+      "label": "Law",
+      "label_appendix": "Law",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "042",
+        "label": "Law"
+      },
+      "description": "Law is the study of the principles and procedures for formally maintaining social order, including training for legal professions such as advocate or training for the judicial bench.",
+      "classified_here": [
+        "Commercial law",
+        "Criminal justice studies",
+        "History of law",
+        "Indigenous law",
+        "Jurisprudence",
+        "Labour law",
+        "Legal practice",
+        "Notary/Notary’s practise",
+        "Paralegal studies"
+      ],
+      "inclusions": null,
+      "exclusions": "Court reporting programmes and legal secretary programmes are excluded from this detailed field and included in detailed field 0415 “Secretarial and office work”. Police studies are excluded from this detailed field and included in detailed field 1032 ‘Protection of persons and property’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        24
+      ]
+    },
+    {
+      "code": "0488",
+      "label": "Inter-disciplinary programmes and qualifications involving business, administration and law",
+      "label_appendix": "Inter-disciplinary programmes and qualifications involving business, administration and law",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "048",
+        "label": "Inter-disciplinary programmes and qualifications involving business, administration and law"
+      },
+      "description": "Inter-disciplinary programmes and qualifications t o which the greatest intended learning time is devoted to business, administration and law are classified here.",
+      "classified_here": [],
+      "inclusions": "Study of business and administration where emphasis is not given towards any of the detailed fields under 041 is included in this field.",
+      "exclusions": "Business programmes where emphasis is given to any of the detailed field s under 041 ‘Business and administration’ (management, administration, marketing etc .) should be classified according to the specialisation.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        24
+      ]
+    },
+    {
+      "code": "0499",
+      "label": "Business, administration and law not elsewhere classified",
+      "label_appendix": "Business, administration and law not elsewhere classified",
+      "broad_field": {
+        "code": "04",
+        "label": "Business, administration and law"
+      },
+      "narrow_field": {
+        "code": "049",
+        "label": "Business, administration and law not elsewhere classified"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0500",
+      "label": "Natural sciences, mathematics and statistics not further defined",
+      "label_appendix": "Natural sciences, mathematics and statistics not further defined",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "050",
+        "label": "Natural sciences, mathematics and statistics not further defined"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0510",
+      "label": "Biological and related sciences not further defined",
+      "label_appendix": "Biological and related sciences not further defined",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "051",
+        "label": "Biological and related sciences"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0511",
+      "label": "Biology",
+      "label_appendix": "Biology",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "051",
+        "label": "Biological and related sciences"
+      },
+      "description": "Biology is the study of the structure, function, reproduction, growth, evolution and behaviour of all living organisms.",
+      "classified_here": [
+        "Biology",
+        "Botany",
+        "Cell biology",
+        "Entomology",
+        "Genetics",
+        "Mycology",
+        "Zoology"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of environmental science s, which is the study of the relation between living organisms and the environment, is excluded from this detailed field and included in detailed field 0521 ‘Environmental sciences’. Study of chemical processes in living organisms (biochemistry, toxicology, pharmacology etc.) is excluded from this detailed field and included in detailed field 0512 ‘Biochemistry’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        25
+      ]
+    },
+    {
+      "code": "0512",
+      "label": "Biochemistry",
+      "label_appendix": "Biochemistry",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "051",
+        "label": "Biological and related sciences"
+      },
+      "description": "Biochemistry, sometimes called Biological chemistry, is the study of th e chemistry of living organisms, including but not limited to, living matter.",
+      "classified_here": [
+        "Biological chemistry",
+        "Cell technology",
+        "Forensic sciences",
+        "Genetic code (DNA, RNA) studies",
+        "Genetic engineering",
+        "Pharmacology",
+        "Tissue culture technology",
+        "Toxicology",
+        "Virology"
+      ],
+      "inclusions": "Biotechnology is included here.",
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        25
+      ]
+    },
+    {
+      "code": "0519",
+      "label": "Biological and related sciences not elsewhere classified",
+      "label_appendix": "Biological and related sciences not elsewhere classified",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "051",
+        "label": "Biological and related sciences"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0520",
+      "label": "Environment not further defined",
+      "label_appendix": "Environment not further defined",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "052",
+        "label": "Environment"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0521",
+      "label": "Environmental sciences",
+      "label_appendix": "Environmental sciences",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "052",
+        "label": "Environment"
+      },
+      "description": "Environmental sciences are the study of organisms in relation to one another and to the environment.",
+      "classified_here": [
+        "Ecology",
+        "Environmental science"
+      ],
+      "inclusions": null,
+      "exclusions": "The study of biology and toxicology are excluded from this detailed field and included under narrow field 051 ‘Biological and related sciences’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        26
+      ]
+    },
+    {
+      "code": "0522",
+      "label": "Natural environments and wildlife",
+      "label_appendix": "Natural environments and wildlife",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "052",
+        "label": "Environment"
+      },
+      "description": "Natural environments and wildlife is the study of the relationships between living organisms in natural environments in order to protect nature and wildlife. It includes the study of establishing and maintaining national parks in order to preserve their original natural state.",
+      "classified_here": [
+        "National parks and wildlife management",
+        "Nature conservation",
+        "Wildlife"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of agriculture, horticulture and forestry are excluded from this detailed field and included in some of the detailed fields under 08 ‘Agriculture, forestry, fisheries and veterinary’. Study of hunting and trapping is excluded from this detailed field and included in detailed field 0821 ‘Forestry’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        26
+      ]
+    },
+    {
+      "code": "0529",
+      "label": "Environment not elsewhere classified",
+      "label_appendix": "Environment not elsewhere classified",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "052",
+        "label": "Environment"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0530",
+      "label": "Physical sciences not further defined",
+      "label_appendix": "Physical sciences not further defined",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "053",
+        "label": "Physical sciences"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0531",
+      "label": "Chemistry",
+      "label_appendix": "Chemistry",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "053",
+        "label": "Physical sciences"
+      },
+      "description": "Chemistry is the study of substances and their elements and how they react when combined.",
+      "classified_here": [
+        "Inorganic chemistry",
+        "Organic chemistry",
+        "Physical chemistry"
+      ],
+      "inclusions": null,
+      "exclusions": "Biochemistry is excluded from this detailed field and included in detailed field 0512 ‘Biochemistry’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        26
+      ]
+    },
+    {
+      "code": "0532",
+      "label": "Earth sciences",
+      "label_appendix": "Earth sciences",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "053",
+        "label": "Physical sciences"
+      },
+      "description": "Earth sciences is the study of the composition and structure of earth including the hydrosphere and the atmosphere.",
+      "classified_here": [
+        "Climate research",
+        "Earth science",
+        "Geodesy",
+        "Geography (physical)",
+        "Geology",
+        "Geomatics",
+        "Geospatial technology",
+        "Meteorology",
+        "Oceanography",
+        "Seismology"
+      ],
+      "inclusions": null,
+      "exclusions": "Social geography is excluded from this detailed field and included in detailed field 0314 ‘Sociology and cultural studies’. Soil science is excluded from this detailed field and included in detailed field 0811 ‘Crop and livestock production’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        27
+      ]
+    },
+    {
+      "code": "0533",
+      "label": "Physics",
+      "label_appendix": "Physics",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "053",
+        "label": "Physical sciences"
+      },
+      "description": "Physics is the study of properties and interactions of matter and energy. It includes the study of astronomy and space science.",
+      "classified_here": [
+        "Astronomy",
+        "Astrophysics",
+        "Chemical physics",
+        "Medical physics",
+        "Optics",
+        "Physics",
+        "Space science"
+      ],
+      "inclusions": null,
+      "exclusions": "Opticians’ practice is excluded from this detailed field and included in detailed field 0914 ‘Medical diagnostic and treatment technology’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        27
+      ]
+    },
+    {
+      "code": "0539",
+      "label": "Physical sciences not elsewhere classified",
+      "label_appendix": "Physical sciences not elsewhere classified",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "053",
+        "label": "Physical sciences"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0540",
+      "label": "Mathematics and statistics not further defined",
+      "label_appendix": "Mathematics and statistics not further defined",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "054",
+        "label": "Mathematics and statistics"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0541",
+      "label": "Mathematics",
+      "label_appendix": "Mathematics",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "054",
+        "label": "Mathematics and statistics"
+      },
+      "description": "Mathematics is the study of abstract deductive systems. It includes algebra, arithmetic, geometry, real and complex analysis and pure and applied mathematics.",
+      "classified_here": [
+        "Algebra",
+        "Geometry",
+        "Mathematics",
+        "Numerical analysis",
+        "Operational research"
+      ],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        27,
+        28
+      ]
+    },
+    {
+      "code": "0542",
+      "label": "Statistics",
+      "label_appendix": "Statistics",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "054",
+        "label": "Mathematics and statistics"
+      },
+      "description": "Statistics is the study of collecting, describing, arranging and analysing numerical data. The study of probability theory and actuarial science is included.",
+      "classified_here": [
+        "Actuarial science",
+        "Probability theory",
+        "Statistics, applied",
+        "Survey design",
+        "Survey sampling"
+      ],
+      "inclusions": "Study of mathematical (theoretical) statistics is included here.",
+      "exclusions": "Demography/population studies is excluded from this detailed field and included in detailed field 0314 ‘Sociology and cultural studies’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        28
+      ]
+    },
+    {
+      "code": "0588",
+      "label": "Inter-disciplinary programmes and qualifications involving natural sciences , mathematics and statistics",
+      "label_appendix": "Inter-disciplinary programmes and qualifications involving natural sciences, mathematics and statistics",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "058",
+        "label": "Inter-disciplinary programmes and qualifications involving natural sciences, mathematics and statistics"
+      },
+      "description": "Inter-disciplinary or broad programmes and qualifications to which the greatest intended learning time is devoted to natural sciences, mathematics and statistics are classified here.",
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        28
+      ]
+    },
+    {
+      "code": "0599",
+      "label": "Natural sciences, mathematics and statistics not elsewhere classified",
+      "label_appendix": "Natural sciences, mathematics and statistics not elsewhere classified",
+      "broad_field": {
+        "code": "05",
+        "label": "Natural sciences, mathematics and statistics"
+      },
+      "narrow_field": {
+        "code": "059",
+        "label": "Natural sciences, mathematics and statistics not elsewhere classified"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0610",
+      "label": "Information and Communication Technologies (ICTs) not further defined",
+      "label_appendix": "Information and Communication Technologies (ICTs) not further defined",
+      "broad_field": {
+        "code": "06",
+        "label": "Information and Communication Technologies (ICTs)"
+      },
+      "narrow_field": {
+        "code": "061",
+        "label": "Information and Communication Technologies (ICTs)"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0611",
+      "label": "Computer use",
+      "label_appendix": "Computer use",
+      "broad_field": {
+        "code": "06",
+        "label": "Information and Communication Technologies (ICTs)"
+      },
+      "narrow_field": {
+        "code": "061",
+        "label": "Information and Communication Technologies (ICTs)"
+      },
+      "description": "Computer use is the study of using computers and computer software and applications for different purposes. These programmes are generally of short duration.",
+      "classified_here": [
+        "Computer use",
+        "Use of software for calculating (spread sheets)",
+        "Use of software for data processing",
+        "Use of software for desk top publishing",
+        "Use of software for word processing",
+        "Use of Internet"
+      ],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        29
+      ]
+    },
+    {
+      "code": "0612",
+      "label": "Database and network design and administration",
+      "label_appendix": "Database and network design and administration",
+      "broad_field": {
+        "code": "06",
+        "label": "Information and Communication Technologies (ICTs)"
+      },
+      "narrow_field": {
+        "code": "061",
+        "label": "Information and Communication Technologies (ICTs)"
+      },
+      "description": "Database and network design and administration is the study of the design, maintenance and integration of software applications. Computer media applications are included.",
+      "classified_here": [
+        "Computer administration and management",
+        "Computer media applications",
+        "Computer network installation and maintenance",
+        "Database administrator studies",
+        "Information technology administration",
+        "Information technology security",
+        "Network administration",
+        "Network design",
+        "Web design"
+      ],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        29
+      ]
+    },
+    {
+      "code": "0613",
+      "label": "Software and applications development and analysis",
+      "label_appendix": "Software and applications development and analysis",
+      "broad_field": {
+        "code": "06",
+        "label": "Information and Communication Technologies (ICTs)"
+      },
+      "narrow_field": {
+        "code": "061",
+        "label": "Information and Communication Technologies (ICTs)"
+      },
+      "description": "Software and applications development and analysis is the study of the design and development of computer systems and computing environments.",
+      "classified_here": [
+        "Computer programming",
+        "Computer science",
+        "Computer systems analysis",
+        "Computer systems design",
+        "Informatics",
+        "Operating systems",
+        "Programming languages development",
+        "Software development",
+        "Software programming"
+      ],
+      "inclusions": null,
+      "exclusions": "Computer engineering (hardware) is excluded from this detailed field and included in detailed field 0714 ‘Electronics and automation’. Programmes and qualifications in using computer applications are excluded from this detailed field and included in detailed field 0611 ‘Computer use’. Da tabase and network design and administration is excluded from this detailed field and included in detailed field 0612 ‘Database and network design and administration’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        29,
+        30
+      ]
+    },
+    {
+      "code": "0619",
+      "label": "Information and Communication Technologies not elsewhere classified",
+      "label_appendix": "Information and Communication Technologies (ICTs) not elsewhere classified",
+      "broad_field": {
+        "code": "06",
+        "label": "Information and Communication Technologies (ICTs)"
+      },
+      "narrow_field": {
+        "code": "061",
+        "label": "Information and Communication Technologies (ICTs)"
+      },
+      "description": "Information technology studies not fitting in the detailed fields are classified here: Artificial intelligence",
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        30
+      ]
+    },
+    {
+      "code": "0688",
+      "label": "Inter-disciplinary programmes and qualifications involving Information and Communication Technologies",
+      "label_appendix": "Inter-disciplinary programmes and qualifications involving Information and Communication Technologies (ICTs)",
+      "broad_field": {
+        "code": "06",
+        "label": "Information and Communication Technologies (ICTs)"
+      },
+      "narrow_field": {
+        "code": "068",
+        "label": "Inter-disciplinary programmes and qualifications involving Information and Communication Technologies (ICTs)"
+      },
+      "description": "Inter-disciplinary programmes and qualifications to which the greatest intended learning time is devoted to information and communication technologies (ICTs) are classified here.",
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        30
+      ]
+    },
+    {
+      "code": "0700",
+      "label": "Engineering, manufacturing and construction not further defined",
+      "label_appendix": "Engineering, manufacturing and construction not further defined",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "070",
+        "label": "Engineering, manufacturing and construction not further defined"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0710",
+      "label": "Engineering and engineering trades not further defined",
+      "label_appendix": "Engineering and engineering trades not further defined",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "071",
+        "label": "Engineering and engineering trades"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0711",
+      "label": "Chemical engineering and processes",
+      "label_appendix": "Chemical engineering and processes",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "071",
+        "label": "Engineering and engineering trades"
+      },
+      "description": "Chemical engineering and processes is the study of planning, designing, and developing products and processes where chemical and physical changes occur. It includes designing chemical plants and control systems.",
+      "classified_here": [
+        "Chemical engineering",
+        "Chemical process engineering",
+        "Laboratory technology",
+        "Oil/gas/petrochemicals processing",
+        "Plant and machine operation (processing)",
+        "Process technology"
+      ],
+      "inclusions": "Laboratory technology is included here if emphasis is not given to a specific application.",
+      "exclusions": "Laboratory technology is excluded from this detailed field if emphasis is given to a specific application (biological, medical, etc.) and is included under the appropriate detailed field (0914 etc.). Biotechnology is excluded from this detailed field and included in detailed field 0512 ‘Biochemistry’. Programmes and qualifications with emphasis on the production of a specific material are excluded from this detailed field (e.g. studies with e mphasis on paper processing should be included in detailed field 0722 ‘Materials (glass, paper, plastic, wood)’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        31
+      ]
+    },
+    {
+      "code": "0712",
+      "label": "Environmental protection technology",
+      "label_appendix": "Environmental protection technology",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "071",
+        "label": "Engineering and engineering trades"
+      },
+      "description": "Environmental protection technology is the study of processes in order to minimise discharge and waste and avoid pollution. It includes programmes dealing with control of water, air, soil etc.",
+      "classified_here": [
+        "Air pollution control",
+        "Ecological technology",
+        "Energy efficiency",
+        "Environmental engineering",
+        "Industrial discharge control",
+        "Noise pollution control",
+        "Recycling",
+        "Water pollution control"
+      ],
+      "inclusions": null,
+      "exclusions": "Programmes and qualifications dealing with hygienic standards in food, water etc. are excluded from this detailed field and included in detailed field 1021 ‘Community sanitation’. Construction related to waste and water management is excluded from this detailed field and included in detailed field 0732 ‘Building and civil engineering’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        31,
+        32
+      ]
+    },
+    {
+      "code": "0713",
+      "label": "Electricity and energy",
+      "label_appendix": "Electricity and energy",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "071",
+        "label": "Engineering and engineering trades"
+      },
+      "description": "Electricity and energy is the study of installing, maintaining, repairing and diagnosing faults in electrical wiring and related equipment in domestic, commercial and industrial establishments. Installation and maintenance of overhead and underground electrical power distributio n networks is included. Energy is the study of energy generation.",
+      "classified_here": [
+        "Air-conditioning trades",
+        "Climate engineering",
+        "Electrical appliances repairing",
+        "Electrical engineering",
+        "Electrical fitting",
+        "Electrical power generation",
+        "Electrical trades",
+        "Energy studies",
+        "Gas distribution",
+        "Heating trades",
+        "Nuclear, hydraulic and thermal energy",
+        "Power line installation and maintenance",
+        "Power production",
+        "Refrigeration",
+        "Solar power",
+        "Wind turbines"
+      ],
+      "inclusions": "The study of installing, diagnosing faults in and repairing heating, air -conditioning and refrigeration equipment is included here.",
+      "exclusions": "Study of vehicle electric al systems is excluded from this detailed field and included in detailed field 0716 ‘Motor vehicles, ships and aircraft’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        32
+      ]
+    },
+    {
+      "code": "0714",
+      "label": "Electronics and automation",
+      "label_appendix": "Electronics and automation",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "071",
+        "label": "Engineering and engineering trades"
+      },
+      "description": "Electronics and automation is the study of planning, designing, developing maintaining and monitoring electronic equipment, machinery and systems. It includes designing computers and equipment for communication.",
+      "classified_here": [
+        "Broadcasting electronics",
+        "Communication systems",
+        "Communications equipment installation",
+        "Communications equipment maintenance",
+        "Computer engineering",
+        "Computer repairing",
+        "Control engineering",
+        "Data processing technology",
+        "Digital technology",
+        "Electronic engineering",
+        "Electronic equipment servicing",
+        "Network technology",
+        "Robotics",
+        "Telecommunications technology",
+        "Television and radio repairing"
+      ],
+      "inclusions": null,
+      "exclusions": "Computer science ( Software and applications development) is excluded from this detailed field and included under 0613 ‘Software and applications development and analysis’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        32,
+        33
+      ]
+    },
+    {
+      "code": "0715",
+      "label": "Mechanics and metal trades",
+      "label_appendix": "Mechanics and metal trades",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "071",
+        "label": "Engineering and engineering trades"
+      },
+      "description": "Mechanics and metal trades is the study of planning, designing, developing, producing, maintaining and monitoring machines, mechanical plants and systems and metal products. It includes designing and maintaining machines which produce goods and services. The focus of study in this detailed field is machines, mechanical systems and metal products.",
+      "classified_here": [
+        "Gunsmithing",
+        "Hydraulics",
+        "Locksmithing and safe repairing",
+        "Mechanical engineering",
+        "Mechanical trades",
+        "Metal casting and patternmaking",
+        "Metal fitting, turning and machining",
+        "Metallurgical engineering",
+        "Precision mechanics",
+        "Sheet metal working",
+        "Steel production",
+        "Tool and die making",
+        "Welding"
+      ],
+      "inclusions": null,
+      "exclusions": "The study of motor vehicle mechanics and engineering is excluded from t his detailed field and included in detailed field 0716 ‘Motor vehicles, ships and aircraft’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        33
+      ]
+    },
+    {
+      "code": "0716",
+      "label": "Motor vehicles, ships and aircraft",
+      "label_appendix": "Motor vehicles, ships and aircraft",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "071",
+        "label": "Engineering and engineering trades"
+      },
+      "description": "Motor vehicles, ships and aircraft is the study of designing, developing, producing, maintaining, diagnosing faults in, repairing and servicing motor vehicles, including earth moving equipment and agriculture machines , ships , trains and aircraft . Typical is the combin ation of studies in both metal structures and motors.",
+      "classified_here": [
+        "Aerospace engineering",
+        "Aircraft engineering",
+        "Aircraft maintenance",
+        "Automotive electrical systems",
+        "Automotive engineering",
+        "Avionics",
+        "Coachwork",
+        "Marine engineering",
+        "Motorcycle engineering",
+        "Panel beating",
+        "Shipbuilding",
+        "Train repair and maintenance",
+        "Vehicle building and repairing",
+        "Vehicle varnishing/spraying"
+      ],
+      "inclusions": "Study of vehicle electrical systems is included here.",
+      "exclusions": "Study of producing and repairing non -motorised vehicles is excluded from this detailed field and included in 0715 ‘Mechanics and metal work’ (e.g. bicycles) or 0722 ‘Materials (glass, paper, plastic, wood)’ (e.g. non-motor boats).",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        34
+      ]
+    },
+    {
+      "code": "0719",
+      "label": "Engineering and engineering trades not elsewhere classified",
+      "label_appendix": "Engineering and engineering trades not elsewhere classified",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "071",
+        "label": "Engineering and engineering trades"
+      },
+      "description": "Engineering studies not covered by other detailed fields are classified here: Nanotechnology",
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        34
+      ]
+    },
+    {
+      "code": "0720",
+      "label": "Manufacturing and processing not further defined",
+      "label_appendix": "Manufacturing and processing not further defined",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "072",
+        "label": "Manufacturing and processing"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0721",
+      "label": "Food processing",
+      "label_appendix": "Food processing",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "072",
+        "label": "Manufacturing and processing"
+      },
+      "description": "Food processing is the study of processing and packaging of food and beverages, and the equipment and procedures used in the production and distribution of foods.",
+      "classified_here": [
+        "Baking",
+        "Beer brewing",
+        "Butchery",
+        "Confectionery",
+        "Dairy foods",
+        "Food and drink processing",
+        "Food preservation",
+        "Food science and technology",
+        "Meat processing",
+        "Pastry cooking",
+        "Tobacco processing",
+        "Wine production"
+      ],
+      "inclusions": "Study of food handling and food hygiene is included here.",
+      "exclusions": "Restaurant and catering are excluded from this detailed field and included in detailed field 1013 ‘Hotel, restaurant and catering’. Nutrition science is excluded from this detailed field and included in narrow field 051 ‘Biological and related sciences’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        34,
+        35
+      ]
+    },
+    {
+      "code": "0722",
+      "label": "Materials (glass, paper, plastic and wood)",
+      "label_appendix": "Materials (glass, paper, plastic and wood)",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "072",
+        "label": "Manufacturing and processing"
+      },
+      "description": "Materials is the study of the manufacturing of products in glass, paper, plastic, wood or other materials like stone, clay, artificial materials etc. Programmes and qualifications included in this detailed field have more to do with a specific material than general technical knowledge.",
+      "classified_here": [
+        "Boat building (non-motor)",
+        "Cabinet making",
+        "Carpentry (furniture)",
+        "Ceramics (industrial)",
+        "Furniture making",
+        "Glass working (industrial)",
+        "Industrial diamond production",
+        "Paper manufacturing and processing",
+        "Plastic manufacturing",
+        "Rubber processing",
+        "Timber technology",
+        "Wood machining and turning",
+        "Woodwork trades"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of metal work is excluded from this detailed field and included in detailed field 0715 ‘Mechanics and metal trades’. Study of building carpentry and joinery is excluded from this detailed field and included in detailed field 0732 ‘Building and civil engineering’. Study of chemical processing in general is excluded from this detailed field and included in detailed field 0711 ‘Chemical engineering and processes’. Study of printing and bookbinding is excluded from this detailed field and included in detailed field 0211 ‘Audio-visual techniques and media production’. Handicrafts programmes (glass arts and crafts, woodcarving etc) are excluded from this detailed field and included in detailed field 0214 ‘Handicrafts’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        35,
+        36
+      ]
+    },
+    {
+      "code": "0723",
+      "label": "Textiles (clothes, footwear and leather)",
+      "label_appendix": "Textiles (clothes, footwear and leather)",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "072",
+        "label": "Manufacturing and processing"
+      },
+      "description": "Textiles (clothes, footwear and leather) is the study of the manufacture of textiles, textile and leather products, clothing and related items, shoes and other forms of footwear.",
+      "classified_here": [
+        "Clothing trades",
+        "Dressmaking",
+        "Footwear making",
+        "Fur making",
+        "Garment production",
+        "Leather processing",
+        "Saddlery",
+        "Shoemaking",
+        "Skins and leather production",
+        "Spinning",
+        "Tailoring",
+        "Textile trades",
+        "Upholstery",
+        "Weaving (industrial)",
+        "Wool science"
+      ],
+      "inclusions": null,
+      "exclusions": "Handicrafts studies (weaving, embroidery etc.) are excluded from this detailed field and included in detailed field 0214 ‘Handicrafts’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        36
+      ]
+    },
+    {
+      "code": "0724",
+      "label": "Mining and extraction",
+      "label_appendix": "Mining and extraction",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "072",
+        "label": "Manufacturing and processing"
+      },
+      "description": "Mining and extraction is the study of assessing, planning, developing, and directing the extraction of minerals, oil and gas from the earth.",
+      "classified_here": [
+        "Coal mining",
+        "Mineral technology",
+        "Mining of minerals",
+        "Oil and gas drilling",
+        "Oil and gas extraction",
+        "Raw material extraction"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of metallurgical engineering is excluded from this detailed field and included in 0715 ‘Mechanics and metal trades’ Study of geology is excluded from this detailed field and included in detailed field 0532 ‘Earth sciences’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        36,
+        37
+      ]
+    },
+    {
+      "code": "0729",
+      "label": "Manufacturing and processing not elsewhere classified",
+      "label_appendix": "Manufacturing and processing not elsewhere classified",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "072",
+        "label": "Manufacturing and processing"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0730",
+      "label": "Architecture and construction not further defined",
+      "label_appendix": "Architecture and construction not further defined",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "073",
+        "label": "Architecture and construction"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0731",
+      "label": "Architecture and town planning",
+      "label_appendix": "Architecture and town planning",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "073",
+        "label": "Architecture and construction"
+      },
+      "description": "Architecture is the study of the art, science and techniques of building design. It encompasses both utilitarian ends - such as the soundness of the structure and the functional and economic efficiency of the building - and aesthetic considerations. Town planning is t he study of the regulated growth and improvement of towns in both functional and aesthetical points of view.",
+      "classified_here": [
+        "Architectural urban design and planning",
+        "Architecture",
+        "Building design",
+        "Cartography/Land surveying",
+        "City planning",
+        "Community development",
+        "Landscape architecture",
+        "Structural architecture",
+        "Surveying",
+        "Town and country planning",
+        "Urban planning"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of interior design is excluded from this detailed field and included in detailed field 0212 ‘Fashion, interior and industrial design’. Geomatics is excluded from this detailed field and included in detailed field 0532 ‘Earth science’. The laying out and construction of parks and gardens is excluded from this detailed field and included in detailed field 0812 ‘Horticulture’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        37
+      ]
+    },
+    {
+      "code": "0732",
+      "label": "Building and civil engineering",
+      "label_appendix": "Building and civil engineering",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "073",
+        "label": "Architecture and construction"
+      },
+      "description": "Building is the study of the science, technology and techniques of assembling, erecting and maintaining public, commercial, industrial and residential structures and their fittings. Civil engineering is the study of planning, designing, testing and directing the c onstruction of large scale buildings and structures, including systems for transport, water supply, sewage etc.",
+      "classified_here": [
+        "Bricklaying",
+        "Bridge construction",
+        "Building construction",
+        "Building engineering",
+        "Building technology",
+        "Carpentry and joinery (building)",
+        "Civil engineering",
+        "Construction equipment",
+        "Constructional metalwork (building)",
+        "Dock and harbour engineering",
+        "Floor and wall tiling",
+        "Floor covering",
+        "House building",
+        "Industrial abseiling (commercial)",
+        "Masonry and tile setting",
+        "Painting and wall covering",
+        "Plastering",
+        "Plumbing and pipefitting",
+        "Road building",
+        "Water engineering and technology",
+        "Water supply and sewerage engineering",
+        "Ventilation"
+      ],
+      "inclusions": null,
+      "exclusions": "Installation of electricity is excluded from this detailed field and included in detailed field 0713 ‘Electricity and energy’. Similarly, installing and repairing of heating, air -conditioning and refrigeration equipment is excluded from this detailed field and included in detailed field 0713 ‘Electricity and energy’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        38
+      ]
+    },
+    {
+      "code": "0788",
+      "label": "Inter-disciplinary programmes and qualifications involving engineering, manufacturing and construction",
+      "label_appendix": "Inter-disciplinary programmes and qualifications involving engineering, manufacturing and construction",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "078",
+        "label": "Inter-disciplinary programmes and qualifications involving engineering, manufacturing and construction"
+      },
+      "description": "Inter-disciplinary or broad programmes and qualifications to which the greatest intended learning time is devoted to engineering, manufacturing and construction are classified here.",
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        38
+      ]
+    },
+    {
+      "code": "0799",
+      "label": "Engineering, manufacturing and construction not elsewhere classified",
+      "label_appendix": "Engineering, manufacturing and construction not elsewhere classified",
+      "broad_field": {
+        "code": "07",
+        "label": "Engineering, manufacturing and construction"
+      },
+      "narrow_field": {
+        "code": "079",
+        "label": "Engineering, manufacturing and construction not elsewhere classified"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0800",
+      "label": "Agriculture, forestry, fisheries and veterinary not further defined",
+      "label_appendix": "Agriculture, forestry, fisheries and veterinary not further defined",
+      "broad_field": {
+        "code": "08",
+        "label": "Agriculture, forestry, fisheries and veterinary"
+      },
+      "narrow_field": {
+        "code": "080",
+        "label": "Agriculture, forestry, fisheries and veterinary not further defined"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0810",
+      "label": "Agriculture not further defined",
+      "label_appendix": "Agriculture not further defined",
+      "broad_field": {
+        "code": "08",
+        "label": "Agriculture, forestry, fisheries and veterinary"
+      },
+      "narrow_field": {
+        "code": "081",
+        "label": "Agriculture"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0811",
+      "label": "Crop and livestock production",
+      "label_appendix": "Crop and livestock production",
+      "broad_field": {
+        "code": "08",
+        "label": "Agriculture, forestry, fisheries and veterinary"
+      },
+      "narrow_field": {
+        "code": "081",
+        "label": "Agriculture"
+      },
+      "description": "Crop and livestock production is the study of growing, maintaining and harvesting crops and pastures, and grazing and managing animals. It includes the study of managing and maintaining farms and producing unprocessed plant and animal products.",
+      "classified_here": [
+        "Agricultural sciences",
+        "Agronomy and crop science",
+        "Animal husbandry",
+        "Crop growing",
+        "Dog breeding",
+        "Farm and ranch management",
+        "Farming",
+        "Fruit growing",
+        "Grain growing",
+        "Horse breeding",
+        "Pig farming",
+        "Poultry husbandry",
+        "Rice farming",
+        "Rye and wheat growing",
+        "Sheep farming",
+        "Soil science",
+        "Sugar cane growing",
+        "Vegetable planting",
+        "Wine growing"
+      ],
+      "inclusions": "Study of soil fertility and irrigation techniques are included here. Study of growing intensively managed crops such as fruit and vegetables is included here.",
+      "exclusions": "Study of wine production is excluded from this detailed field and is included in detailed field 0721 ‘Food processing’. Jockeying is excluded from this detailed field and is included in detailed field 1014 ‘Sports’",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        39
+      ]
+    },
+    {
+      "code": "0812",
+      "label": "Horticulture",
+      "label_appendix": "Horticulture",
+      "broad_field": {
+        "code": "08",
+        "label": "Agriculture, forestry, fisheries and veterinary"
+      },
+      "narrow_field": {
+        "code": "081",
+        "label": "Agriculture"
+      },
+      "description": "Horticulture is the study of horticultural technology and management, floriculture, greenhouse methods, nursery management, landscape gardening etc.",
+      "classified_here": [
+        "Floriculture",
+        "Gardening",
+        "Green keeping",
+        "Horticultural techniques",
+        "Nursery management",
+        "Turf cultivation"
+      ],
+      "inclusions": "The laying out and construction of urban and domestic parks and gardens is included here. Gardening programmes combining floriculture and growing vegetables are included here.",
+      "exclusions": "Study of growing edible crops (such as wheat, rice, fruit, vegetable s etc,) is excluded from this detailed field and included in detailed field 0811 ‘Crop and livestock production’. Study of soil science, soil fertility and irrigation techniques is excluded from this detailed field and included in detailed field 0811 ‘Crop and livestock production’. Study of National park management is excluded from this detailed field and included in detailed field 0522 ‘Natural environments and wildlife’. Study of Landscape architecture is excluded from this detailed field and included in detailed field 0731 ‘Architecture and town planning’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        39,
+        40
+      ]
+    },
+    {
+      "code": "0819",
+      "label": "Agriculture not elsewhere classified",
+      "label_appendix": "Agriculture not elsewhere classified",
+      "broad_field": {
+        "code": "08",
+        "label": "Agriculture, forestry, fisheries and veterinary"
+      },
+      "narrow_field": {
+        "code": "081",
+        "label": "Agriculture"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0821",
+      "label": "Forestry",
+      "label_appendix": "Forestry",
+      "broad_field": {
+        "code": "08",
+        "label": "Agriculture, forestry, fisheries and veterinary"
+      },
+      "narrow_field": {
+        "code": "082",
+        "label": "Forestry"
+      },
+      "description": "Forestry is the study of establishing, cultivating, harvesting and managing forests. It includes the study of hunting and trapping.",
+      "classified_here": [
+        "Charcoal burning",
+        "Forest keeping",
+        "Forest product techniques",
+        "Forestry",
+        "Hunting and trapping",
+        "Logging",
+        "Tree felling"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of National park management is excluded from this detailed field and included in detailed field 0522 ‘Natural environments and wildlife’. Timber technology (sawmill production etc) is excluded from this detailed field and included in detailed field 0722 ‘Materials (glass, paper, plastic and wood)’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        40
+      ]
+    },
+    {
+      "code": "0831",
+      "label": "Fisheries",
+      "label_appendix": "Fisheries",
+      "broad_field": {
+        "code": "08",
+        "label": "Agriculture, forestry, fisheries and veterinary"
+      },
+      "narrow_field": {
+        "code": "083",
+        "label": "Fisheries"
+      },
+      "description": "Fisheries is the study of breeding, rearing and harvesting fish and other seafood.",
+      "classified_here": [
+        "Aquaculture",
+        "Fish breeding",
+        "Fish farms",
+        "Fishery science and technology",
+        "Pearl cultivating",
+        "Seafood farming",
+        "Shellfish breeding"
+      ],
+      "inclusions": "Programmes for operating fishing boats are included here.",
+      "exclusions": "Study of industrial processing of fish is excluded from this detailed field and included in detailed field 0721 ‘Food processing’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        41
+      ]
+    },
+    {
+      "code": "0841",
+      "label": "Veterinary",
+      "label_appendix": "Veterinary",
+      "broad_field": {
+        "code": "08",
+        "label": "Agriculture, forestry, fisheries and veterinary"
+      },
+      "narrow_field": {
+        "code": "084",
+        "label": "Veterinary"
+      },
+      "description": "Veterinary is the study of preventing, diagnosing and treating diseases and injuries in animals, and their general care. The study of caring for sick, injured and infirm animals undergoing treatment in vet erinary clinics is included. It also includes the study of providing assistance to veterinary scientists.",
+      "classified_here": [
+        "Animal health care",
+        "Animal reproduction (science)",
+        "Artificial insemination (of animals)",
+        "Veterinary assisting",
+        "Veterinary medicine",
+        "Veterinary nursing",
+        "Veterinary science"
+      ],
+      "inclusions": "The science of animal reproduction is included here.",
+      "exclusions": "Study of animal breeding is excluded from this detailed field and included in detailed field 0811 ‘Crop and livestock production’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        41
+      ]
+    },
+    {
+      "code": "0888",
+      "label": "Inter-disciplinary programmes and qualifications involving agriculture, forestry, fisheries and veterinary",
+      "label_appendix": "Inter-disciplinary programmes and qualifications involving agriculture, forestry, fisheries and veterinary",
+      "broad_field": {
+        "code": "08",
+        "label": "Agriculture, forestry, fisheries and veterinary"
+      },
+      "narrow_field": {
+        "code": "088",
+        "label": "Inter-disciplinary programmes and qualifications involving agriculture, forestry, fisheries and veterinary"
+      },
+      "description": "Inter-disciplinary or broad programmes and qualifications to which the greatest intended learning time is devoted to agriculture, forestry, fisheries and veterinary are classified here.",
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        42
+      ]
+    },
+    {
+      "code": "0899",
+      "label": "Agriculture, forestry, fisheries and veterinary not elsewhere classified",
+      "label_appendix": "Agriculture, forestry, fisheries and veterinary not elsewhere classified",
+      "broad_field": {
+        "code": "08",
+        "label": "Agriculture, forestry, fisheries and veterinary"
+      },
+      "narrow_field": {
+        "code": "089",
+        "label": "Agriculture, forestry, fisheries and veterinary not elsewhere classified"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0900",
+      "label": "Health and welfare not further defined",
+      "label_appendix": "Health and welfare not further defined",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "090",
+        "label": "Health and welfare not further defined"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0910",
+      "label": "Health not further defined",
+      "label_appendix": "Health not further defined",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "091",
+        "label": "Health"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0911",
+      "label": "Dental studies",
+      "label_appendix": "Dental studies",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "091",
+        "label": "Health"
+      },
+      "description": "Dental studies are the study of diagnosing, treating and preventing diseases and abnormalities of the teeth and gums. It includes the study of designing, making and repairing dental prostheses and orthodontic appliances. It also includes the stu dy of providing assistance to dentists.",
+      "classified_here": [
+        "Dental assisting",
+        "Dental hygiene",
+        "Dental laboratory technology",
+        "Dental nursing",
+        "Dental science",
+        "Dental surgery",
+        "Dental technology",
+        "Odontology",
+        "Oral surgery",
+        "Orthodontics"
+      ],
+      "inclusions": "Study of public dental health is included here.",
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        43
+      ]
+    },
+    {
+      "code": "0912",
+      "label": "Medicine",
+      "label_appendix": "Medicine",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "091",
+        "label": "Health"
+      },
+      "description": "Medicine is the study of the principles and procedures used in preventing, diagnosing, caring for and treating illness, disease and injury in humans and the maintenance of general health. Principally, this detailed field consists of training of physicians/doctors.",
+      "classified_here": [
+        "Anaesthetics",
+        "Forensic medicine",
+        "Forensic pathology",
+        "General medicine",
+        "Gerontology",
+        "Gynaecology",
+        "Medical science",
+        "Medical training",
+        "Medicine",
+        "Paediatrics",
+        "Psychiatry",
+        "Surgery",
+        "Training of physicians/doctors"
+      ],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        43
+      ]
+    },
+    {
+      "code": "0913",
+      "label": "Nursing and midwifery",
+      "label_appendix": "Nursing and midwifery",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "091",
+        "label": "Health"
+      },
+      "description": "Nursing is the study of providing health care for the sick, disabled or infirm and assisting physicians and other medical and health professionals diagnose and treat patients. The focus of qualifications in nursing is maintaining and caring for the health of patients during illness and rehabilitation. It includes health care of old people and health care of the disabled. Midwifery is the study of providing care to childbearing women during pregnancy, labour and birth and during the postpartum period. It also includes caring for the new born and assisting the mother with breast feeding.",
+      "classified_here": [
+        "Assistant nursing",
+        "Basic nursing",
+        "General nursing",
+        "Health care of old people",
+        "Heath care of the disabled",
+        "Health care programmes",
+        "Infant hygiene (nursing)",
+        "Midwifery",
+        "Nursing aide/Orderly",
+        "Psychiatric nursing",
+        "Specialised nursing"
+      ],
+      "inclusions": "Care programmes comprising both health care and social care e.g. for old people, are included here.",
+      "exclusions": "Veterinary nursing is excluded from this detailed field and is included in detailed field 0841 ‘Veterinary’. Dental nursing is excluded from this detailed field and is included in detailed field 0911 ‘Dental studies’. Non-medical care of children (not health care) is excluded from this detailed field and included in detailed field 0922 ‘Child care and youth services’. Non-medical care of the elderly (not health care) is excluded from this detailed field and included in detailed field 0921 ‘Care of the elderly and disabled adults’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        44
+      ]
+    },
+    {
+      "code": "0914",
+      "label": "Medical diagnostic and treatment technology",
+      "label_appendix": "Medical diagnostic and treatment technology",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "091",
+        "label": "Health"
+      },
+      "description": "Medical diagnostic and treatment technology is the study of a wide range of technologies used for diagnosing and treating diseases and handicaps.",
+      "classified_here": [
+        "Ambulance technology",
+        "Hearing aid technology",
+        "Medical laboratory technology",
+        "Optical technology",
+        "Prosthetic technology",
+        "Radiology technology",
+        "Radiotherapy",
+        "X-ray technology (medical)"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of laboratory technology is excluded from this detailed field if emphasis is not given to medical laboratory technology. General laboratory technology is included in detailed field 0711 ‘Chemical engineering and processes’. Laboratory technology where emphasis is given to other specific applications (biology, chemistry, physics etc) is included in the appropriate detailed field (0511, 0531, 0533 etc.). Study of dental technology is excluded from this detailed field and included in detailed field 0911 ‘Dental studies’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        45
+      ]
+    },
+    {
+      "code": "0915",
+      "label": "Therapy and rehabilitation",
+      "label_appendix": "Therapy and rehabilitation",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "091",
+        "label": "Health"
+      },
+      "description": "Therapy and rehabilitation is the study of restoring normal physical conditions to those incapacitated by temporary or permanent disability.",
+      "classified_here": [
+        "Dietician programmes",
+        "Medical massage",
+        "Nutrition/Dietetics",
+        "Occupational therapy",
+        "Physiotherapy",
+        "Rehabilitation",
+        "Speech therapy"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of psychotherapy is excluded from this detailed field and included in detailed field 0313 ‘Psychology’. Study of nutrition science is excluded from this detailed field and included in narrow field 051 ‘Biological and related sciences’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        45
+      ]
+    },
+    {
+      "code": "0916",
+      "label": "Pharmacy",
+      "label_appendix": "Pharmacy",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "091",
+        "label": "Health"
+      },
+      "description": "Pharmacy is the study of drugs and their effects on humans. It includes their preparation, dispensing and administration.",
+      "classified_here": [
+        "Dispensing pharmacy",
+        "Pharmacy"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of pharmacol ogy is excluded from this detailed field and included in detailed field 0511 ‘Biology’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        46
+      ]
+    },
+    {
+      "code": "0917",
+      "label": "Traditional and complementary medicine and therapy",
+      "label_appendix": "Traditional and complementary medicine and therapy",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "091",
+        "label": "Health"
+      },
+      "description": "Traditional and complementary medicine is the study of alternative medicine.",
+      "classified_here": [
+        "Acupuncture and oriental medicine",
+        "Aromatherapy",
+        "Ayurvedic medicine",
+        "Herbalism",
+        "Herbology",
+        "Holistic medicine",
+        "Homeopathic medicine",
+        "Traditional medicine, for example Chinese"
+      ],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        46
+      ]
+    },
+    {
+      "code": "0919",
+      "label": "Health not elsewhere classified",
+      "label_appendix": "Health not elsewhere classified",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "091",
+        "label": "Health"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0920",
+      "label": "Welfare not further defined",
+      "label_appendix": "Welfare not further defined",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "092",
+        "label": "Welfare"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0921",
+      "label": "Care of elderly and of disabled adults",
+      "label_appendix": "Care of the elderly and of disabled adults",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "092",
+        "label": "Welfare"
+      },
+      "description": "Care of the elderly and of disabled adults is the study of non-medical care of the elderly and disabled.",
+      "classified_here": [
+        "Care of the elderly",
+        "Non-medical care of disabled adults",
+        "Personal care of adults"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of health care of the elderly and disabled is excluded from this detailed field and included in detailed field 0913 ‘Nursing and midwifery’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        46
+      ]
+    },
+    {
+      "code": "0922",
+      "label": "Child care and youth services",
+      "label_appendix": "Child care and youth services",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "092",
+        "label": "Welfare"
+      },
+      "description": "Child care and youth services are the study of the development and non-medical care of children and youths. It includes the study of recreation and leisure activities as a social service for school children and young adults.",
+      "classified_here": [
+        "Child care",
+        "Child recreation programmes",
+        "Day care",
+        "Non-medical care of disabled children",
+        "Youth services",
+        "Youth worker programmes"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of early childhood education in pre-schools is excluded from this detailed field and included in detailed field 0112 ‘Training for pre-school teachers’. Study of health care of children is excluded from this detailed field and included in detailed field 0913 ‘Nursing and midwifery’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        46,
+        47
+      ]
+    },
+    {
+      "code": "0923",
+      "label": "Social work and counselling",
+      "label_appendix": "Social work and counselling",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "092",
+        "label": "Welfare"
+      },
+      "description": "Social work and counselling is the study of the welfare needs of communities, specific groups and individuals and the appropriate ways of meeting these needs. The focus is on social welfare with emphasis on social policy and practice.",
+      "classified_here": [
+        "Alcohol and drug abuse counselling",
+        "Alcohol, tobacco, drugs (knowledge about)",
+        "Crisis support",
+        "Family and marriage counselling",
+        "Mobbing and maltreatment (knowledge about)",
+        "Parole officer training",
+        "Probation officer training",
+        "Social policy",
+        "Social practice",
+        "Social theory (applied)",
+        "Social work (welfare)",
+        "Vocational counselling",
+        "Vocational guidance"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of sociology and social science is excluded from this detailed field and included in detailed field 0314 ‘Sociology and cultural studies’. Studies combining health care and social care (e.g. for old people ) are excluded from this detailed field and included in detailed field 0913 ‘Nursing and midwifery’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        47
+      ]
+    },
+    {
+      "code": "0929",
+      "label": "Welfare not elsewhere classified",
+      "label_appendix": "Welfare not elsewhere classified",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "092",
+        "label": "Welfare"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "0988",
+      "label": "Inter-disciplinary programmes and qualifications involving health and welfare",
+      "label_appendix": "Inter-disciplinary programmes and qualifications involving health and welfare",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "098",
+        "label": "Inter-disciplinary programmes and qualifications involving health and welfare"
+      },
+      "description": "Inter-disciplinary or broad programmes and qualifications to which the greatest intended learning time is devoted to health and welfare are classified here.",
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        47
+      ]
+    },
+    {
+      "code": "0999",
+      "label": "Health and welfare not elsewhere classified",
+      "label_appendix": "Health and welfare not elsewhere classified",
+      "broad_field": {
+        "code": "09",
+        "label": "Health and welfare"
+      },
+      "narrow_field": {
+        "code": "099",
+        "label": "Health and welfare not elsewhere classified"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "1000",
+      "label": "Services not further defined",
+      "label_appendix": "Services not further defined",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "100",
+        "label": "Services not further defined"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "1010",
+      "label": "Personal services not further defined",
+      "label_appendix": "Personal services not further defined",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "101",
+        "label": "Personal services"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "1011",
+      "label": "Domestic services",
+      "label_appendix": "Domestic services",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "101",
+        "label": "Personal services"
+      },
+      "description": "Domestic services are the study of various domestic services, such as housekeeping, cleaning, laundering, sewing etc.",
+      "classified_here": [
+        "Caretaking, housekeeping and home service workers",
+        "Chimney sweeping",
+        "Cleaning",
+        "Cooking (home)",
+        "Domestic science",
+        "Dry-cleaning",
+        "Funeral services and mortuary science",
+        "Home economics",
+        "Laundry",
+        "Needlework (home)",
+        "Sewing (home)",
+        "Window cleaning"
+      ],
+      "inclusions": "Cleaning is included here even if directed towards cleaning schools, hospitals, factories etc.",
+      "exclusions": "Study of building maintenance is excluded from this detailed field and included in detailed field 0732 ‘Building and civil engineering’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        48
+      ]
+    },
+    {
+      "code": "1012",
+      "label": "Hair and beauty services",
+      "label_appendix": "Hair and beauty services",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "101",
+        "label": "Personal services"
+      },
+      "description": "Hair and beauty services are the study of caring for the hair and the body for beautification.",
+      "classified_here": [
+        "Barbering",
+        "Beauty therapy",
+        "Cosmetology (make up)",
+        "Fitness and weight control",
+        "Hairdressing",
+        "Manicure",
+        "Pedicure"
+      ],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        48
+      ]
+    },
+    {
+      "code": "1013",
+      "label": "Hotel, restaurants and catering",
+      "label_appendix": "Hotel, restaurants and catering",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "101",
+        "label": "Personal services"
+      },
+      "description": "Hotel, restaurants and catering is the study of providing food, beverages, accommodation and related services at hotels, restaurants etc.",
+      "classified_here": [
+        "Catering",
+        "Cooking (restaurant and hotel-type)",
+        "Fast food preparation",
+        "Food serving",
+        "Hospitality services",
+        "Hotel and restaurant studies",
+        "Hotel receptionist training",
+        "Hotel services",
+        "Waiting and bar service"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of food processing (industrial) is excluded from this detailed field and included in detailed field 0721 ‘Food processing’. Receptionist training (general) is excluded from this detailed field and included in detailed field 0415 ‘Secretarial and office work’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        48,
+        49
+      ]
+    },
+    {
+      "code": "1014",
+      "label": "Sports",
+      "label_appendix": "Sports",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "101",
+        "label": "Personal services"
+      },
+      "description": "Sports is the study of techniques and skills in a chosen sport.",
+      "classified_here": [
+        "Sport trainer studies",
+        "Techniques and skills in a chosen sport",
+        "Training of umpires/referees and other sports officials"
+      ],
+      "inclusions": "Jockeying is included here. Chess playing is included here.",
+      "exclusions": "Training of school teachers in physical education (sports teachers) is excluded from this detailed field and included in detailed field 0114 ‘Teacher training with subject specialisation’. Fitness services are excluded from this detailed field and included in detailed field 1012 ‘Hair and beauty services’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        49
+      ]
+    },
+    {
+      "code": "1015",
+      "label": "Travel, tourism and leisure",
+      "label_appendix": "Travel, tourism and leisure",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "101",
+        "label": "Personal services"
+      },
+      "description": "Travel and tourism is the study of marketing and advertising tourist destinations and events. It includes the study of ticketing and reservation practices. Leisure is the study of recreational and leisure activities for individuals and groups.",
+      "classified_here": [
+        "Abseiling (rope climbing)",
+        "Adventure based activities",
+        "Ground crew training (airport)",
+        "Guiding, tour leading",
+        "Recreation and leisure",
+        "Tourist trades programmes",
+        "Travel agency services",
+        "Travel and tourism",
+        "Travel services"
+      ],
+      "inclusions": "Basic training in how to treat tourists is included here.",
+      "exclusions": "Study of recreation and leisure activities for school children is excluded from this detailed field and included in detailed field 0922 ‘Child care and youth services’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        50
+      ]
+    },
+    {
+      "code": "1019",
+      "label": "Personal services not elsewhere classified",
+      "label_appendix": "Personal services not elsewhere classified",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "101",
+        "label": "Personal services"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "1020",
+      "label": "Hygiene and occupational health services not further defined",
+      "label_appendix": "Hygiene and occupational health services not further defined",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "102",
+        "label": "Hygiene and occupational health services"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "1021",
+      "label": "Community sanitation",
+      "label_appendix": "Community sanitation",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "102",
+        "label": "Hygiene and occupational health services"
+      },
+      "description": "Community sanitation is the study of community services dealing with items that affect public health such as hygienic standards in food, water supply, disposal of sewage and garbage and street cleaning.",
+      "classified_here": [
+        "Hygiene, community",
+        "Hygienic standards",
+        "Refuse collection",
+        "Refuse/sewage disposal",
+        "Street cleaning",
+        "Water supply (service)",
+        "Waste management"
+      ],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        50
+      ]
+    },
+    {
+      "code": "1022",
+      "label": "Occupational health and safety",
+      "label_appendix": "Occupational health and safety",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "102",
+        "label": "Hygiene and occupational health services"
+      },
+      "description": "Occupational health and safety is the study of recognising, evaluating and controlling environmental factors associated with the workplace.",
+      "classified_here": [
+        "Ergonomics (occupational health and safety)",
+        "Health and safety in the workplace",
+        "Industrial welfare",
+        "Labour protection",
+        "Labour security",
+        "Labour welfare (safety)",
+        "Occupational health and industrial hygiene",
+        "Occupational safety",
+        "Stress management",
+        "Work environment"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of vocational rehabilitation and occupational therapy is excluded from this detailed field and included in detailed field 0915 ‘Therapy and rehabilitation’. Study of labour law is excluded from this detailed field and included in 0421 ‘Law’. Study of ergonomics is excluded from this detailed field if emphasis is given to technical aspects and is included in the appropriate detailed field under 071 ‘Engineering and engineering trades’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        51
+      ]
+    },
+    {
+      "code": "1029",
+      "label": "Hygiene and occupational health services not elsewhere classified",
+      "label_appendix": "Hygiene and occupational health services not elsewhere classified",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "102",
+        "label": "Hygiene and occupational health services"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "1030",
+      "label": "Security services not further defined",
+      "label_appendix": "Security services not further defined",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "103",
+        "label": "Security services"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "1031",
+      "label": "Military and defence",
+      "label_appendix": "Military and defence",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "103",
+        "label": "Security services"
+      },
+      "description": "Military and defence is the study of services to the community connected with war and defence, designed to provide training in the principles and practice of military science.",
+      "classified_here": [
+        "Air force training",
+        "Army training",
+        "Defence studies",
+        "Military science",
+        "Navy training",
+        "War theory"
+      ],
+      "inclusions": null,
+      "exclusions": "Military personnel participating in non-military programmes should be classified according to the subject content of the training programme.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        51
+      ]
+    },
+    {
+      "code": "1032",
+      "label": "Protection of persons and property",
+      "label_appendix": "Protection of persons and property",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "103",
+        "label": "Security services"
+      },
+      "description": "Protection of persons and property is the study of services to the community concerning protection of property and persons. It comprises training in police work, public security, fire protection and fire-fighting.",
+      "classified_here": [
+        "Civil security",
+        "Customs programmes",
+        "Fire-protection (fire-fighting)",
+        "Fire technology",
+        "Life guarding",
+        "Police work",
+        "Policing studies",
+        "Prison work",
+        "Public security",
+        "Security and loss prevention services",
+        "Security guarding"
+      ],
+      "inclusions": null,
+      "exclusions": "Study of law is excluded from this detailed field and included in 0421 ‘Law’. Study of criminology is excluded from this detailed field and included in detailed field 0314 ‘Sociology and cultural studies’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        52
+      ]
+    },
+    {
+      "code": "1039",
+      "label": "Security services not elsewhere classified",
+      "label_appendix": "Security services not elsewhere classified",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "103",
+        "label": "Security services"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "1041",
+      "label": "Transport services",
+      "label_appendix": "Transport services",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "104",
+        "label": "Transport services"
+      },
+      "description": "Transport is the study of operating, navigating and directing ships, train, aircraft and other forms of transportation.",
+      "classified_here": [
+        "Aircraft operation",
+        "Air traffic control",
+        "Air traffic safety",
+        "Cabin crew training",
+        "Communication (air, railway, road etc.) programmes",
+        "Crane and truck driving",
+        "Driving programmes",
+        "Flying and navigation",
+        "Navigation technologies",
+        "Postal service",
+        "Railway operations",
+        "Road motor vehicle operations",
+        "Ship operation",
+        "Shipping",
+        "Transport studies"
+      ],
+      "inclusions": null,
+      "exclusions": "Programmes in telephone network services are excluded from this detailed field and included in detailed field 0714 ‘Electronics and automation’. Programmes in switchboard operating are excluded from this detailed field and included in detailed field 0415 ‘Secretarial and office work’.",
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        52,
+        53
+      ]
+    },
+    {
+      "code": "1088",
+      "label": "Inter-disciplinary programmes and qualifications involving services",
+      "label_appendix": "Inter-disciplinary programmes and qualifications involving services",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "108",
+        "label": "Inter-disciplinary programmes and qualifications involving services"
+      },
+      "description": "Inter-disciplinary programmes and qualifications to which the greatest intended learning time is devoted to services are classified here.",
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": [
+        53
+      ]
+    },
+    {
+      "code": "1099",
+      "label": "Services not elsewhere classified",
+      "label_appendix": "Services not elsewhere classified",
+      "broad_field": {
+        "code": "10",
+        "label": "Services"
+      },
+      "narrow_field": {
+        "code": "109",
+        "label": "Services not elsewhere classified"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    },
+    {
+      "code": "9999",
+      "label": "Field unknown",
+      "label_appendix": "Field unknown",
+      "broad_field": {
+        "code": "99",
+        "label": "Field unknown"
+      },
+      "narrow_field": {
+        "code": "999",
+        "label": "Field unknown"
+      },
+      "description": null,
+      "classified_here": [],
+      "inclusions": null,
+      "exclusions": null,
+      "also_classified_here": null,
+      "remarks": null,
+      "source_pages": []
+    }
+  ]
+}

@@ -155,7 +155,6 @@ beforeEach(() => {
     { id: "arsenal_multi_agent_construct", enabled: false, available: true },
     { id: "arsenal_news_monitor", enabled: false, available: true },
     { id: "arsenal_knowledge_graph", enabled: false, available: true },
-    { id: "arsenal_si_construct", enabled: false, available: true },
     { id: "iws_si", enabled: false, available: true },
   ]);
   vi.mocked(api.setCapability).mockResolvedValue([]);
@@ -298,9 +297,9 @@ describe("session message requests", () => {
 
   });
 
-  it("runs bounded News Monitor, Knowledge Graph, and SI verification actions", async () => {
+  it("runs bounded News Monitor and Knowledge Graph actions without the legacy SI Construct verifier", async () => {
     vi.mocked(api.runCapability).mockImplementation(async (id, input) => ({ text: id === "iws_si" && input.includes('"catalog"')
-      ? JSON.stringify({ protocol: "SL_V3.0.9", databases: [], utilities: [] }) : "bounded report" }));
+      ? JSON.stringify({ protocol: "SL_V4.0.0", databases: [], utilities: [] }) : "bounded report" }));
     render(<App />);
     await screen.findByText(messageA.content);
 
@@ -319,19 +318,14 @@ describe("session message requests", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "IWS_SI" }));
     fireEvent.click(await screen.findByRole("tab", { name: "SI Construct" }));
-    const verifier = screen.getByRole("switch", { name: "Enable SI Construct verifier" });
-    expect((screen.getByRole("button", { name: "Verify corpora" }) as HTMLButtonElement).disabled).toBe(true);
-    vi.mocked(api.setCapability).mockResolvedValue([{ id: "arsenal_si_construct", enabled: true, available: true }]);
-    fireEvent.click(verifier);
-    await waitFor(() => expect(api.setCapability).toHaveBeenCalledWith("arsenal_si_construct", true));
-    await waitFor(() => expect((screen.getByRole("button", { name: "Verify corpora" }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: "Verify corpora" }));
-    await waitFor(() => expect(api.runCapability).toHaveBeenCalledWith("arsenal_si_construct", "verify"));
+    expect(screen.queryByRole("switch", { name: "Enable SI Construct verifier" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Verify corpora" })).toBeNull();
+    expect(api.runCapability).not.toHaveBeenCalledWith("arsenal_si_construct", expect.anything());
   });
 
   it("browses and operates on constructed IWS_SI corpora through read-only utilities", async () => {
     const catalog = {
-      protocol: "SL_V3.0.9",
+      protocol: "SL_V4.0.0",
       databases: [
         { database_key: "SI_construct/_calabiyau3fold", title: "CalabiYau3fold", collection: "SI_construct", constructed: true },
       ],

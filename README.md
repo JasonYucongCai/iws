@@ -38,20 +38,22 @@ and debugging history.
 - `IWS_IPP/IWS_IPP_LLM_backend`: deterministic and OpenAI-compatible buffered
   model backends.
 - `IWS_IPP/IWS_IPP_system_settings`: strict, versioned TOML deployment settings.
-- `IWS_Agent`: versioned agent contract, session history, SI read tools, and an
+- `IWS_Agent`: versioned agent contract, session history, and an
   RMCP stdio adapter whose tool allowlist is schema-pinned.
 - `IWS_Aresenal/IWS_Agent_Advanced_Tools`: four family-specific stateful tool
   catalogs composed with the basic filesystem tools at runtime.
 - `IWS_System`: local composition, CLI, SQLite audit/history, and OS credential
   store integration.
 - `IWS_UI`: Rust Axum connection layer and React/TypeScript local browser client.
-- `IWS_SI`: routed CFA/CFT and constructed corpora, exposed through bounded
-  read-only IPP tools and the IWS_SI workbench.
+- `IWS_SI`: SL_V4.0.0 corpora (`SI_construct`) and the file map (`runtime`);
+  data only, exposed through the IWS_SI workbench.
 - `IWS_Kernel/Utility_package`: small shared runtime interfaces.
 - `IWS_Kernel/Agentic_package`: reusable agent identity, prompt, and workflow
   contracts.
-- `IWS_SI/SI_Utility_module` remains an independent Cargo workspace and is built
-  with `IWS_SI/build.ps1`.
+- `IWS_Kernel/SI_protocol`: the C++ SI v4.0.0 kernel (`si_core` services and the
+  `iws_si` CLI, `si_operation` operations), built with
+  `IWS_Kernel/SI_protocol/si_core/build.ps1`. The legacy Rust SI is archived in
+  `assets/20261228 IWS_SI`.
 
 ## Current implementation status
 
@@ -264,11 +266,11 @@ the per-round tool batch limit still apply independently.
   direct workbench use remains available. All capability switches are stored
   per local data directory. The activity feed is in memory, not a persisted
   transcript.
-- **IWS_SI:** The tab below Arsenal and Spear browses the mapped CFA/CFT corpora
-  and databases discovered under `IWS_SI/SI_construct`. Open a search result or
+- **IWS_SI:** The tab below Arsenal and Spear browses the mapped SL_V4.0.0
+  corpora discovered under `IWS_SI/SI_construct`. Open a search result or
   the book index, follow local document links, and turn pages in index order.
-  The workbench also inspects and verifies corpora through `iws_si`; Utilities
-  includes the verifier for existing conversions. Agent access is controlled
+  The workbench also inspects and verifies corpora through the C++ `iws_si`
+  kernel. Agent access is controlled
   separately; corpus writes and conversion remain operator-managed.
 
 For the Vite development UI, start the API with the development origin explicitly

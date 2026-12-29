@@ -87,7 +87,7 @@ export interface RuntimeInfo {
 export type Capability = { id: string; enabled: boolean; available: boolean };
 export type ArsenalEntry = { folder: string; capability: string | null; declares_node: boolean; available: boolean; enabled: boolean };
 export type PermissionMode = "manual" | "allow_all" | "assisted";
-export type WorkbenchAttachment = { tool: "arsenal_ocr" | "spear_catalog" | "arsenal_recursive_improvement" | "arsenal_medical_image" | "arsenal_multi_agent_construct" | "arsenal_news_monitor" | "arsenal_knowledge_graph" | "arsenal_si_construct"; input?: string };
+export type WorkbenchAttachment = { tool: "arsenal_ocr" | "spear_catalog" | "arsenal_recursive_improvement" | "arsenal_medical_image" | "arsenal_multi_agent_construct" | "arsenal_news_monitor" | "arsenal_knowledge_graph"; input?: string };
 export type CapabilityOutput = { text?: string; markdown?: string; review_required?: boolean; error?: string };
 export type IncidenceTrace = {
   IPP_incidence: number;

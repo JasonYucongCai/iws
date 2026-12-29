@@ -1,93 +1,78 @@
-use std::collections::BTreeMap;
-use std::ffi::OsStr;
-use std::fs;
-use std::path::{Component, Path, PathBuf}; // iws-si live discovery 2026-12-01-22-40
-use std::process::Command;
+//! Read-only bridge from the System capability registry to the C++ SI v4.0.0 kernel (`iws_si`).
+//! All SI behaviour (file map, corpus access, search, reader navigation, verification) lives in
+//! `IWS_Kernel/SI_protocol/si_core` and `si_operation`; this module only selects read operations,
+//! bounds their inputs and outputs, and adapts results for the UI and agent tool contracts.
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use iws_agent_tools::{ReplayPolicy, ToolDescriptor, ToolFault, ToolProvider};
-use iws_si_system_core::FileMap;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
 
 const CATALOG_TOOL: &str = "iws_si.catalog";
 const SEARCH_TOOL: &str = "iws_si.search";
 const READ_TOOL: &str = "iws_si.read";
 const INSPECT_TOOL: &str = "iws_si.inspect";
 const VERIFY_TOOL: &str = "iws_si.verify";
+const PROTOCOL: &str = "SL_V4.0.0";
+const KERNEL_EXECUTABLE_ENV: &str = "IWS_SI_EXECUTABLE";
+#[cfg(windows)]
+const KERNEL_BUILD_PATH: &str = "IWS_Kernel/SI_protocol/si_core/build/iws_si.exe";
+#[cfg(not(windows))]
+const KERNEL_BUILD_PATH: &str = "IWS_Kernel/SI_protocol/si_core/build/iws_si";
+const FILE_MAP_PATH: &str = "IWS_SI/runtime/si_file_map.sqlite";
+const KERNEL_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_QUERY_CHARS: usize = 256;
 const MAX_SELECTOR_CHARS: usize = 256;
-const MAX_CONSTRUCT_SCAN_DEPTH: usize = 8;
-const MAX_CONSTRUCT_SCAN_ENTRIES: usize = 20_000;
-const MAX_CONSTRUCT_DATABASES: usize = 512;
+const MAX_KEY_CHARS: usize = 512;
+const MAX_SEARCH_HITS: i64 = 50;
 const MAX_TOOL_OUTPUT_BYTES: usize = 1_048_576;
 
-struct ConstructDatabase {
-    title: String,
-}
-
 pub(crate) struct IwsSiTools {
-    map: FileMap,
-    construct_root: Option<PathBuf>,
-    core_basic_executable: PathBuf,
-    core_utility_executable: PathBuf,
+    executable: PathBuf,
+    map: PathBuf,
     descriptors: Vec<ToolDescriptor>,
 }
 
 impl IwsSiTools {
+    /// Binds the kernel executable (`IWS_SI_EXECUTABLE`, else the si_core build output) and the
+    /// workspace SI file map. Returns `None` when either is missing, leaving the capability unavailable.
     pub(crate) fn open(workspace: &Path) -> Option<Self> {
-        let si_root = workspace.join("IWS_SI").canonicalize().ok()?;
-        let map = FileMap::open(si_root.join("runtime/file_map_sql.sqlite")).ok()?;
-        let (_, core_basic_executable) = map.tool("core_basic").ok()?;
-        let (_, core_utility_executable) = map.tool("core_utility").ok()?;
-        let construct_root = si_root.join("SI_construct").canonicalize().ok();
+        let executable = std::env::var_os(KERNEL_EXECUTABLE_ENV)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| workspace.join(KERNEL_BUILD_PATH));
+        Self::with_paths(executable, workspace.join(FILE_MAP_PATH))
+    }
 
-        Some(Self {
-            map,
-            construct_root,
-            core_basic_executable,
-            core_utility_executable,
-            descriptors: tool_descriptors(),
-        })
+    fn with_paths(executable: PathBuf, map: PathBuf) -> Option<Self> {
+        (executable.is_file() && map.is_file()).then(|| Self { executable, map, descriptors: tool_descriptors() })
     }
 
     pub(crate) async fn run_ui(&self, input: &str) -> Result<Value, ToolFault> {
-        let action: WorkbenchAction =
-            serde_json::from_str(input).map_err(|_| ToolFault::InvalidRequest)?;
+        let action: WorkbenchAction = serde_json::from_str(input).map_err(|_| ToolFault::InvalidRequest)?;
         let (tool_id, request) = match action {
             WorkbenchAction::Reader { database_key, selector } => {
-                let path = self.database_path(&bounded_text(database_key, 512)?)?;
-                let selector = selector.map(|value| bounded_text(value, MAX_SELECTOR_CHARS)).transpose()?;
-                let record = tokio::task::spawn_blocking(move || read_corpus_page(&path, selector.as_deref()))
-                    .await.map_err(|_| ToolFault::ExecutionFailed)??;
-                let text = serde_json::to_string(&record).map_err(|_| ToolFault::InvalidResult)?;
-                if text.len() > MAX_TOOL_OUTPUT_BYTES {
-                    return Err(ToolFault::LimitExceeded);
+                let key = bounded_text(database_key, MAX_KEY_CHARS)?;
+                let mut arguments = json!({});
+                if let Some(selector) = selector {
+                    arguments["si_id"] = json!(bounded_text(selector, MAX_SELECTOR_CHARS)?);
                 }
+                let page = self.kernel("reader-page", Some(&key), arguments).await?.map_err(|_| ToolFault::NotFound)?;
+                let text = serde_json::to_string(&page).map_err(|_| ToolFault::InvalidResult)?;
                 return Ok(json!({"text": text}));
             }
             WorkbenchAction::Catalog => (CATALOG_TOOL, json!({})),
-            WorkbenchAction::Search {
-                database_key,
-                query,
-            } => (
-                SEARCH_TOOL,
-                json!({"database_key": database_key, "query": query}),
-            ),
-            WorkbenchAction::Read {
-                database_key,
-                selector,
-            } => (
-                READ_TOOL,
-                json!({"database_key": database_key, "selector": selector}),
-            ),
-            WorkbenchAction::Inspect { database_key } => {
-                (INSPECT_TOOL, json!({"database_key": database_key}))
+            WorkbenchAction::Search { database_key, query } => {
+                (SEARCH_TOOL, json!({"database_key": database_key, "query": query}))
             }
-            WorkbenchAction::Verify { database_key } => {
-                (VERIFY_TOOL, json!({"database_key": database_key}))
+            WorkbenchAction::Read { database_key, selector } => {
+                (READ_TOOL, json!({"database_key": database_key, "selector": selector}))
             }
+            WorkbenchAction::Inspect { database_key } => (INSPECT_TOOL, json!({"database_key": database_key})),
+            WorkbenchAction::Verify { database_key } => (VERIFY_TOOL, json!({"database_key": database_key})),
         };
         let result = self.perform(tool_id, request).await?;
         let text = serde_json::to_string_pretty(&result).map_err(|_| ToolFault::InvalidResult)?;
@@ -100,144 +85,61 @@ impl IwsSiTools {
                 if !request.as_object().is_some_and(|object| object.is_empty()) {
                     return Err(ToolFault::InvalidRequest);
                 }
-                self.catalog()
+                let listing = self.kernel("map-list", None, json!({})).await?.map_err(|_| ToolFault::ReadFailed)?;
+                catalog_from_map_list(&listing, self.map.parent().unwrap_or(Path::new(".")))
             }
             SEARCH_TOOL => {
-                let request: SearchRequest =
-                    serde_json::from_value(request).map_err(|_| ToolFault::InvalidRequest)?;
-                let database_key = bounded_text(request.database_key, 512)?;
+                let request: SearchRequest = serde_json::from_value(request).map_err(|_| ToolFault::InvalidRequest)?;
+                let key = bounded_text(request.database_key, MAX_KEY_CHARS)?;
                 let query = bounded_text(request.query, MAX_QUERY_CHARS)?;
-                self.execute(
-                    Utility::CoreBasic,
-                    &database_key,
-                    vec!["search".into(), query],
-                )
-                .await
+                let reply = self.kernel("search", Some(&key), json!({"query": query, "limit": MAX_SEARCH_HITS})).await?;
+                Ok(envelope(reply.and_then(search_hits)))
             }
             READ_TOOL => {
-                let request: ReadRequest =
-                    serde_json::from_value(request).map_err(|_| ToolFault::InvalidRequest)?;
-                let database_key = bounded_text(request.database_key, 512)?;
+                let request: ReadRequest = serde_json::from_value(request).map_err(|_| ToolFault::InvalidRequest)?;
+                let key = bounded_text(request.database_key, MAX_KEY_CHARS)?;
                 let selector = bounded_text(request.selector, MAX_SELECTOR_CHARS)?;
-                self.execute(
-                    Utility::CoreBasic,
-                    &database_key,
-                    vec!["get".into(), "--id".into(), selector],
-                )
-                .await
+                Ok(envelope(self.kernel("get", Some(&key), json!({"si_id": selector})).await?))
             }
             INSPECT_TOOL | VERIFY_TOOL => {
-                let request: DatabaseRequest =
-                    serde_json::from_value(request).map_err(|_| ToolFault::InvalidRequest)?;
-                let database_key = bounded_text(request.database_key, 512)?;
-                let arguments = if tool_id == INSPECT_TOOL {
-                    vec!["info".into()]
-                } else {
-                    vec!["verify".into()]
-                };
-                self.execute(Utility::CoreUtility, &database_key, arguments)
-                    .await
+                let request: DatabaseRequest = serde_json::from_value(request).map_err(|_| ToolFault::InvalidRequest)?;
+                let key = bounded_text(request.database_key, MAX_KEY_CHARS)?;
+                let operation = if tool_id == INSPECT_TOOL { "info" } else { "verify" };
+                Ok(envelope(self.kernel(operation, Some(&key), json!({})).await?))
             }
             _ => Err(ToolFault::NotFound),
         }
     }
 
-    fn catalog(&self) -> Result<Value, ToolFault> {
-        let (mapped, missing): (Vec<_>, Vec<_>) = self // iws-si corpus inventory 2026-12-01-22-40
-            .map
-            .databases()
-            .map_err(|_| ToolFault::ReadFailed)?
-            .into_iter()
-            .partition(|entry| self.map.database_path(&entry.database_key).is_ok()); // iws-si corpus inventory 2026-12-01-22-40
-        let mut databases = mapped.into_iter().map(|entry| DatabaseSummary { // iws-si corpus inventory 2026-12-01-22-40
-                database_key: entry.database_key.clone(),
-                title: entry.title,
-                collection: entry
-                    .database_key
-                    .split('/')
-                    .next()
-                    .unwrap_or("SI")
-                    .to_owned(),
-                document_count: Some(entry.document_count),
-                constructed: false,
-            })
-            .collect::<Vec<_>>();
-
-        databases.extend(
-            self.construct_root.as_deref().map(discover_construct_databases).unwrap_or_default() // iws-si live discovery 2026-12-01-22-40
-                .iter()
-                .map(|(key, entry)| DatabaseSummary {
-                    database_key: key.clone(),
-                    title: entry.title.clone(),
-                    collection: "SI_construct".into(),
-                    document_count: None,
-                    constructed: true,
-                }),
-        );
-        databases.sort_by(|left, right| {
-            left.collection
-                .cmp(&right.collection)
-                .then_with(|| left.title.cmp(&right.title))
-                .then_with(|| left.database_key.cmp(&right.database_key))
-        });
-
-        Ok(json!({
-            "protocol": "SL_V3.0.9",
-            "databases": databases,
-            "unavailable_mappings": missing.into_iter().map(|entry| json!({"database_key": entry.database_key, "title": entry.title})).collect::<Vec<_>>(), // iws-si corpus inventory 2026-12-01-22-40
-            "utilities": [
-                {"id":"core_basic", "name":"Core Basic Reader", "operations":["read", "search"], "read_only":true},
-                {"id":"core_utility", "name":"Core Utility", "operations":["inspect", "verify"], "read_only":true}
-            ]
-        }))
-    }
-
-    async fn execute(
-        &self,
-        utility: Utility,
-        database_key: &str,
-        arguments: Vec<String>,
-    ) -> Result<Value, ToolFault> {
-        let database = self.database_path(database_key)?;
-        let executable = match utility {
-            Utility::CoreBasic => self.core_basic_executable.clone(),
-            Utility::CoreUtility => self.core_utility_executable.clone(),
-        };
-        let output = tokio::task::spawn_blocking(move || {
-            Command::new(executable)
-                .args(arguments)
-                .arg("--database")
-                .arg(database)
-                .output()
-        })
-        .await
-        .map_err(|_| ToolFault::ExecutionFailed)?
-        .map_err(|_| ToolFault::ExecutionFailed)?;
-
-        if output.stdout.len() > MAX_TOOL_OUTPUT_BYTES {
-            return Err(ToolFault::LimitExceeded);
+    /// Runs one kernel operation. The outer error is a transport fault; the inner error is the
+    /// kernel's own failure message (unknown corpus key, unknown SI_ID, ...).
+    async fn kernel(&self, operation: &str, corpus: Option<&str>, arguments: Value) -> Result<Result<Value, String>, ToolFault> {
+        let mut command = tokio::process::Command::new(&self.executable);
+        command.arg(operation).arg("--map").arg(&self.map);
+        if let Some(corpus) = corpus {
+            command.arg("--corpus").arg(corpus);
         }
-        let result = serde_json::from_slice::<Value>(&output.stdout).unwrap_or_else(|_| {
-            Value::String(String::from_utf8_lossy(&output.stdout).into_owned())
-        });
-        let stderr: String = String::from_utf8_lossy(&output.stderr)
-            .chars()
-            .take(8192)
-            .collect();
-        Ok(json!({
-            "ok": output.status.success(),
-            "exit_code": output.status.code(),
-            "result": result,
-            "stderr": stderr
-        }))
-    }
-
-    pub(crate) fn database_path(&self, key: &str) -> Result<PathBuf, ToolFault> {
-        if let Some(relative) = key.strip_prefix("SI_construct/") { // iws-si live discovery 2026-12-01-22-40
-            let root = self.construct_root.as_ref().ok_or(ToolFault::NotFound)?; // iws-si live discovery 2026-12-01-22-40
-            return resolve_construct_database(root, relative); // iws-si live discovery 2026-12-01-22-40
-        } // iws-si live discovery 2026-12-01-22-40
-        self.map.database_path(key).map_err(|_| ToolFault::NotFound)
+        if arguments.as_object().is_some_and(|object| !object.is_empty()) {
+            command.arg("--args-json").arg(arguments.to_string());
+        }
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        let mut child = command.spawn().map_err(|_| ToolFault::ExecutionFailed)?;
+        let mut stdout = child.stdout.take().ok_or(ToolFault::ExecutionFailed)?;
+        let run = async move {
+            let mut bytes = Vec::new();
+            (&mut stdout)
+                .take(MAX_TOOL_OUTPUT_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|_| ToolFault::ExecutionFailed)?;
+            if bytes.len() > MAX_TOOL_OUTPUT_BYTES {
+                return Err(ToolFault::LimitExceeded);
+            }
+            child.wait().await.map_err(|_| ToolFault::ExecutionFailed)?;
+            Ok(bytes)
+        };
+        let bytes = tokio::time::timeout(KERNEL_TIMEOUT, run).await.map_err(|_| ToolFault::ExecutionFailed)??;
+        parse_reply(&bytes)
     }
 }
 
@@ -248,21 +150,14 @@ impl ToolProvider for IwsSiTools {
     }
 
     fn is_enabled(&self, tool_id: &str) -> bool {
-        self.descriptors
-            .iter()
-            .any(|descriptor| descriptor.tool_id == tool_id)
+        self.descriptors.iter().any(|descriptor| descriptor.tool_id == tool_id)
     }
 
     async fn invoke(&self, tool_id: &str, request: Value) -> Result<Value, ToolFault> {
         self.invoke_in("default", tool_id, request).await
     }
 
-    async fn invoke_in(
-        &self,
-        _scope: &str,
-        tool_id: &str,
-        request: Value,
-    ) -> Result<Value, ToolFault> {
+    async fn invoke_in(&self, _scope: &str, tool_id: &str, request: Value) -> Result<Value, ToolFault> {
         self.perform(tool_id, request).await
     }
 }
@@ -271,132 +166,11 @@ impl ToolProvider for IwsSiTools {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum WorkbenchAction {
     Catalog,
-    Reader {
-        database_key: String,
-        selector: Option<String>,
-    },
-    Search {
-        database_key: String,
-        query: String,
-    },
-    Read {
-        database_key: String,
-        selector: String,
-    },
-    Inspect {
-        database_key: String,
-    },
-    Verify {
-        database_key: String,
-    },
-}
-
-#[derive(Clone, Serialize)]
-struct ReaderEntry {
-    id: String,
-    title: String,
-}
-
-#[derive(Serialize)]
-struct ReaderLink {
-    href: String,
-    label: String,
-    direction: si_local_map::Direction,
-    target: ReaderEntry,
-}
-
-fn read_corpus_page(path: &Path, selector: Option<&str>) -> Result<Value, ToolFault> {
-    let failed = |_| ToolFault::ReadFailed;
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(failed)?;
-    let index: Option<String> = connection.query_row(
-        "SELECT SI_ID FROM documents WHERE is_book_index = 1 ORDER BY id_i LIMIT 1",
-        [], |row| row.get(0),
-    ).optional().map_err(failed)?;
-    let selector = selector.or(index.as_deref());
-    let mut statement = connection.prepare(
-        "SELECT SI_ID, SI_Section_1_1, source_path,
-            CASE WHEN length(CAST(original_markdown AS BLOB)) <= ?2 THEN original_markdown END,
-                SI_Section_1_5, SI_Section_1_6
-         FROM documents WHERE ?1 IS NULL OR SI_ID = ?1 OR substr(SI_ID, 1, length(?1)) = ?1
-         ORDER BY SI_ID = ?1 DESC, SI_Section_1_1 COLLATE NOCASE, SI_ID LIMIT 2",
-    ).map_err(failed)?;
-    let mut rows = statement.query(params![selector, MAX_TOOL_OUTPUT_BYTES as i64 / 2]).map_err(failed)?;
-    let row = rows.next().map_err(failed)?.ok_or(ToolFault::NotFound)?;
-    let id: String = row.get(0).map_err(failed)?;
-    let title: String = row.get(1).map_err(failed)?;
-    let source: String = row.get(2).map_err(failed)?;
-    let markdown: Option<String> = row.get(3).map_err(failed)?;
-    let outgoing: String = row.get(4).map_err(failed)?;
-    let incoming: String = row.get(5).map_err(failed)?;
-    if selector.is_some_and(|value| value != id) && rows.next().map_err(failed)?.is_some() {
-        return Err(ToolFault::InvalidRequest);
-    }
-    let markdown = markdown.ok_or(ToolFault::LimitExceeded)?;
-    let links = reader_links(&connection, &source, &outgoing, &incoming)?;
-    let contents = if let Some(index_id) = &index {
-        let (source, outgoing): (String, String) = connection.query_row(
-            "SELECT source_path, SI_Section_1_5 FROM documents WHERE SI_ID = ?1", [index_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).map_err(failed)?;
-        let mut seen = std::collections::BTreeSet::from([index_id.clone()]);
-        reader_links(&connection, &source, &outgoing, "")?.into_iter()
-            .filter_map(|entry| seen.insert(entry.target.id.clone()).then_some(entry.target))
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let (previous, next) = if index.as_deref() == Some(&id) && !contents.is_empty() {
-        (None, contents.first().cloned())
-    } else if let Some(position) = contents.iter().position(|entry| entry.id == id) {
-        let previous = if position == 0 {
-            index.as_ref().map(|id| ReaderEntry { id: id.clone(), title: "Book index".to_owned() })
-        } else {
-            contents.get(position - 1).cloned()
-        };
-        (previous, contents.get(position + 1).cloned())
-    } else {
-        let neighbor = |sql: &str| connection.query_row(sql, params![title, id], |row| {
-            Ok(ReaderEntry { id: row.get(0)?, title: row.get(1)? })
-        }).optional().map_err(failed);
-        (
-            neighbor("SELECT SI_ID, SI_Section_1_1 FROM documents
-                WHERE (SI_Section_1_1 COLLATE NOCASE, SI_ID) < (?1, ?2)
-                ORDER BY SI_Section_1_1 COLLATE NOCASE DESC, SI_ID DESC LIMIT 1")?,
-            neighbor("SELECT SI_ID, SI_Section_1_1 FROM documents
-                WHERE (SI_Section_1_1 COLLATE NOCASE, SI_ID) > (?1, ?2)
-                ORDER BY SI_Section_1_1 COLLATE NOCASE, SI_ID LIMIT 1")?,
-        )
-    };
-    Ok(json!({"id":id, "title":title, "markdown":markdown, "index":index,
-        "previous":previous, "next":next, "links":links}))
-}
-
-fn reader_links(connection: &Connection, source: &str, outgoing: &str, incoming: &str) -> Result<Vec<ReaderLink>, ToolFault> {
-    let parsed = si_local_map::parse_markdown(source.to_owned(), &format!(
-        "## 1.4. Outgoing Local Map\n\n{outgoing}\n\n## 1.5. Incoming Local Map\n\n{incoming}"
-    ));
-    let mut lookup = connection.prepare_cached(
-        "SELECT SI_ID, SI_Section_1_1 FROM documents WHERE source_path = ?1 OR SI_ID = ?2
-         ORDER BY source_path = ?1 DESC LIMIT 1",
-    ).map_err(|_| ToolFault::ReadFailed)?;
-    let mut links = Vec::new();
-    for entry in parsed.maps.into_iter().take(2048) {
-        let href = entry.href.split(['#', '?']).next().unwrap_or_default();
-        let href = href.trim_start_matches("./");
-        if href.is_empty() || href.contains([':', '\\']) || href.starts_with('/') || href.split('/').any(|part| part == "..") {
-            continue;
-        }
-        let folder = source.rsplit_once('/').map_or("", |(folder, _)| folder);
-        let relative = if folder.is_empty() { href.to_owned() } else { format!("{folder}/{href}") };
-        let target = lookup.query_row(params![relative, href.strip_suffix(".md").unwrap_or(href)], |row| {
-            Ok(ReaderEntry { id: row.get(0)?, title: row.get(1)? })
-        }).optional().map_err(|_| ToolFault::ReadFailed)?;
-        if let Some(target) = target {
-            links.push(ReaderLink { href: entry.href, label: entry.label, direction: entry.direction, target });
-        }
-    }
-    Ok(links)
+    Reader { database_key: String, selector: Option<String> },
+    Search { database_key: String, query: String },
+    Read { database_key: String, selector: String },
+    Inspect { database_key: String },
+    Verify { database_key: String },
 }
 
 #[derive(Deserialize)]
@@ -419,19 +193,61 @@ struct ReadRequest {
     selector: String,
 }
 
-#[derive(Serialize)]
-struct DatabaseSummary {
-    database_key: String,
-    title: String,
-    collection: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    document_count: Option<i64>,
-    constructed: bool,
+fn parse_reply(bytes: &[u8]) -> Result<Result<Value, String>, ToolFault> {
+    let mut reply: Value = serde_json::from_slice(bytes).map_err(|_| ToolFault::InvalidResult)?;
+    match reply["ok"].as_bool() {
+        Some(true) => Ok(Ok(reply["result"].take())),
+        Some(false) => Ok(Err(reply["error"].as_str().unwrap_or("SI kernel operation failed").chars().take(2048).collect())),
+        None => Err(ToolFault::InvalidResult),
+    }
 }
 
-enum Utility {
-    CoreBasic,
-    CoreUtility,
+fn envelope(reply: Result<Value, String>) -> Value {
+    match reply {
+        Ok(result) => json!({"ok": true, "result": result}),
+        Err(error) => json!({"ok": false, "error": error}),
+    }
+}
+
+fn search_hits(result: Value) -> Result<Value, String> {
+    let hits = result["hits"].as_array().ok_or_else(|| "SI kernel returned no search hits".to_owned())?;
+    Ok(Value::Array(
+        hits.iter()
+            .map(|hit| json!({"si_id": hit["SI_ID"], "title": hit["title"], "excerpt": hit["snippet"]}))
+            .collect(),
+    ))
+}
+
+fn catalog_from_map_list(listing: &Value, map_directory: &Path) -> Result<Value, ToolFault> {
+    let corpora = listing["corpora"].as_array().ok_or(ToolFault::InvalidResult)?;
+    let mut databases = Vec::new();
+    let mut unavailable = Vec::new();
+    for entry in corpora {
+        let key = entry["corpus_key"].as_str().ok_or(ToolFault::InvalidResult)?;
+        let title = entry["title"].as_str().filter(|title| !title.is_empty()).unwrap_or(key);
+        let stored = Path::new(entry["path"].as_str().ok_or(ToolFault::InvalidResult)?);
+        if !map_directory.join(stored).is_file() {
+            unavailable.push(json!({"database_key": key, "title": title}));
+            continue;
+        }
+        let collection = key.split('/').next().unwrap_or("SI");
+        let mut database = json!({"database_key": key, "title": title, "collection": collection,
+            "constructed": collection == "SI_construct"});
+        if let Some(count) = entry["document_count"].as_i64() {
+            database["document_count"] = json!(count);
+        }
+        databases.push(database);
+    }
+    let order = |value: &Value, field: &str| value[field].as_str().unwrap_or_default().to_owned();
+    databases.sort_by_key(|entry| (order(entry, "collection"), order(entry, "title"), order(entry, "database_key")));
+    Ok(json!({
+        "protocol": PROTOCOL,
+        "databases": databases,
+        "unavailable_mappings": unavailable,
+        "utilities": [
+            {"id": "iws_si", "name": "SI v4.0.0 kernel (C++)", "operations": ["read", "search", "inspect", "verify"], "read_only": true}
+        ]
+    }))
 }
 
 fn bounded_text(value: String, max_chars: usize) -> Result<String, ToolFault> {
@@ -446,104 +262,27 @@ fn bounded_text(value: String, max_chars: usize) -> Result<String, ToolFault> {
     Ok(trimmed.to_owned())
 }
 
-fn resolve_construct_database(root: &Path, relative: &str) -> Result<PathBuf, ToolFault> { // iws-si live discovery 2026-12-01-22-40
-    if relative.is_empty() || relative.contains(['\\', ':']) || relative.split('/').any(|part| part.is_empty() || part == "." || part == "..") { // iws-si live discovery 2026-12-01-22-40
-        return Err(ToolFault::InvalidRequest); // iws-si live discovery 2026-12-01-22-40
-    } // iws-si live discovery 2026-12-01-22-40
-    let relative_path = Path::new(relative); // iws-si live discovery 2026-12-01-22-40
-    if !relative_path.components().all(|part| matches!(part, Component::Normal(_))) { return Err(ToolFault::InvalidRequest); } // iws-si live discovery 2026-12-01-22-40
-    let candidate = root.join(relative_path).join("corpus.sqlite"); // iws-si live discovery 2026-12-01-22-40
-    let path = candidate.canonicalize().map_err(|_| ToolFault::NotFound)?; // iws-si live discovery 2026-12-01-22-40
-    if path != candidate || !path.is_file() { return Err(ToolFault::NotFound); } // iws-si live discovery 2026-12-01-22-40
-    Ok(path) // iws-si live discovery 2026-12-01-22-40
-} // iws-si live discovery 2026-12-01-22-40
-
-fn discover_construct_databases(root: &Path) -> BTreeMap<String, ConstructDatabase> {
-    let mut pending = vec![(root.to_path_buf(), 0usize)];
-    let mut databases = BTreeMap::new();
-    let mut visited_entries = 0usize;
-
-    while let Some((directory, depth)) = pending.pop() {
-        if depth > MAX_CONSTRUCT_SCAN_DEPTH || databases.len() >= MAX_CONSTRUCT_DATABASES {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(directory) else {
-            continue;
-        };
-        let mut entries = entries.filter_map(Result::ok).collect::<Vec<_>>();
-        entries.sort_by_key(|entry| entry.file_name());
-
-        for entry in entries {
-            visited_entries += 1;
-            if visited_entries > MAX_CONSTRUCT_SCAN_ENTRIES {
-                return databases;
-            }
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_symlink() {
-                continue;
-            }
-            if file_type.is_dir() {
-                pending.push((entry.path(), depth + 1));
-                continue;
-            }
-            if !file_type.is_file() || entry.file_name() != OsStr::new("corpus.sqlite") {
-                continue;
-            }
-            let Ok(path) = entry.path().canonicalize() else {
-                continue;
-            };
-            if !path.starts_with(root) {
-                continue;
-            }
-            let Some(parent) = path.parent() else {
-                continue;
-            };
-            let Ok(relative_parent) = parent.strip_prefix(root) else {
-                continue;
-            };
-            let relative = relative_parent.to_string_lossy().replace('\\', "/");
-            if relative.is_empty() {
-                continue;
-            }
-            let database_key = format!("SI_construct/{relative}");
-            let title = parent
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            databases.insert(database_key, ConstructDatabase { title }); // iws-si live discovery 2026-12-01-22-41
-        }
-    }
-    databases
-}
-
 fn tool_descriptors() -> Vec<ToolDescriptor> {
     vec![
         descriptor(
             CATALOG_TOOL,
-            "List the local SI database catalog, including constructed corpora and read-only utilities.",
+            "List the SI v4.0.0 corpora registered in the IWS_SI file map, with document counts.",
             json!({"type":"object", "additionalProperties":false}),
         ),
         descriptor(
             SEARCH_TOOL,
-            "Search one selected SI corpus. The database key must come from iws_si.catalog.",
+            "Full-text search of one SI corpus. The database key must come from iws_si.catalog.",
             json!({"type":"object", "required":["database_key", "query"], "properties":{"database_key":{"type":"string", "maxLength":512}, "query":{"type":"string", "minLength":1, "maxLength":256}}, "additionalProperties":false}),
         ),
         descriptor(
             READ_TOOL,
-            "Read one SI document by selector from a selected corpus. The database key must come from iws_si.catalog.",
+            "Read one SI document's sections by SI_ID or unique SI_ID prefix. The database key must come from iws_si.catalog.",
             json!({"type":"object", "required":["database_key", "selector"], "properties":{"database_key":{"type":"string", "maxLength":512}, "selector":{"type":"string", "minLength":1, "maxLength":256}}, "additionalProperties":false}),
         ),
-        descriptor(
-            INSPECT_TOOL,
-            "Read metadata from one selected SI corpus without changing it.",
-            database_request_schema(),
-        ),
+        descriptor(INSPECT_TOOL, "Read metadata and document counts of one SI corpus without changing it.", database_request_schema()),
         descriptor(
             VERIFY_TOOL,
-            "Verify the SQLite schema, integrity, foreign keys, and full-text coverage of one selected SI corpus.",
+            "Verify one SI corpus against SI v4.0.0: schema, SQLite integrity, full-text index, SI_IDs, classification, local maps, and facsimile BLOBs.",
             database_request_schema(),
         ),
     ]
@@ -556,7 +295,7 @@ fn database_request_schema() -> Value {
 fn descriptor(id: &str, description: &str, request_schema: Value) -> ToolDescriptor {
     ToolDescriptor {
         tool_id: id.into(),
-        version: "1".into(),
+        version: "2".into(),
         description: description.into(),
         request_schema,
         result_schema: json!({"type":"object", "additionalProperties":true}),
@@ -570,49 +309,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reader_uses_index_order_and_only_resolves_corpus_documents() {
+    fn catalog_reports_v4_corpora_and_unresolvable_mappings() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("corpus.sqlite");
-        let connection = Connection::open(&path).unwrap();
-        connection.execute_batch("CREATE TABLE documents (
-            id_i INTEGER PRIMARY KEY, SI_ID TEXT UNIQUE, SI_Section_1_1 TEXT,
-            source_path TEXT UNIQUE, original_markdown TEXT, SI_Section_1_5 TEXT,
-            SI_Section_1_6 TEXT, is_book_index INTEGER);").unwrap();
-        for (id, title, source, links, index) in [
-            ("index", "Contents", "index.md", "- [Zebra](zebra.md)\n- [Apple](apple.md)\n- [Missing](absent.md)", true),
-            ("apple", "Apple", "apple.md", "", false),
-            ("zebra", "Zebra", "zebra.md", "", false),
-        ] {
-            connection.execute("INSERT INTO documents VALUES (NULL, ?1, ?2, ?3, 'Document body', ?4, '', ?5)",
-                params![id, title, source, links, index]).unwrap();
-        }
-        let index = read_corpus_page(&path, None).unwrap();
-        assert_eq!(index["id"], "index");
-        assert_eq!(index["links"].as_array().unwrap().len(), 2);
-        assert_eq!(index["next"]["id"], "zebra");
-        let chapter = read_corpus_page(&path, Some("zeb")).unwrap();
-        assert_eq!(chapter["previous"]["id"], "index");
-        assert_eq!(chapter["next"]["id"], "apple");
-        assert_eq!(chapter["markdown"], "Document body");
-        assert_eq!(read_corpus_page(&path, Some("absent")), Err(ToolFault::NotFound));
+        let runtime = directory.path().join("runtime");
+        std::fs::create_dir_all(directory.path().join("SI_construct/_CFA/L1_V1")).unwrap();
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(directory.path().join("SI_construct/_CFA/L1_V1/corpus.sqlite"), b"placeholder").unwrap();
+        let listing = json!({"corpora": [
+            {"corpus_key": "SI_construct/_CFA/L1_V1", "path": "../SI_construct/_CFA/L1_V1/corpus.sqlite", "title": "_CFA/L1_V1", "document_count": 181},
+            {"corpus_key": "SI_construct/_gone", "path": "../SI_construct/_gone/corpus.sqlite", "title": "_gone", "document_count": 3},
+        ]});
+        let catalog = catalog_from_map_list(&listing, &runtime).unwrap();
+        assert_eq!(catalog["protocol"], PROTOCOL);
+        assert_eq!(catalog["databases"].as_array().unwrap().len(), 1);
+        assert_eq!(catalog["databases"][0]["collection"], "SI_construct");
+        assert_eq!(catalog["databases"][0]["constructed"], true);
+        assert_eq!(catalog["databases"][0]["document_count"], 181);
+        assert_eq!(catalog["unavailable_mappings"][0]["database_key"], "SI_construct/_gone");
     }
 
     #[test]
-    fn construct_discovery_is_recursive_and_uses_relative_database_keys() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let root = directory.path().join("SI_construct");
-        let corpus = root.join("_CFA/L1_V1/corpus.sqlite");
-        fs::create_dir_all(corpus.parent().expect("corpus parent")).expect("create corpus folder");
-        fs::write(&corpus, b"database placeholder").expect("create corpus file");
+    fn kernel_replies_map_to_tool_envelopes() {
+        let hits = parse_reply(br#"{"ok":true,"operation":"search","result":{"query":"\"x\"","hits":[{"SI_ID":"a","title":"A","snippet":"[x]"}]}}"#)
+            .unwrap()
+            .and_then(search_hits);
+        assert_eq!(envelope(hits), json!({"ok": true, "result": [{"si_id": "a", "title": "A", "excerpt": "[x]"}]}));
+        let failed = parse_reply(br#"{"ok":false,"operation":"get","error":"Unknown SI_ID"}"#).unwrap();
+        assert_eq!(envelope(failed), json!({"ok": false, "error": "Unknown SI_ID"}));
+        assert_eq!(parse_reply(b"not json"), Err(ToolFault::InvalidResult));
+        assert_eq!(bounded_text("--map".into(), 64), Err(ToolFault::InvalidRequest));
+    }
 
-        let discovered =
-            discover_construct_databases(&root.canonicalize().expect("canonical root"));
+    /// End-to-end through the real kernel when it has been built (`IWS_Kernel/SI_protocol/si_core/build.ps1`).
+    #[tokio::test]
+    async fn workbench_reads_a_corpus_through_the_cpp_kernel() {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let executable = workspace.join(KERNEL_BUILD_PATH);
+        if !executable.is_file() {
+            eprintln!("skipping: SI kernel not built at {}", executable.display());
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let map = directory.path().join("runtime/si_file_map.sqlite");
+        let corpus = directory.path().join("SI_construct/_fixture/corpus.sqlite");
+        std::fs::create_dir_all(corpus.parent().unwrap()).unwrap();
+        let cli = |arguments: &[&str]| {
+            let output = std::process::Command::new(&executable).args(arguments).arg("--map").arg(&map).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].take()
+        };
+        cli(&["create-corpus", "--path", corpus.to_str().unwrap(), "--corpus-key", "SI_construct/_fixture", "--title", "Fixture", "--register", "true"]);
+        let created = cli(&["create-document", "--corpus", "SI_construct/_fixture", "--sku", "ISBN9780000000000",
+            "--category", "finance", "--sub-index", "bonds", "--title", "Bond duration", "--abstract", "Macaulay duration"]);
+        let si_id = created["SI_ID"].as_str().unwrap().to_owned();
 
-        assert_eq!(discovered.len(), 1);
-        assert!(discovered.contains_key("SI_construct/_CFA/L1_V1"));
-        let canonical = root.canonicalize().unwrap(); // iws-si live discovery regression 2026-12-01-22-41
-        assert_eq!(resolve_construct_database(&canonical, "_CFA/L1_V1").unwrap(), corpus.canonicalize().unwrap()); // iws-si live discovery regression 2026-12-01-22-41
-        assert_eq!(resolve_construct_database(&canonical, "../elsewhere"), Err(ToolFault::InvalidRequest)); // iws-si live discovery regression 2026-12-01-22-41
-        assert_eq!(resolve_construct_database(&canonical, "missing"), Err(ToolFault::NotFound)); // iws-si live discovery regression 2026-12-01-22-41
+        let tools = IwsSiTools::with_paths(executable.clone(), map.clone()).unwrap();
+        let text = |value: Value| serde_json::from_str::<Value>(value["text"].as_str().unwrap()).unwrap();
+        let catalog = text(tools.run_ui(r#"{"action":"catalog"}"#).await.unwrap());
+        assert_eq!(catalog["databases"][0]["database_key"], "SI_construct/_fixture");
+        assert_eq!(catalog["databases"][0]["document_count"], 1);
+        let search = tools.invoke(SEARCH_TOOL, json!({"database_key": "SI_construct/_fixture", "query": "Macaulay"})).await.unwrap();
+        assert_eq!(search["ok"], true);
+        assert_eq!(search["result"][0]["si_id"], si_id.as_str());
+        let page = text(tools.run_ui(r#"{"action":"reader","database_key":"SI_construct/_fixture"}"#).await.unwrap());
+        assert_eq!(page["id"], si_id.as_str());
+        assert!(page["markdown"].as_str().unwrap().contains("Bond duration"));
+        let verify = tools.invoke(VERIFY_TOOL, json!({"database_key": "SI_construct/_fixture"})).await.unwrap();
+        assert_eq!(verify["ok"], true);
+        assert_eq!(verify["result"]["ok"], true);
+        let missing = tools.invoke(READ_TOOL, json!({"database_key": "SI_construct/_absent", "selector": "abc"})).await.unwrap();
+        assert_eq!(missing["ok"], false);
     }
 }

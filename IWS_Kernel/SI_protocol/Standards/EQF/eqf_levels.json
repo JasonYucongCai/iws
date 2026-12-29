@@ -1,0 +1,93 @@
+{
+  "standard": "European Qualifications Framework (EQF)",
+  "title": "Description of the eight EQF levels",
+  "authority": "European Union - Europass / European Commission",
+  "source": {
+    "file": "eqf_description_eight_levels.html",
+    "url": "https://europass.europa.eu/en/description-eight-eqf-levels",
+    "sha256": "e706a6d6c322a346fcb340ee70435c91910c2ddffc533ee612e1cea715c3569d"
+  },
+  "generated_by": "convert_eqf.py",
+  "description": "Each of the 8 EQF levels is defined by a set of descriptors indicating the learning outcomes relevant to qualifications at that level in any qualifications system.",
+  "descriptor_dimensions": [
+    {
+      "dimension": "Knowledge",
+      "definition": "in the context of EQF, knowledge is described as theoretical and/or factual."
+    },
+    {
+      "dimension": "Skills",
+      "definition": "In the context of EQF, skills are described as cognitive (involving the use of logical, intuitive and creative thinking) and practical (involving manual dexterity and the use of methods, materials, tools and instruments)."
+    },
+    {
+      "dimension": "Responsibility and autonomy",
+      "definition": "In the context of the EQF responsibility and autonomy is described as the ability of the learner to apply knowledge and skills autonomously and with responsibility."
+    }
+  ],
+  "level_count": 8,
+  "levels": [
+    {
+      "level": 1,
+      "title": "Level 1",
+      "knowledge": "Basic general knowledge",
+      "skills": "Basic skills required to carry out simple tasks",
+      "responsibility_and_autonomy": "Work or study under direct supervision in a structured context",
+      "source_summary": "Level 1 - learning outcomes"
+    },
+    {
+      "level": 2,
+      "title": "Level 2",
+      "knowledge": "Basic factual knowledge of a field of work or study",
+      "skills": "Basic cognitive and practical skills required to use relevant information in order to carry out tasks and to solve routine problems using simple rules and tools",
+      "responsibility_and_autonomy": "Work or study under supervision with some autonomy",
+      "source_summary": "Level 2 - learning outcomes"
+    },
+    {
+      "level": 3,
+      "title": "Level 3",
+      "knowledge": "Knowledge of facts, principles, processes and general concepts, in a field of work or study",
+      "skills": "A range of cognitive and practical skills required to accomplish tasks and solve problems by selecting and applying basic methods, tools, materials and information",
+      "responsibility_and_autonomy": "Take responsibility for completion of tasks in work or study; adapt own behaviour to circumstances in solving problems",
+      "source_summary": "Level 3 - learning outcome"
+    },
+    {
+      "level": 4,
+      "title": "Level 4",
+      "knowledge": "Factual and theoretical knowledge in broad contexts within a field of work or study",
+      "skills": "A range of cognitive and practical skills required to generate solutions to specific problems in a field of work or study",
+      "responsibility_and_autonomy": "Exercise self-management within the guidelines of work or study contexts that are usually predictable, but are subject to change; supervise the routine work of others, taking some responsibility for the evaluation and improvement of work or study activities",
+      "source_summary": "Level 4 - learning outcomes"
+    },
+    {
+      "level": 5,
+      "title": "Level 5",
+      "knowledge": "Comprehensive, specialised, factual and theoretical knowledge within a field of work or study and an awareness of the boundaries of that knowledge",
+      "skills": "A comprehensive range of cognitive and practical skills required to develop creative solutions to abstract problems",
+      "responsibility_and_autonomy": "Exercise management and supervision in contexts of work or study activities where there is unpredictable change; review and develop performance of self and others",
+      "source_summary": "Level 5 - learning outcomes"
+    },
+    {
+      "level": 6,
+      "title": "Level 6",
+      "knowledge": "Advanced knowledge of a field of work or study, involving a critical understanding of theories and principles",
+      "skills": "Advanced skills, demonstrating mastery and innovation, required to solve complex and unpredictable problems in a specialised field of work or study",
+      "responsibility_and_autonomy": "Manage complex technical or professional activities or projects, taking responsibility for decision-making in unpredictable work or study contexts; take responsibility for managing professional development of individuals and groups",
+      "source_summary": "Level 6 - learning outcomes"
+    },
+    {
+      "level": 7,
+      "title": "Level 7",
+      "knowledge": "Highly specialised knowledge, some of which is at the forefront of knowledge in a field of work or study, as the basis for original thinking and/or research. Critical awareness of knowledge issues in a field and at the interface between different fields",
+      "skills": "Specialised problem-solving skills required in research and/or innovation in order to develop new knowledge and procedures and to integrate knowledge from different fields",
+      "responsibility_and_autonomy": "Manage and transform work or study contexts that are complex, unpredictable and require new strategic approaches; take responsibility for contributing to professional knowledge and practice and/or for reviewing the strategic performance of teams",
+      "source_summary": "Level 7 - learning outcomes"
+    },
+    {
+      "level": 8,
+      "title": "Level 8",
+      "knowledge": "Knowledge at the most advanced frontier of a field of work or study and at the interface between fields",
+      "skills": "The most advanced and specialised skills and techniques, including synthesis and evaluation, required to solve critical problems in research and/or innovation and to extend and redefine existing knowledge or professional practice",
+      "responsibility_and_autonomy": "Demonstrate substantial authority, innovation, autonomy, scholarly and professional integrity and sustained commitment to the development of new ideas or processes at the forefront of work or study contexts including research",
+      "source_summary": "Level 8 - learning outcomes"
+    }
+  ]
+}
