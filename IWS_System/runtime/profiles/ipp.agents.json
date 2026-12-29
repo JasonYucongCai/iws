@@ -47,11 +47,12 @@
                   "type": "array"
                 },
                 "message": {
+                  "maxLength": 65536,
                   "minLength": 1,
                   "type": "string"
                 },
                 "reasoning_effort": {
-                  "enum": ["minimal", "low", "medium", "high", "max"]
+                  "enum": ["minimal", "low", "medium", "high", "max", null]
                 }
               },
               "required": [
@@ -82,37 +83,54 @@
               "additionalProperties": false,
               "properties": {
                 "finish_reason": {
-                  "enum": [
-                    "stop",
-                    "length",
-                    "refusal"
-                  ]
+                  "const": "stop"
                 },
                 "message": {
+                  "maxLength": 65536,
+                  "minLength": 1,
+                  "pattern": "\\S",
                   "type": "string"
                 },
                 "outcome": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "reason_code": {
-                      "pattern": "^[A-Z0-9_]{1,64}$",
-                      "type": "string"
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "version",
+                        "status"
+                      ],
+                      "properties": {
+                        "version": {
+                          "const": 1
+                        },
+                        "status": {
+                          "const": "completed"
+                        }
+                      },
+                      "additionalProperties": false
                     },
-                    "status": {
-                      "enum": [
-                        "completed",
-                        "escalated"
-                      ]
-                    },
-                    "version": {
-                      "const": 1
+                    {
+                      "type": "object",
+                      "required": [
+                        "version",
+                        "status",
+                        "reason_code"
+                      ],
+                      "properties": {
+                        "version": {
+                          "const": 1
+                        },
+                        "status": {
+                          "const": "escalated"
+                        },
+                        "reason_code": {
+                          "type": "string",
+                          "pattern": "^[A-Z0-9_]{1,64}$"
+                        }
+                      },
+                      "additionalProperties": false
                     }
-                  },
-                  "required": [
-                    "version",
-                    "status"
-                  ],
-                  "type": "object"
+                  ]
                 },
                 "usage": {
                   "additionalProperties": false,
@@ -130,10 +148,7 @@
                     "input_tokens",
                     "output_tokens"
                   ],
-                  "type": [
-                    "object",
-                    "null"
-                  ]
+                  "type": "object"
                 }
               },
               "required": [
@@ -244,11 +259,12 @@
                   "type": "array"
                 },
                 "message": {
+                  "maxLength": 65536,
                   "minLength": 1,
                   "type": "string"
                 },
                 "reasoning_effort": {
-                  "enum": ["minimal", "low", "medium", "high", "max"]
+                  "enum": ["minimal", "low", "medium", "high", "max", null]
                 }
               },
               "required": [
@@ -279,37 +295,54 @@
               "additionalProperties": false,
               "properties": {
                 "finish_reason": {
-                  "enum": [
-                    "stop",
-                    "length",
-                    "refusal"
-                  ]
+                  "const": "stop"
                 },
                 "message": {
+                  "maxLength": 65536,
+                  "minLength": 1,
+                  "pattern": "\\S",
                   "type": "string"
                 },
                 "outcome": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "reason_code": {
-                      "pattern": "^[A-Z0-9_]{1,64}$",
-                      "type": "string"
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "version",
+                        "status"
+                      ],
+                      "properties": {
+                        "version": {
+                          "const": 1
+                        },
+                        "status": {
+                          "const": "completed"
+                        }
+                      },
+                      "additionalProperties": false
                     },
-                    "status": {
-                      "enum": [
-                        "completed",
-                        "escalated"
-                      ]
-                    },
-                    "version": {
-                      "const": 1
+                    {
+                      "type": "object",
+                      "required": [
+                        "version",
+                        "status",
+                        "reason_code"
+                      ],
+                      "properties": {
+                        "version": {
+                          "const": 1
+                        },
+                        "status": {
+                          "const": "escalated"
+                        },
+                        "reason_code": {
+                          "type": "string",
+                          "pattern": "^[A-Z0-9_]{1,64}$"
+                        }
+                      },
+                      "additionalProperties": false
                     }
-                  },
-                  "required": [
-                    "version",
-                    "status"
-                  ],
-                  "type": "object"
+                  ]
                 },
                 "usage": {
                   "additionalProperties": false,
@@ -327,10 +360,7 @@
                     "input_tokens",
                     "output_tokens"
                   ],
-                  "type": [
-                    "object",
-                    "null"
-                  ]
+                  "type": "object"
                 }
               },
               "required": [
@@ -441,11 +471,12 @@
                   "type": "array"
                 },
                 "message": {
+                  "maxLength": 65536,
                   "minLength": 1,
                   "type": "string"
                 },
                 "reasoning_effort": {
-                  "enum": ["minimal", "low", "medium", "high", "max"]
+                  "enum": ["minimal", "low", "medium", "high", "max", null]
                 }
               },
               "required": [
@@ -476,37 +507,54 @@
               "additionalProperties": false,
               "properties": {
                 "finish_reason": {
-                  "enum": [
-                    "stop",
-                    "length",
-                    "refusal"
-                  ]
+                  "const": "stop"
                 },
                 "message": {
+                  "maxLength": 65536,
+                  "minLength": 1,
+                  "pattern": "\\S",
                   "type": "string"
                 },
                 "outcome": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "reason_code": {
-                      "pattern": "^[A-Z0-9_]{1,64}$",
-                      "type": "string"
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "version",
+                        "status"
+                      ],
+                      "properties": {
+                        "version": {
+                          "const": 1
+                        },
+                        "status": {
+                          "const": "completed"
+                        }
+                      },
+                      "additionalProperties": false
                     },
-                    "status": {
-                      "enum": [
-                        "completed",
-                        "escalated"
-                      ]
-                    },
-                    "version": {
-                      "const": 1
+                    {
+                      "type": "object",
+                      "required": [
+                        "version",
+                        "status",
+                        "reason_code"
+                      ],
+                      "properties": {
+                        "version": {
+                          "const": 1
+                        },
+                        "status": {
+                          "const": "escalated"
+                        },
+                        "reason_code": {
+                          "type": "string",
+                          "pattern": "^[A-Z0-9_]{1,64}$"
+                        }
+                      },
+                      "additionalProperties": false
                     }
-                  },
-                  "required": [
-                    "version",
-                    "status"
-                  ],
-                  "type": "object"
+                  ]
                 },
                 "usage": {
                   "additionalProperties": false,
@@ -524,10 +572,7 @@
                     "input_tokens",
                     "output_tokens"
                   ],
-                  "type": [
-                    "object",
-                    "null"
-                  ]
+                  "type": "object"
                 }
               },
               "required": [
@@ -638,11 +683,12 @@
                   "type": "array"
                 },
                 "message": {
+                  "maxLength": 65536,
                   "minLength": 1,
                   "type": "string"
                 },
                 "reasoning_effort": {
-                  "enum": ["minimal", "low", "medium", "high", "max"]
+                  "enum": ["minimal", "low", "medium", "high", "max", null]
                 }
               },
               "required": [
@@ -673,37 +719,54 @@
               "additionalProperties": false,
               "properties": {
                 "finish_reason": {
-                  "enum": [
-                    "stop",
-                    "length",
-                    "refusal"
-                  ]
+                  "const": "stop"
                 },
                 "message": {
+                  "maxLength": 65536,
+                  "minLength": 1,
+                  "pattern": "\\S",
                   "type": "string"
                 },
                 "outcome": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "reason_code": {
-                      "pattern": "^[A-Z0-9_]{1,64}$",
-                      "type": "string"
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "version",
+                        "status"
+                      ],
+                      "properties": {
+                        "version": {
+                          "const": 1
+                        },
+                        "status": {
+                          "const": "completed"
+                        }
+                      },
+                      "additionalProperties": false
                     },
-                    "status": {
-                      "enum": [
-                        "completed",
-                        "escalated"
-                      ]
-                    },
-                    "version": {
-                      "const": 1
+                    {
+                      "type": "object",
+                      "required": [
+                        "version",
+                        "status",
+                        "reason_code"
+                      ],
+                      "properties": {
+                        "version": {
+                          "const": 1
+                        },
+                        "status": {
+                          "const": "escalated"
+                        },
+                        "reason_code": {
+                          "type": "string",
+                          "pattern": "^[A-Z0-9_]{1,64}$"
+                        }
+                      },
+                      "additionalProperties": false
                     }
-                  },
-                  "required": [
-                    "version",
-                    "status"
-                  ],
-                  "type": "object"
+                  ]
                 },
                 "usage": {
                   "additionalProperties": false,
@@ -721,10 +784,7 @@
                     "input_tokens",
                     "output_tokens"
                   ],
-                  "type": [
-                    "object",
-                    "null"
-                  ]
+                  "type": "object"
                 }
               },
               "required": [

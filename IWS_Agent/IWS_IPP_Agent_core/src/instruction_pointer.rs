@@ -258,6 +258,31 @@ mod tests {
         assert!(iws_ipp::validation::validate_payload(input_schema, &request).is_err()); // iws-agent-core reject values the runtime parser rejects 2026-12-27-05-58
     } // iws-agent-core finish nullable reasoning-effort contract regression 2026-12-27-05-58
 
+    #[test] // iws-agent-core guard the checked-in runtime profile against canonical schema drift 2026-12-28-21-42
+    fn checked_in_runtime_profile_schemas_match_canonical_agent_declaration() { // iws-agent-core keep deployed channel contracts aligned with AgentObject 2026-12-28-21-42
+        let canonical = serde_json::from_str::<serde_json::Value>( // iws-agent-core parse the canonical Agent template 2026-12-28-21-42
+            super::IPP_NODE_DECLARATION, // iws-agent-core read the declaration compiled into Agent core 2026-12-28-21-42
+        ) // iws-agent-core finish canonical declaration parsing 2026-12-28-21-42
+        .expect("Agent IPP declaration must be valid JSON"); // iws-agent-core fail clearly for an invalid canonical declaration 2026-12-28-21-42
+        let profile = serde_json::from_str::<serde_json::Value>( // iws-agent-core parse the checked-in four-family runtime profile 2026-12-28-21-42
+            include_str!("../../../IWS_System/runtime/profiles/ipp.agents.json"), // iws-agent-core inspect the profile consumed by System deployments 2026-12-28-21-42
+        ) // iws-agent-core finish runtime profile parsing 2026-12-28-21-42
+        .expect("checked-in Agent runtime profile must be valid JSON"); // iws-agent-core fail clearly for an invalid runtime profile 2026-12-28-21-42
+        let template = &canonical["channels"][0]["ipp_object"]; // iws-agent-core select the source Agent port contracts 2026-12-28-21-42
+        let channels = profile["channels"].as_array().expect("Agent channels must be an array"); // iws-agent-core require all generated family channels 2026-12-28-21-42
+        assert_eq!(channels.len(), AgentKind::ALL.len(), "runtime profile must contain each Agent family"); // iws-agent-core detect missing or extra family channels 2026-12-28-21-42
+        for channel in channels { // iws-agent-core validate every checked-in family contract 2026-12-28-21-42
+            let channel_id = channel["channel_id"].as_str().expect("Agent channel ID must be a string"); // iws-agent-core identify the mismatched family in test failures 2026-12-28-21-42
+            for port in ["input", "output"] { // iws-agent-core check both Agent boundary schemas 2026-12-28-21-42
+                assert_eq!( // iws-agent-core reject stale checked-in Agent schemas 2026-12-28-21-42
+                    &channel["ipp_object"][port]["template"]["schema"], // iws-agent-core read the deployed channel schema 2026-12-28-21-42
+                    &template[port]["template"]["schema"], // iws-agent-core compare against the canonical Agent schema 2026-12-28-21-42
+                    "checked-in {channel_id} {port} schema must match the canonical Agent declaration" // iws-agent-core identify the stale port and family 2026-12-28-21-42
+                ); // iws-agent-core finish deployed-schema parity assertion 2026-12-28-21-42
+            } // iws-agent-core finish family input/output schema checks 2026-12-28-21-42
+        } // iws-agent-core finish runtime Agent family schema validation 2026-12-28-21-42
+    } // iws-agent-core finish checked-in runtime profile drift regression 2026-12-28-21-42
+
     #[test] // iws-agent verify the embedded Agentic profile reference 2026-12-04-03-31
     fn agentic_reference_is_current() { // iws-agent verify IPP profile 2026-12-04-03-43
         let declaration: serde_json::Value = // iws-agent parse the embedded declaration for the profile test 2026-12-04-03-31
