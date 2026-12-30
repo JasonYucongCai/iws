@@ -249,3 +249,33 @@ fn schema_uri_and_protocol_version_must_match() {
     declaration["ipp_version"] = json!("0.3.0");
     assert!(validate_value(&declaration).is_err());
 }
+
+#[test]
+fn current_schema_accepts_versioned_supplement_releases_without_widening_legacy() {
+    use iws_ipp::validation::{IPP_VERSION, SCHEMA_URI};
+    let mut declaration = definition(
+        vec![channel(
+            "source",
+            json!({"type": "null"}),
+            json!({"type": "string"}),
+        )],
+        Vec::new(),
+    );
+    declaration["$schema"] = json!(SCHEMA_URI);
+    declaration["ipp_version"] = json!(IPP_VERSION);
+    declaration["system_engineering"]["supplements"] = json!([{
+        "supplement_id": "ipp.supplement.agentic",
+        "version": "0.0.3",
+        "path": "Agentic_System_Supplement_v0.0.3.md",
+        "channel_ids": ["source"]
+    }]);
+
+    assert!(validate_json(declaration.to_string().as_bytes()).is_ok());
+
+    let mut legacy = declaration.clone();
+    legacy["$schema"] = json!("https://ipp-spec.org/v0.3.0/schema.json");
+    legacy["ipp_version"] = json!("0.3.0");
+    assert!(validate_json(legacy.to_string().as_bytes()).is_err());
+    legacy["system_engineering"]["supplements"][0]["version"] = json!("0.01");
+    assert!(validate_json(legacy.to_string().as_bytes()).is_ok());
+}

@@ -269,6 +269,13 @@ mod tests {
         ) // iws-agent-core finish runtime profile parsing 2026-12-28-21-42
         .expect("checked-in Agent runtime profile must be valid JSON"); // iws-agent-core fail clearly for an invalid runtime profile 2026-12-28-21-42
         let template = &canonical["channels"][0]["ipp_object"]; // iws-agent-core select the source Agent port contracts 2026-12-28-21-42
+        let mut completion_schema = serde_json::from_str::<serde_json::Value>( // iws-agent-core load the separately resolved Agent completion contract 2026-12-29-19-01
+            include_str!("../../../IWS_System/runtime/profiles/resources/schemas/chat-response-v2.json"), // iws-agent-core inspect the completion schema used by deployments 2026-12-29-19-01
+        ) // iws-agent-core finish completion schema parsing 2026-12-29-19-01
+        .expect("checked-in Agent completion schema must be valid JSON"); // iws-agent-core fail clearly for invalid completion schema JSON 2026-12-29-19-01
+        completion_schema.as_object_mut().expect("Agent completion schema must be an object").remove("$schema"); // iws-agent-core ignore the dialect marker during parity comparison 2026-12-29-19-01
+        completion_schema.as_object_mut().expect("Agent completion schema must be an object").remove("title"); // iws-agent-core ignore the descriptive title during parity comparison 2026-12-29-19-01
+        assert_eq!(completion_schema, template["output"]["template"]["schema"], "completion resource must match canonical Agent output"); // iws-agent-core prevent deployment completion-schema drift 2026-12-29-19-01
         let channels = profile["channels"].as_array().expect("Agent channels must be an array"); // iws-agent-core require all generated family channels 2026-12-28-21-42
         assert_eq!(channels.len(), AgentKind::ALL.len(), "runtime profile must contain each Agent family"); // iws-agent-core detect missing or extra family channels 2026-12-28-21-42
         for channel in channels { // iws-agent-core validate every checked-in family contract 2026-12-28-21-42
@@ -288,6 +295,8 @@ mod tests {
         let declaration: serde_json::Value = // iws-agent parse the embedded declaration for the profile test 2026-12-04-03-31
             serde_json::from_str(super::IPP_NODE_DECLARATION) // iws-agent use the exact compiled declaration 2026-12-04-03-31
                 .expect("Agent IPP declaration must be valid JSON"); // iws-agent fail clearly on invalid declaration JSON 2026-12-04-03-31
+        iws_ipp::validation::validate_json(super::IPP_NODE_DECLARATION.as_bytes()) // iws-agent require the current declaration to satisfy its IPP schema 2026-12-29-19-01
+            .expect("Agent IPP declaration must satisfy IPP v0.3.1"); // iws-agent catch supplement-version schema drift 2026-12-29-19-01
         let selections = declaration["system_engineering"]["supplements"] // iws-agent read declared supplement selections 2026-12-04-03-31
             .as_array() // iws-agent require the selection list shape 2026-12-04-03-31
             .expect("Agent IPP supplements must be declared"); // iws-agent require the Agent supplement registry 2026-12-04-03-31

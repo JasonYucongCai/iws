@@ -18,6 +18,9 @@ pub fn current_schema() -> Result<Value, serde_json::Error> {
     schema["title"] = Value::from("IPP v0.3.1");
     schema["properties"]["$schema"]["const"] = Value::from(SCHEMA_URI);
     schema["properties"]["ipp_version"]["const"] = Value::from(IPP_VERSION);
+    // Keep v0.3.1 supplement releases independent of the legacy v0.3.0 schema pin.
+    schema["$defs"]["supplement_ref"]["properties"]["version"] =
+        serde_json::json!({"type": "string", "minLength": 1});
     Ok(schema)
 }
 

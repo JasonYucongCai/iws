@@ -680,7 +680,7 @@ fn verify_supplements(
                 selection.supplement_id.as_protocol_name().to_owned(),
             ));
         }
-        if selection.version != "0.01" {
+        if !matches!(selection.version.as_str(), "0.01" | "0.0.3") { // iws-system accept current Agentic 0.0.3 while retaining deployed 0.01 profiles 2026-12-29-19-01
             return Err(SystemError::UnsupportedSupplementVersion(
                 selection.supplement_id.as_protocol_name().to_owned(),
                 selection.version.clone(),
@@ -923,6 +923,16 @@ mod tests {
             expected_digest
         );
     }
+
+    #[test] // iws-system verify the current Agentic release without dropping legacy support 2026-12-29-19-01
+    fn supplement_verification_accepts_agentic_v0_0_3() { // iws-system keep current Agentic declarations constructible 2026-12-29-19-01
+        let root = tempfile::tempdir().unwrap(); // iws-system provide a local supplement fixture 2026-12-29-19-01
+        std::fs::write(root.path().join("agentic.md"), b"current").unwrap(); // iws-system satisfy the existing resource read 2026-12-29-19-01
+        let mut definition = definition_with_supplement(None); // iws-system reuse the supported Agentic declaration fixture 2026-12-29-19-01
+        definition.system_engineering.as_mut().unwrap().supplements[0].version = "0.0.3".to_owned(); // iws-system select the current supplement release 2026-12-29-19-01
+        let evidence = verify_supplements(&definition, &root.path().join("ipp.json")).unwrap(); // iws-system exercise normal construction verification 2026-12-29-19-01
+        assert_eq!(evidence[0].version, "0.0.3"); // iws-system record the declared current version 2026-12-29-19-01
+    } // iws-system finish current-version verification regression 2026-12-29-19-01
 
     #[test]
     fn supplement_verification_rejects_a_mismatched_pin() {
