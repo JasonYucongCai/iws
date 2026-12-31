@@ -15,14 +15,14 @@ members = [
 	"IWS_System/IWS_System_utility",
 	"IWS_System/IWS_System_settings",
 	"IWS_System/IWS_System_core",
-	"IWS_UI/IWS_UI_IPP_backend_connection",
+	"assets/20261229 pyside6 IWS_UI/IWS_UI_IPP_backend_connection",
 	"IWS_Kernel/Utility_package",
 	"IWS_Kernel/Agentic_package",
 ]
 exclude = [
 	"IWS_Aresenal/recursive_improvement/_tools",
 	"IWS_Aresenal/medical_image/_tools",
-	"IWS_Aresenal/multi_agent_constract/multi_agent_construct_tools",
+	"IWS_Aresenal/multi_agent_constract/_tools",
 	"IWS_Aresenal/news_monitor/_tools",
 	"IWS_Aresenal/news_monitor/_representations",
 	"IWS_Aresenal/knowledge_graph/_tools",
@@ -73,7 +73,7 @@ iws-agent-advanced-tools = { path = "IWS_Aresenal/IWS_Agent_Advanced_Tools" }
 iws-arsenal-ipp-coordination = { path = "IWS_Aresenal/IWS_Arsenal_IPP_coordination" }
 iws-recursive-improvement = { path = "IWS_Aresenal/recursive_improvement/_tools" }
 medical-image-graph = { path = "IWS_Aresenal/medical_image/_tools" }
-iws-multi-agent-construct = { path = "IWS_Aresenal/multi_agent_constract/multi_agent_construct_tools", features = ["iws-agent"] }
+iws-multi-agent-construct = { path = "IWS_Aresenal/multi_agent_constract/_tools", features = ["iws-agent"] }
 iws-news-monitor = { path = "IWS_Aresenal/news_monitor/_tools" }
 iws-knowledge-graph = { path = "IWS_Aresenal/knowledge_graph/_tools" }
 iws-spear = { path = "IWS_Spear/Spear" }
@@ -85,7 +85,7 @@ iws-settings = { path = "IWS_IPP/IWS_IPP_system_settings" }
 iws-system-utility = { path = "IWS_System/IWS_System_utility" }
 iws-system-settings = { path = "IWS_System/IWS_System_settings" }
 iws-system = { path = "IWS_System/IWS_System_core" }
-iws-ui-connection = { path = "IWS_UI/IWS_UI_IPP_backend_connection" }
+iws-ui-connection = { path = "assets/20261229 pyside6 IWS_UI/IWS_UI_IPP_backend_connection" }
 iws-utility = { path = "IWS_Kernel/Utility_package" }
 
 [workspace.lints.rust]

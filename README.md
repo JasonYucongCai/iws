@@ -6,7 +6,8 @@ System. The protocol authority is
 the previous Python IPP project is a historical example, not the runtime source.
 
 IWS is a local-first agent workspace combining IPP-governed tools, the Agent
-Arsenal, Spear, Scientific Infrastructure (IWS_SI), and a private browser UI.
+Arsenal, Spear, Scientific Infrastructure (IWS_SI), and a private native UI
+(`IWS_UI`, C++20 + Dear ImGui + SDL3).
 The screenshots show the running local UI with demo chat, automation, and SI
 reader data. They do not include private workspace history or credentials.
 
@@ -44,7 +45,13 @@ and debugging history.
   catalogs composed with the basic filesystem tools at runtime.
 - `IWS_System`: local composition, CLI, SQLite audit/history, and OS credential
   store integration.
-- `IWS_UI`: Rust Axum connection layer and React/TypeScript local browser client.
+- `IWS_UI`: native C++20 UI platform (`ui_core` essential library + `ui_management`/`ui_compute`, the
+  `iws_ui` customization with the `iws_ui_core` UI process and `iws_ui_compute` compute host, and one module
+  per arsenal in `arsenal_ui`) on Dear ImGui + SDL3 (`_source/` holds the vendored sources), with automatic
+  display scaling in `ui_size`. The Rust Axum
+  connection layer (`iws_ui_connection`, still a workspace member) and the former
+  React/TypeScript client were relocated to `assets/20261229 pyside6 IWS_UI/`;
+  the C++ shell is the client of the same local API.
 - `IWS_SI`: SL_V4.0.0 corpora (`SI_construct`) and the file map (`runtime`);
   data only, exposed through the IWS_SI workbench.
 - `IWS_Kernel/Utility_package`: small shared runtime interfaces.
@@ -78,9 +85,11 @@ model provider are independent: all four can use DeepSeek.
   Grok/xAI, and custom OpenAI-compatible endpoints with native tool continuations.
 - `IWS_System` owns Rust composition, profile generation, CLI, local storage,
   and backend-only environment/OS credential resolution.
-- All browser code remains React/TypeScript/Vite under `IWS_UI`; it selects a
-  constructed channel and locally available model profile per message. Provider
-  credentials are resolved by the backend and never sent to the browser.
+- The UI is the native C++ shell in `IWS_UI` (Dear ImGui + SDL3, no
+  Node.js or browser); it selects a constructed channel and locally available
+  model profile per message. Provider credentials are resolved by the backend and
+  never sent to the UI. The former React client is archived under
+  `assets/20261229 pyside6 IWS_UI/`.
 
 This is **not full parity with the older Python engines or complete IPP v0.3.0
 conformance**. Legacy editor/Jupyter integrations, full plugin/skill systems,
@@ -101,7 +110,23 @@ cargo test --workspace
 cargo fmt --all -- --check
 cargo run -p iws-system -- --config IWS_System/runtime/profiles/deployment.offline.toml validate
 cargo run -p iws-system -- --config IWS_System/runtime/profiles/deployment.offline.toml serve
+
+# native C++ UI: configure, build, CTest (core, compute, ui, shell)
+.\IWS_UI\build.ps1 -Preset win-msvc-release -Test
+# system-level tests: CLI, deployment artefacts, HTTP API, launcher, iws_ui_core binary
+python IWS_System\system_tests\run_tests.py
 ```
+
+Start the whole system (Rust service + native UI, signed in from the printed launch
+link) with one command or by double-clicking
+`IWS_System\system_start\start.cmd`:
+
+```powershell
+python IWS_System\system_start\start.py
+```
+
+See [IWS_System/system_start/README.md](IWS_System/system_start/README.md) and
+[IWS_SETUP_AND_OPERATION.md](IWS_SETUP_AND_OPERATION.md).
 
 The default API address is `127.0.0.1:8787`. In the standard workspace, audit
 and capability preferences remain under `IWS_System/runtime/data/`. Transcripts
@@ -134,9 +159,9 @@ Runtime snapshots in the respective module folders include
 the Agent registry, core loop policies, basic and
 advanced tool catalogs, IPP node, System profile, and UI connection metadata.
 `init` ensures the folders exist; each successful `serve` startup refreshes the
-snapshots. They contain no credentials or bootstrap tokens. UI build output and
-Vite cache are stored under `IWS_UI/runtime/`. Core chat does not require Python.
-The default CLI profile is
+snapshots. They contain no credentials or bootstrap tokens. The runtime
+connection metadata is written to `IWS_UI/runtime/connection.json`. Core chat does
+not require Python. The default CLI profile is
 `IWS_System/runtime/profiles/deployment.offline.toml`.
 
 The ignored `IWS_IPP/IWS_IPP_LLM_backend/.env.json` is the only live managed
@@ -144,8 +169,8 @@ backend catalog. The example is documentation and is never loaded at startup.
 If the live catalog is missing, startup moves the old System catalog or imports
 the old `managed-backends.json` when present; otherwise it creates an empty
 catalog. Keys added in Local profile settings are stored as plaintext `apiKey`
-values in the live file and are not returned to the browser. Keep the file
-private and never commit it or put secrets in `VITE_` variables.
+values in the live file and are not returned to the UI. Keep the file
+private and never commit it or put secrets in source-controlled files.
 Existing `secret://local-backend/…` values still resolve through the operating
 system credential store until cleared or replaced. Restart the API after manual
 file edits; changes made in the UI take effect immediately.
@@ -185,10 +210,10 @@ The Markdown is added as trusted family instructions alongside the manifest's
 role. Restart the Rust service after editing it. Missing, blank, or oversized
 prompt files prevent the corresponding deployment from loading.
 
-The browser uses the v2 message API, which returns versioned terminal outcomes
+The UI uses the v2 message API, which returns versioned terminal outcomes
 (`completed`, `escalated`, `cancelled`, `budget_exhausted`, or `failed`) with
 safe reason codes. Assistant history persists these outcomes; the v1 message
-routes retain their legacy response shape. Browser tool approvals pause the
+routes retain their legacy response shape. Tool approvals in the UI pause the
 active turn until the decision or the turn deadline. **Deny** blocks that tool
 call and returns a failed tool result to the agent in the same turn; it does not
 cancel the turn. Approvals are not durable or resumable across process restarts.
@@ -197,7 +222,7 @@ create one, or start an automation. Each independent run uses a separate IPP
 incidence and counts toward the deployment's concurrent-task limit. Return to
 the originating conversation to approve, deny, or stop that turn.
 
-The browser backend menu lists the active deployment and configured provider
+The UI backend menu lists the active deployment and configured provider
 models from `.env.json`. The Offline profile remains available as a deterministic
 fallback. Selecting a model routes the message server-side without exposing
 credentials. Backend, reasoning effort (when supported), and tool permission
@@ -208,7 +233,7 @@ Use **Approve once** in the **Guardrail approval** dialog; a chat reply such as
 offered to the agent. To make workspace writes or shell execution eligible,
 an operator must enable `allow_write` or `allow_shell`, respectively, on the
 selected agent's `[[agents]]` entry in the active deployment profile and
-restart the service. Allow all skips browser prompts but cannot override
+restart the service. Allow all skips tool prompts but cannot override
 deployment grants, capability switches, or other runtime rules.
 
 Chat shows the submitted message immediately and reports model rounds, tool
@@ -273,32 +298,31 @@ the per-round tool batch limit still apply independently.
   kernel. Agent access is controlled
   separately; corpus writes and conversion remain operator-managed.
 
-For the Vite development UI, start the API with the development origin explicitly
-allowed:
+For the native C++ UI, start the API and the UI together with the one-button
+launcher, or start them in two terminals:
 
 ```powershell
-$env:IWS_UI_BROWSER_ORIGIN = "http://127.0.0.1:5173"
-$env:IWS_UI_ALLOWED_ORIGINS = "http://127.0.0.1:5173"
+python IWS_System\system_start\start.py
+
+# or manually:
 cargo run -p iws-system -- serve
+.\IWS_UI\build\win-msvc-release\bin\iws_ui_core.exe --api http://127.0.0.1:8787 --launch-url "<link printed by serve>"
 ```
 
-In another terminal, restore frontend dependencies and start Vite:
-
-```powershell
-npm --prefix IWS_UI/IWS_UI_system_front ci
-npm --prefix IWS_UI/IWS_UI_system_front run dev
-```
-
-Open the fresh bootstrap link printed by `serve` (valid for 120 seconds and one
-successful sign-in). The current Rust server does not serve the browser bundle;
-use Vite at the configured browser origin. If the API port changes, set
-`VITE_API_PROXY_TARGET` to its configured loopback origin as well.
+The fresh bootstrap link printed by `serve` is valid for 120 seconds and one
+successful sign-in. `iws_ui_core` also accepts `--launch-url`/`IWS_UI_LAUNCH_URL`,
+`--token-stdin`, and falls back to `IWS_UI/runtime/connection.json`; without a
+link it shows the auth screen. It starts `iws_ui_compute` next to it for HTTP and
+other heavy work (`--no-compute` keeps everything in one process) and scales the
+layout to the display automatically (`--scale <f>` pins it; see
+`IWS_UI/ui_size/UI_SIZE_SCALING.md`). The former React/Vite client is archived at
+`assets/20261229 pyside6 IWS_UI/IWS_UI_system_front` and is no longer required.
 
 For reusable sign-in, set `token` in
 `IWS_System/IWS_System_settings/system.env.json` to a random value and restart
 the Rust service. On Windows, `[guid]::NewGuid().ToString('N') | Set-Clipboard`
 generates a value without printing it. Paste it as a JSON string, then paste the
-same value into the browser sign-in field. The service accepts 24 to 256 ASCII
+same value into the UI auth screen. The service accepts 24 to 256 ASCII
 letters, digits, hyphens, or underscores; keep the value private and do not
 commit it. Set `token` back to `null` and restart to disable reusable sign-in.
 

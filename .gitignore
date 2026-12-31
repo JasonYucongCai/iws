@@ -13,15 +13,13 @@
 IWS_System/IWS_System_settings/env.json
 /IWS_System/IWS_System_settings/system.env.json
 
-# Frontend dependencies, build output, and generated TypeScript metadata.
-IWS_UI/IWS_UI_system_front/node_modules/
-IWS_UI/IWS_UI_system_front/dist/
-IWS_UI/IWS_UI_system_front/*.tsbuildinfo
+# C++ UI build output and local layout state (the React shell moved to assets/20261229 pyside6 IWS_UI).
+IWS_UI/build/
+IWS_UI/imgui.ini
+IWS_UI/ui_core/imgui.ini
 
-# Generated browser state and runtime configuration.
-IWS_UI/runtime/browser/
-IWS_UI/runtime/vite/
-IWS_UI/runtime/connection.json
+# Generated UI runtime configuration written by IWS_System_core.
+IWS_UI/runtime/
 
 # Agent and service runtime state/configuration.
 IWS_Agent/runtime/active_agents.json
@@ -100,3 +98,7 @@ desktop.ini
 
 # Generated implementation report.
 /IMPLEMENTATION_REPORT 20261021.md
+
+# Python bytecode from the system launcher and system tests.
+/IWS_System/system_start/__pycache__/
+/IWS_System/system_tests/__pycache__/

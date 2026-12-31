@@ -1,0 +1,90 @@
+loaded 18729 unique saved results from D:\20261016 Information Welfare System\IWS_SI\temp\si_classification\results.jsonl
+_calabiyau3fold: docs=226 ready_unchanged=0 to_update=226 missing=0 invalid=0
+_CFA/L1_V1: docs=181 ready_unchanged=0 to_update=181 missing=0 invalid=0
+_CFA/L1_V10: docs=398 ready_unchanged=0 to_update=398 missing=0 invalid=0
+_CFA/L1_V2: docs=163 ready_unchanged=0 to_update=163 missing=0 invalid=0
+_CFA/L1_V3: docs=127 ready_unchanged=0 to_update=127 missing=0 invalid=0
+_CFA/L1_V4: docs=282 ready_unchanged=0 to_update=282 missing=0 invalid=0
+_CFA/L1_V5: docs=195 ready_unchanged=0 to_update=195 missing=0 invalid=0
+_CFA/L1_V6: docs=227 ready_unchanged=0 to_update=227 missing=0 invalid=0
+_CFA/L1_V7: docs=106 ready_unchanged=0 to_update=106 missing=0 invalid=0
+_CFA/L1_V8: docs=107 ready_unchanged=0 to_update=107 missing=0 invalid=0
+_CFA/L1_V9: docs=183 ready_unchanged=0 to_update=183 missing=0 invalid=0
+_CFA/L2_Glossary: docs=796 ready_unchanged=0 to_update=796 missing=0 invalid=0
+_CFA/L2_V1: docs=161 ready_unchanged=0 to_update=161 missing=0 invalid=0
+_CFA/L2_V10: docs=376 ready_unchanged=0 to_update=376 missing=0 invalid=0
+_CFA/L2_V2: docs=70 ready_unchanged=0 to_update=70 missing=0 invalid=0
+_CFA/L2_V3: docs=174 ready_unchanged=0 to_update=174 missing=0 invalid=0
+_CFA/L2_V4: docs=103 ready_unchanged=0 to_update=103 missing=0 invalid=0
+_CFA/L2_V5: docs=178 ready_unchanged=0 to_update=178 missing=0 invalid=0
+_CFA/L2_V6: docs=117 ready_unchanged=0 to_update=117 missing=0 invalid=0
+_CFA/L2_V7: docs=49 ready_unchanged=0 to_update=49 missing=0 invalid=0
+_CFA/L2_V8: docs=120 ready_unchanged=0 to_update=120 missing=0 invalid=0
+_CFA/L2_V9: docs=166 ready_unchanged=0 to_update=166 missing=0 invalid=0
+_CFA/L3_Glossary_Core: docs=247 ready_unchanged=0 to_update=247 missing=0 invalid=0
+_CFA/L3_MK_V1: docs=80 ready_unchanged=0 to_update=80 missing=0 invalid=0
+_CFA/L3_MK_V2: docs=50 ready_unchanged=0 to_update=50 missing=0 invalid=0
+_CFA/L3_PM_V1: docs=131 ready_unchanged=0 to_update=131 missing=0 invalid=0
+_CFA/L3_PM_V2: docs=110 ready_unchanged=0 to_update=110 missing=0 invalid=0
+_CFA/L3_PW_V1: docs=122 ready_unchanged=0 to_update=122 missing=0 invalid=0
+_CFA/L3_PW_V2: docs=83 ready_unchanged=0 to_update=83 missing=0 invalid=0
+_CFA/L3_V1: docs=192 ready_unchanged=0 to_update=192 missing=0 invalid=0
+_CFA/L3_V2: docs=265 ready_unchanged=0 to_update=265 missing=0 invalid=0
+_CFA/L3_V3: docs=100 ready_unchanged=0 to_update=100 missing=0 invalid=0
+_CFA/L3_V4: docs=113 ready_unchanged=0 to_update=113 missing=0 invalid=0
+_CFA/L3_V5: docs=409 ready_unchanged=0 to_update=409 missing=0 invalid=0
+_CFT/Applied_CFT: docs=60 ready_unchanged=0 to_update=60 missing=0 invalid=0
+_CFT/Blumenhagen_CFT: docs=81 ready_unchanged=0 to_update=81 missing=0 invalid=0
+_CFT/D_Branes: docs=313 ready_unchanged=0 to_update=313 missing=0 invalid=0
+_CFT/DMS_CFT: docs=375 ready_unchanged=0 to_update=375 missing=0 invalid=0
+_CFT/Qualls_CFT: docs=66 ready_unchanged=0 to_update=66 missing=0 invalid=0
+_china-economic-structure: docs=10255 ready_unchanged=0 to_update=10255 missing=0 invalid=0
+_china-economic-structure_2: docs=10255 ready_unchanged=0 to_update=10255 missing=0 invalid=0
+_china_job_application: docs=200 ready_unchanged=0 to_update=200 missing=0 invalid=0
+_isic-rev5: docs=831 ready_unchanged=0 to_update=831 missing=0 invalid=0
+_multi-agent-network: docs=141 ready_unchanged=0 to_update=141 missing=0 invalid=0
+_calabiyau3fold: updated=226 pending_after=0 status=classified
+_CFA/L1_V1: updated=181 pending_after=0 status=classified
+_CFA/L1_V10: updated=398 pending_after=0 status=classified
+_CFA/L1_V2: updated=163 pending_after=0 status=classified
+_CFA/L1_V3: updated=127 pending_after=0 status=classified
+_CFA/L1_V4: updated=282 pending_after=0 status=classified
+_CFA/L1_V5: updated=195 pending_after=0 status=classified
+_CFA/L1_V6: updated=227 pending_after=0 status=classified
+_CFA/L1_V7: updated=106 pending_after=0 status=classified
+_CFA/L1_V8: updated=107 pending_after=0 status=classified
+_CFA/L1_V9: updated=183 pending_after=0 status=classified
+_CFA/L2_Glossary: updated=796 pending_after=0 status=classified
+_CFA/L2_V1: updated=161 pending_after=0 status=classified
+_CFA/L2_V10: updated=376 pending_after=0 status=classified
+_CFA/L2_V2: updated=70 pending_after=0 status=classified
+_CFA/L2_V3: updated=174 pending_after=0 status=classified
+_CFA/L2_V4: updated=103 pending_after=0 status=classified
+_CFA/L2_V5: updated=178 pending_after=0 status=classified
+_CFA/L2_V6: updated=117 pending_after=0 status=classified
+_CFA/L2_V7: updated=49 pending_after=0 status=classified
+_CFA/L2_V8: updated=120 pending_after=0 status=classified
+_CFA/L2_V9: updated=166 pending_after=0 status=classified
+_CFA/L3_Glossary_Core: updated=247 pending_after=0 status=classified
+_CFA/L3_MK_V1: updated=80 pending_after=0 status=classified
+_CFA/L3_MK_V2: updated=50 pending_after=0 status=classified
+_CFA/L3_PM_V1: updated=131 pending_after=0 status=classified
+_CFA/L3_PM_V2: updated=110 pending_after=0 status=classified
+_CFA/L3_PW_V1: updated=122 pending_after=0 status=classified
+_CFA/L3_PW_V2: updated=83 pending_after=0 status=classified
+_CFA/L3_V1: updated=192 pending_after=0 status=classified
+_CFA/L3_V2: updated=265 pending_after=0 status=classified
+_CFA/L3_V3: updated=100 pending_after=0 status=classified
+_CFA/L3_V4: updated=113 pending_after=0 status=classified
+_CFA/L3_V5: updated=409 pending_after=0 status=classified
+_CFT/Applied_CFT: updated=60 pending_after=0 status=classified
+_CFT/Blumenhagen_CFT: updated=81 pending_after=0 status=classified
+_CFT/D_Branes: updated=313 pending_after=0 status=classified
+_CFT/DMS_CFT: updated=375 pending_after=0 status=classified
+_CFT/Qualls_CFT: updated=66 pending_after=0 status=classified
+_china-economic-structure: updated=10255 pending_after=0 status=classified
+_china-economic-structure_2: updated=10255 pending_after=0 status=classified
+_china_job_application: updated=200 pending_after=0 status=classified
+_isic-rev5: updated=831 pending_after=0 status=classified
+_multi-agent-network: updated=141 pending_after=0 status=classified
+apply complete: updated=28984 backup=D:\20261016 Information Welfare System\IWS_SI\temp\si_classification\before_1_3.jsonl
