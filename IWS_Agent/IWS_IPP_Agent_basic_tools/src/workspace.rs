@@ -147,14 +147,14 @@ impl ToolSpec {
             ),
             Action::Find => (
                 //DeepSeek-V4-flash
-                "Find relative file paths matching a glob inside an optional scope. Secret and generated directories are excluded. Results stop at the 200-match, traversal-entry, or serialized match-array byte budget and report bounded truncation instead of failing; stopped_because identifies complete, matches, entries, or bytes.", //DeepSeek-V4-flash
+                "Find relative file paths matching a glob inside an optional scope. Secret and generated directories are excluded. Paths not representable as UTF-8 are omitted. Results stop at the 200-match, traversal-entry, or serialized match-array byte budget and report bounded truncation instead of failing; stopped_because identifies complete, matches, entries, or bytes.", //DeepSeek-V4-flash // iws-agent disclose omission of paths that cannot be represented safely 2026-12-31-19-25
                 json!({"pattern": string, "path": path}), //DeepSeek-V4-flash
                 vec!["pattern"],                          //DeepSeek-V4-flash
                 false,                                    //DeepSeek-V4-flash
             ), //DeepSeek-V4-flash
             Action::Search => (
                 //DeepSeek-V4-flash
-                "Search bounded UTF-8 text files using a regular expression inside an optional scope; secrets are excluded. Each result is one non-overlapping match, including repeated matches on the same line, with at most 512 characters around it when possible. match_start and text_start are zero-based Unicode-scalar offsets in the full line; match_length is the match length. text_truncated is true when the excerpt omits line content. Unreadable or oversized files are counted in skipped_file_count. Results stop at 200 matches, the serialized match-array byte budget, the traversal-entry budget, or 16 MiB read and report truncated/stopped_because instead of failing.", //DeepSeek-V4-flash
+                "Search bounded UTF-8 text files using a regular expression inside an optional scope; secrets are excluded. Each result is one non-overlapping match, including repeated matches on the same line, with at most 512 characters around it when possible. match_start and text_start are zero-based Unicode-scalar offsets in the full line; match_length is the match length. text_truncated is true when the excerpt omits line content. Unreadable or oversized files, and files whose paths are not representable as UTF-8, are counted in skipped_file_count. Results stop at 200 matches, the serialized match-array byte budget, the traversal-entry budget, or 16 MiB read and report truncated/stopped_because instead of failing.", //DeepSeek-V4-flash // iws-agent disclose unrepresentable path skips in bounded search results 2026-12-31-19-25
                 json!({"query": string, "path": path}), //DeepSeek-V4-flash
                 vec!["query"],                          //DeepSeek-V4-flash
                 false,                                  //DeepSeek-V4-flash
@@ -179,8 +179,8 @@ impl ToolSpec {
         };
         let version = match self.action {
             Action::List => "3",
-            Action::Find => "6",    //DeepSeek-V4-flash
-            Action::Search => "10", //DeepSeek-V4-flash
+            Action::Find => "7",    //DeepSeek-V4-flash // iws-agent version the explicit unrepresentable-path behavior 2026-12-31-19-25
+            Action::Search => "11", //DeepSeek-V4-flash // iws-agent version the explicit unrepresentable-path behavior 2026-12-31-19-25
             Action::Shell => "5",   //DeepSeek-V4-flash
             _ => "2",
         };
@@ -343,6 +343,10 @@ struct SearchExcerpt {
     text_start: usize,
     text_truncated: bool,
 }
+
+fn relative_path_selector(relative: &Path) -> Option<String> { // iws-agent preserve exact workspace path identity in string results 2026-12-31-19-25
+    relative.to_str().map(|path| path.replace('\\', "/")) // iws-agent reject lossy replacement paths instead of naming another file 2026-12-31-19-25
+} // iws-agent finish exact relative path conversion 2026-12-31-19-25
 
 fn search_excerpt(line: &str, matched: regex::Match<'_>) -> SearchExcerpt {
     let line_length = line.chars().count();
@@ -637,7 +641,12 @@ impl WorkspaceTools {
                     let relative = path
                         .strip_prefix(self.root.as_ref())
                         .map_err(|_| ToolFault::ReadFailed)?;
-                    let selector = relative.to_string_lossy().replace('\\', "/");
+                    let Some(selector) = relative_path_selector(relative) else { // iws-agent refuse ambiguous lossy path identities in model results 2026-12-31-19-25
+                        if matches!(action, Action::Search) { // iws-agent keep skipped-file reporting accurate for text search 2026-12-31-19-25
+                            skipped_file_count += 1; // iws-agent disclose non-UTF-8 paths through the existing result counter 2026-12-31-19-25
+                        } // iws-agent finish path-representation skip accounting 2026-12-31-19-25
+                        return Ok(true); // iws-agent continue traversal without reopening a lossy alias 2026-12-31-19-25
+                    }; // iws-agent finish safe path selection
                     if let Some(glob) = &glob {
                         if glob.is_match(relative) {
                             if found.len() >= SEARCH_MATCH_LIMIT {
@@ -1573,8 +1582,8 @@ mod tests {
                 );
                 let expected_version = match spec.action {
                     Action::List => "3",
-                    Action::Find => "6",
-                    Action::Search => "10",
+                    Action::Find => "7", // iws-agent keep the tested Find contract version current 2026-12-31-19-25
+                    Action::Search => "11", // iws-agent keep the tested Search contract version current 2026-12-31-19-25
                     Action::Shell => "5",
                     _ => "2",
                 };
@@ -2079,6 +2088,53 @@ mod tests {
             );
         }
     }
+
+    #[cfg(unix)] // iws-agent reproduce a lossy filename collision on byte-oriented filesystems 2026-12-31-19-25
+    #[tokio::test] // iws-agent verify search does not reopen a different file through replacement text 2026-12-31-19-25
+    async fn workspace_search_skips_non_utf8_path_aliases() { // iws-agent preserve correct file identity in bounded search results 2026-12-31-19-25
+        use std::os::unix::ffi::OsStrExt; // iws-agent construct a filename that cannot be represented as UTF-8 2026-12-31-19-25
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate the path-collision regression fixture 2026-12-31-19-25
+        let invalid_name = std::ffi::OsStr::from_bytes(b"alias-\xff.txt"); // iws-agent choose bytes whose lossy form collides with a valid name 2026-12-31-19-25
+        std::fs::write(root.path().join(invalid_name), "needle from invalid path").unwrap(); // iws-agent create the non-UTF-8 file that must not be aliased 2026-12-31-19-25
+        let visible_name = "alias-\u{fffd}.txt"; // iws-agent name the valid UTF-8 replacement-character path 2026-12-31-19-25
+        std::fs::write(root.path().join(visible_name), "needle from visible path").unwrap(); // iws-agent provide a distinct file with the lossy alias 2026-12-31-19-25
+        let tools = WorkspaceTools::open(ToolSet::Codex, root.path(), ToolPermissions::default()).unwrap(); // iws-agent use the real bounded Agent workspace provider 2026-12-31-19-25
+        let result = tools.invoke("grep_search", json!({"query": "needle"})).await.unwrap(); // iws-agent exercise the same search path used by Agent tool calls 2026-12-31-19-25
+        let matches = result["matches"].as_array().unwrap(); // iws-agent inspect the bounded text-search results 2026-12-31-19-25
+        assert_eq!(matches.len(), 1); // iws-agent reject duplicate matches caused by a lossy path alias 2026-12-31-19-25
+        assert_eq!(matches[0]["path"], json!(visible_name)); // iws-agent return only the addressable UTF-8 path 2026-12-31-19-25
+        assert_eq!(matches[0]["text"], json!("needle from visible path")); // iws-agent ensure the result came from the named file 2026-12-31-19-25
+        assert_eq!(result["skipped_file_count"], json!(1)); // iws-agent disclose the omitted non-UTF-8 file 2026-12-31-19-25
+        let found = tools.invoke("search_files", json!({"pattern": "alias-*.txt"})).await.unwrap(); // iws-agent exercise the same path identity rule for glob results 2026-12-31-19-41
+        assert_eq!(found["matches"].as_array().unwrap().len(), 1); // iws-agent omit the unaddressable path from Find results 2026-12-31-19-41
+        assert_eq!(found["matches"][0]["path"], json!(visible_name)); // iws-agent keep the sole result directly addressable 2026-12-31-19-41
+    } // iws-agent finish lossy path-alias regression 2026-12-31-19-25
+
+    #[cfg(windows)] // iws-agent exercise invalid UTF-16 path rejection on Windows 2026-12-31-19-25
+    #[tokio::test] // iws-agent verify end-to-end handling of invalid Windows path identity 2026-12-31-19-41
+    async fn workspace_search_skips_invalid_utf16_path_aliases() { // iws-agent preserve identity when a Windows name has an unpaired surrogate 2026-12-31-19-41
+        use std::os::windows::ffi::OsStringExt; // iws-agent construct a real filesystem path with invalid UTF-16 2026-12-31-19-41
+        let invalid_name = std::ffi::OsString::from_wide(&[ // iws-agent create the non-UTF-8 name without lossy conversion 2026-12-31-19-41
+            b'a' as u16, b'l' as u16, b'i' as u16, b'a' as u16, b's' as u16, b'-' as u16, // iws-agent build the valid ASCII prefix 2026-12-31-19-41
+            0xD800, b'.' as u16, b't' as u16, b'x' as u16, b't' as u16, // iws-agent add an unpaired surrogate before the extension 2026-12-31-19-41
+        ]); // iws-agent finish the invalid UTF-16 filename 2026-12-31-19-41
+        let invalid_relative = std::path::PathBuf::from(invalid_name); // iws-agent retain the raw path for filesystem creation 2026-12-31-19-41
+        assert!(relative_path_selector(&invalid_relative).is_none()); // iws-agent verify it cannot be represented as an exact UTF-8 string 2026-12-31-19-41
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate the Windows path collision fixture 2026-12-31-19-41
+        std::fs::write(root.path().join(&invalid_relative), "needle from invalid path").unwrap(); // iws-agent create the file that would otherwise be aliased 2026-12-31-19-41
+        let visible_name = "alias-\u{fffd}.txt"; // iws-agent name the valid replacement-character alias 2026-12-31-19-41
+        std::fs::write(root.path().join(visible_name), "needle from visible path").unwrap(); // iws-agent create a separate addressable file 2026-12-31-19-41
+        let tools = WorkspaceTools::open(ToolSet::Codex, root.path(), ToolPermissions::default()).unwrap(); // iws-agent use the production Agent workspace provider 2026-12-31-19-41
+        let result = tools.invoke("grep_search", json!({"query": "needle"})).await.unwrap(); // iws-agent exercise text search through the provider API 2026-12-31-19-41
+        let matches = result["matches"].as_array().unwrap(); // iws-agent inspect model-facing search results 2026-12-31-19-41
+        assert_eq!(matches.len(), 1); // iws-agent prevent a false duplicate match from the lossy alias 2026-12-31-19-41
+        assert_eq!(matches[0]["path"], json!(visible_name)); // iws-agent return the addressable file path only 2026-12-31-19-41
+        assert_eq!(matches[0]["text"], json!("needle from visible path")); // iws-agent bind returned content to its named file 2026-12-31-19-41
+        assert_eq!(result["skipped_file_count"], json!(1)); // iws-agent report the skipped invalid UTF-16 path 2026-12-31-19-41
+        let found = tools.invoke("search_files", json!({"pattern": "alias-*.txt"})).await.unwrap(); // iws-agent exercise path-safe glob results 2026-12-31-19-41
+        assert_eq!(found["matches"].as_array().unwrap().len(), 1); // iws-agent omit the unaddressable path from Find results 2026-12-31-19-41
+        assert_eq!(found["matches"][0]["path"], json!(visible_name)); // iws-agent keep the glob result addressable 2026-12-31-19-41
+    } // iws-agent finish Windows path-alias regression 2026-12-31-19-41
 
     #[tokio::test] //DeepSeek-V4-flash
     async fn workspace_search_reports_total_content_byte_truncation() {
