@@ -2658,93 +2658,175 @@ mod tests {
         ); //DeepSeek-V4-flash
     } //DeepSeek-V4-flash
 
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn shell_timeout_terminates_descendant_processes() {
-        let root = tempfile::tempdir().unwrap();
-        let tools = WorkspaceTools::open(
-            ToolSet::Copilot,
-            root.path(),
-            ToolPermissions {
-                allow_write: false,
-                allow_shell: true,
-            },
-        )
-        .unwrap();
-        let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
-            .join("System32")
-            .join("cmd.exe");
-        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "''"));
-        let command = format!(
-            "Start-Process -FilePath {} -WorkingDirectory {} -ArgumentList @('/c', 'echo started > shell-descendant.started & ping -n 4 127.0.0.1 > nul & echo done > shell-descendant.done'); $limit = [DateTime]::UtcNow.AddSeconds(5); while (!(Test-Path 'shell-descendant.started') -and [DateTime]::UtcNow -lt $limit) {{ Start-Sleep -Milliseconds 10 }}; if (!(Test-Path 'shell-descendant.started')) {{ throw 'descendant did not start' }}; Start-Sleep -Seconds 30",
-            quote(&cmd),
-            quote(root.path())
-        );
+    #[cfg(windows)] // iws-agent keep exact process queries within Windows regression tests 2027-01-01-12-46
+    fn shell_test_process_is_running(pid: u32) -> Result<bool, String> { // iws-agent verify exact descendant process state in Windows regressions 2027-01-01-12-46
+        let system_root = std::env::var_os("SystemRoot").ok_or_else(|| "SystemRoot is not set".to_owned())?; // iws-agent use the Windows system directory for tasklist 2027-01-01-12-46
+        let tasklist = PathBuf::from(system_root).join("System32").join("tasklist.exe"); // iws-agent resolve tasklist without PATH lookup 2027-01-01-12-46
+        let output = std::process::Command::new(tasklist) // iws-agent query only the expected descendant PID 2027-01-01-12-46
+            .args(["/FO", "CSV", "/NH", "/FI"]) // iws-agent request a parseable PID-filtered process row 2027-01-01-12-46
+            .arg(format!("PID eq {pid}")) // iws-agent keep the process query scoped to one PID 2027-01-01-12-46
+            .output() // iws-agent capture tasklist output for the assertion 2027-01-01-12-46
+            .map_err(|error| error.to_string())?; // iws-agent surface tasklist launch errors 2027-01-01-12-46
+        if !output.status.success() { // iws-agent reject an unsuccessful process query 2027-01-01-12-46
+            return Err(format!("tasklist exited with {}", output.status)); // iws-agent keep process-query failures explicit 2027-01-01-12-46
+        } // iws-agent finish tasklist status validation 2027-01-01-12-46
+        let expected_pid = pid.to_string(); // iws-agent compare the exact decimal process identity 2027-01-01-12-46
+        Ok(String::from_utf8_lossy(&output.stdout) // iws-agent parse tasklist's ASCII PID field 2027-01-01-12-46
+            .lines() // iws-agent inspect each process row 2027-01-01-12-46
+            .any(|line| { // iws-agent match only the expected PowerShell child 2027-01-01-12-46
+                let mut fields = line.split(','); // iws-agent read CSV fields without extra allocation 2027-01-01-12-46
+                fields.next().is_some_and(|image| image.trim_matches('"').eq_ignore_ascii_case("powershell.exe")) // iws-agent guard against unrelated reused PIDs 2027-01-01-12-46
+                    && fields.next().is_some_and(|field| field.trim_matches('"') == expected_pid) // iws-agent compare the exact requested PID 2027-01-01-12-46
+            })) // iws-agent finish PID-filtered process detection 2027-01-01-12-46
+    } // iws-agent finish Windows test process inspection 2027-01-01-12-46
 
-        let result = tools
-            .invoke(
-                "run_in_terminal",
-                json!({"command": command, "timeout_ms": SHELL_TIMEOUT_MIN_MS}),
-            )
-            .await
-            .unwrap();
+    #[cfg(windows)] // iws-agent clean up a still-running fixture if a regression assertion fails 2027-01-01-12-46
+    struct ShellTestProcessGuard(u32); // iws-agent retain only the exact child PID created by the test 2027-01-01-12-46
 
-        assert!(result["timed_out"].as_bool().unwrap());
-        assert!(root.path().join("shell-descendant.started").exists());
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        assert!(!root.path().join("shell-descendant.done").exists());
-    }
+    #[cfg(windows)] // iws-agent bind test cleanup to the fixture process lifetime 2027-01-01-12-46
+    impl Drop for ShellTestProcessGuard { // iws-agent prevent a failed regression from leaking its child 2027-01-01-12-46
+        fn drop(&mut self) { // iws-agent clean up after every test exit path 2027-01-01-12-46
+            match shell_test_process_is_running(self.0) { // iws-agent inspect the exact child before cleanup 2027-01-01-12-46
+                Ok(false) => {}, // iws-agent leave an already-terminated fixture untouched 2027-01-01-12-46
+                Err(error) => eprintln!("iws-agent could not inspect test child PID {}: {error}", self.0), // iws-agent report cleanup inspection failures 2027-01-01-12-46
+                Ok(true) => { // iws-agent terminate only the test-owned PowerShell child 2027-01-01-12-46
+                    let Some(system_root) = std::env::var_os("SystemRoot") else { // iws-agent require a known system directory for cleanup 2027-01-01-12-46
+                        eprintln!("iws-agent cannot clean test child PID {} without SystemRoot", self.0); // iws-agent surface missing cleanup configuration 2027-01-01-12-46
+                        return; // iws-agent avoid guessing a system executable path 2027-01-01-12-46
+                    }; // iws-agent finish SystemRoot validation 2027-01-01-12-46
+                    let taskkill = PathBuf::from(system_root).join("System32").join("taskkill.exe"); // iws-agent resolve the targeted process-tree cleanup tool 2027-01-01-12-46
+                    match std::process::Command::new(taskkill) // iws-agent invoke cleanup only for the fixture PID 2027-01-01-12-46
+                        .args(["/T", "/F", "/PID"]) // iws-agent terminate this child and its descendants 2027-01-01-12-46
+                        .arg(self.0.to_string()) // iws-agent pass the exact captured child PID 2027-01-01-12-46
+                        .status() // iws-agent wait for bounded test cleanup completion 2027-01-01-12-46
+                    { // iws-agent inspect the cleanup result 2027-01-01-12-46
+                        Ok(status) if status.success() => {}, // iws-agent accept successful fixture cleanup 2027-01-01-12-46
+                        Ok(status) => eprintln!("iws-agent test child cleanup failed for PID {}: {status}", self.0), // iws-agent report unsuccessful cleanup status 2027-01-01-12-46
+                        Err(error) => eprintln!("iws-agent could not start cleanup for test child PID {}: {error}", self.0), // iws-agent report cleanup launch failures 2027-01-01-12-46
+                    } // iws-agent finish fixture cleanup 2027-01-01-12-46
+                } // iws-agent finish live-fixture cleanup 2027-01-01-12-46
+            } // iws-agent finish test-child cleanup guard 2027-01-01-12-46
+        } // iws-agent finish test guard drop 2027-01-01-12-46
+    } // iws-agent finish test-owned shell descendant cleanup 2027-01-01-12-46
 
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn shell_cancellation_terminates_descendant_processes() {
-        let root = tempfile::tempdir().unwrap();
-        let tools = WorkspaceTools::open(
-            ToolSet::Copilot,
-            root.path(),
-            ToolPermissions {
-                allow_write: false,
-                allow_shell: true,
-            },
-        )
-        .unwrap();
-        let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
-            .join("System32")
-            .join("cmd.exe");
-        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "''"));
-        let command = format!(
-            "Start-Process -FilePath {} -WorkingDirectory {} -ArgumentList @('/c', 'echo started > shell-descendant.started & ping -n 4 127.0.0.1 > nul & echo done > shell-descendant.done'); $limit = [DateTime]::UtcNow.AddSeconds(5); while (!(Test-Path 'shell-descendant.started') -and [DateTime]::UtcNow -lt $limit) {{ Start-Sleep -Milliseconds 10 }}; if (!(Test-Path 'shell-descendant.started')) {{ throw 'descendant did not start' }}; Start-Sleep -Seconds 30",
-            quote(&cmd),
-            quote(root.path())
-        );
-        let files = tools.files.clone();
-        let invocation = tokio::spawn(async move {
-            tools
-                .invoke(
-                    "run_in_terminal",
-                    json!({"command": command, "timeout_ms": 30_000}),
-                )
-                .await
-        });
-        let started_path = root.path().join("shell-descendant.started");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !started_path.exists() {
-            assert!(Instant::now() < deadline, "descendant did not start");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    #[cfg(windows)] // iws-agent reproduce timeout cleanup with a long-lived descendant 2027-01-01-12-46
+    #[tokio::test] // iws-agent keep timeout tree cleanup under the standard async test runner 2027-01-01-12-46
+    async fn shell_timeout_terminates_descendant_processes() { // iws-agent assert timeout kills the captured descendant PID 2027-01-01-12-46
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate shell fixture files 2027-01-01-12-46
+        let tools = WorkspaceTools::open( // iws-agent construct the confined shell provider 2027-01-01-12-46
+            ToolSet::Copilot, // iws-agent select the existing Copilot tool catalog 2027-01-01-12-46
+            root.path(), // iws-agent confine the fixture to its temporary workspace 2027-01-01-12-46
+            ToolPermissions { // iws-agent grant shell permission only for this test 2027-01-01-12-46
+                allow_write: false, // iws-agent keep workspace writes disabled 2027-01-01-12-46
+                allow_shell: true, // iws-agent enable the shell fixture 2027-01-01-12-46
+            }, // iws-agent finish fixture permissions 2027-01-01-12-46
+        ) // iws-agent finish shell provider construction 2027-01-01-12-46
+        .unwrap(); // iws-agent surface invalid test setup 2027-01-01-12-46
+        let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()) // iws-agent use the installed Windows PowerShell for the child fixture 2027-01-01-12-46
+            .join("System32") // iws-agent resolve the system binary directory 2027-01-01-12-46
+            .join("WindowsPowerShell") // iws-agent resolve Windows PowerShell 2027-01-01-12-46
+            .join("v1.0") // iws-agent select the installed Windows PowerShell version 2027-01-01-12-46
+            .join("powershell.exe"); // iws-agent resolve the fixture executable 2027-01-01-12-46
+        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "''")); // iws-agent quote paths for the PowerShell command 2027-01-01-12-46
+        let command = format!( // iws-agent launch a descendant that cannot finish before cleanup 2027-01-01-12-46
+            " $descendant = Start-Process -FilePath {} -WorkingDirectory {} -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'Set-Content shell-descendant.started started; Start-Sleep -Seconds 60; Set-Content shell-descendant.done done') -PassThru; Set-Content shell-descendant.pid $descendant.Id; $limit = [DateTime]::UtcNow.AddSeconds(4); while (!(Test-Path 'shell-descendant.started') -and [DateTime]::UtcNow -lt $limit) {{ Start-Sleep -Milliseconds 10 }}; if (!(Test-Path 'shell-descendant.started')) {{ throw 'descendant did not start' }}; Start-Sleep -Seconds 30", // iws-agent wait for a live child, then keep its parent running 2027-01-01-12-46
+            quote(&powershell), // iws-agent use the absolute child executable 2027-01-01-12-46
+            quote(root.path()) // iws-agent keep child files in the test workspace 2027-01-01-12-46
+        ); // iws-agent finish timeout fixture command 2027-01-01-12-46
+        let invocation = tokio::spawn(async move { // iws-agent observe the shell timeout while the test controls readiness 2027-01-01-12-46
+            tools // iws-agent invoke the shell provider 2027-01-01-12-46
+                .invoke( // iws-agent use the public tool interface 2027-01-01-12-46
+                    "run_in_terminal", // iws-agent select the declared shell action 2027-01-01-12-46
+                    json!({"command": command, "timeout_ms": 5_000}), // iws-agent allow fixture startup before the bounded timeout 2027-01-01-12-46
+                ) // iws-agent finish shell invocation input 2027-01-01-12-46
+                .await // iws-agent await timeout and tree cleanup 2027-01-01-12-46
+        }); // iws-agent run the shell invocation concurrently with readiness checks 2027-01-01-12-46
+        let pid_path = root.path().join("shell-descendant.pid"); // iws-agent observe the exact child PID written by Start-Process 2027-01-01-12-46
+        let started_path = root.path().join("shell-descendant.started"); // iws-agent wait for the descendant to execute its marker 2027-01-01-12-46
+        let deadline = Instant::now() + Duration::from_secs(4); // iws-agent keep readiness polling bounded before the 5-second shell timeout 2027-01-01-12-46
+        while !pid_path.exists() || !started_path.exists() { // iws-agent require both process identity and active child execution 2027-01-01-12-46
+            if Instant::now() >= deadline { // iws-agent abort if the fixture cannot establish its precondition 2027-01-01-12-46
+                invocation.abort(); // iws-agent trigger the same cleanup path before failing the test 2027-01-01-12-46
+                let _ = invocation.await; // iws-agent wait for cancellation cleanup scheduling 2027-01-01-12-46
+                panic!("descendant did not start"); // iws-agent report fixture startup failure 2027-01-01-12-46
+            } // iws-agent finish readiness deadline handling 2027-01-01-12-46
+            tokio::time::sleep(Duration::from_millis(10)).await; // iws-agent yield while waiting for the child marker 2027-01-01-12-46
+        } // iws-agent finish readiness polling 2027-01-01-12-46
+        let descendant_pid = std::fs::read_to_string(&pid_path) // iws-agent read the PID captured from Start-Process 2027-01-01-12-46
+            .unwrap() // iws-agent surface missing process identity 2027-01-01-12-46
+            .trim() // iws-agent normalize the line ending written by Set-Content 2027-01-01-12-46
+            .parse::<u32>() // iws-agent parse a Windows process ID 2027-01-01-12-46
+            .unwrap(); // iws-agent reject malformed fixture identity 2027-01-01-12-46
+        let _descendant_guard = ShellTestProcessGuard(descendant_pid); // iws-agent clean up a surviving fixture on any test exit 2027-01-01-12-46
+        assert!(shell_test_process_is_running(descendant_pid).unwrap(), "descendant was not alive before timeout"); // iws-agent prove timeout cleanup begins with a live child 2027-01-01-12-46
+        let result = invocation.await.unwrap().unwrap(); // iws-agent collect the timeout result after cleanup 2027-01-01-12-46
+        assert!(result["timed_out"].as_bool().unwrap()); // iws-agent retain the timeout outcome contract 2027-01-01-12-46
+        assert!(!root.path().join("shell-descendant.done").exists()); // iws-agent confirm the long-lived child did not reach its side effect 2027-01-01-12-46
+        assert!(!shell_test_process_is_running(descendant_pid).unwrap(), "descendant PID {descendant_pid} survived timeout cleanup"); // iws-agent verify exact process-tree termination 2027-01-01-12-46
+    } // iws-agent finish timeout process-tree regression 2027-01-01-12-46
 
-        invocation.abort();
-        assert!(invocation.await.unwrap_err().is_cancelled());
-        assert!(
-            files.try_lock().is_err(),
-            "workspace lock released before shell cleanup settled"
-        );
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        assert!(
-            !root.path().join("shell-descendant.done").exists(),
-            "descendant continued after the shell invocation was cancelled"
-        );
-    }
+    #[cfg(windows)] // iws-agent reproduce cancellation cleanup with a long-lived descendant 2027-01-01-12-46
+    #[tokio::test] // iws-agent keep cancellation tree cleanup under the standard async test runner 2027-01-01-12-46
+    async fn shell_cancellation_terminates_descendant_processes() { // iws-agent assert cancellation kills the captured descendant PID 2027-01-01-12-46
+        let root = tempfile::tempdir().unwrap(); // iws-agent isolate shell fixture files 2027-01-01-12-46
+        let tools = WorkspaceTools::open( // iws-agent construct the confined shell provider 2027-01-01-12-46
+            ToolSet::Copilot, // iws-agent select the existing Copilot tool catalog 2027-01-01-12-46
+            root.path(), // iws-agent confine the fixture to its temporary workspace 2027-01-01-12-46
+            ToolPermissions { // iws-agent grant shell permission only for this test 2027-01-01-12-46
+                allow_write: false, // iws-agent keep workspace writes disabled 2027-01-01-12-46
+                allow_shell: true, // iws-agent enable the shell fixture 2027-01-01-12-46
+            }, // iws-agent finish fixture permissions 2027-01-01-12-46
+        ) // iws-agent finish shell provider construction 2027-01-01-12-46
+        .unwrap(); // iws-agent surface invalid test setup 2027-01-01-12-46
+        let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()) // iws-agent use the installed Windows PowerShell for the child fixture 2027-01-01-12-46
+            .join("System32") // iws-agent resolve the system binary directory 2027-01-01-12-46
+            .join("WindowsPowerShell") // iws-agent resolve Windows PowerShell 2027-01-01-12-46
+            .join("v1.0") // iws-agent select the installed Windows PowerShell version 2027-01-01-12-46
+            .join("powershell.exe"); // iws-agent resolve the fixture executable 2027-01-01-12-46
+        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "''")); // iws-agent quote paths for the PowerShell command 2027-01-01-12-46
+        let command = format!( // iws-agent launch a descendant that cannot finish before cancellation 2027-01-01-12-46
+            " $descendant = Start-Process -FilePath {} -WorkingDirectory {} -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'Set-Content shell-descendant.started started; Start-Sleep -Seconds 60; Set-Content shell-descendant.done done') -PassThru; Set-Content shell-descendant.pid $descendant.Id; $limit = [DateTime]::UtcNow.AddSeconds(4); while (!(Test-Path 'shell-descendant.started') -and [DateTime]::UtcNow -lt $limit) {{ Start-Sleep -Milliseconds 10 }}; if (!(Test-Path 'shell-descendant.started')) {{ throw 'descendant did not start' }}; Start-Sleep -Seconds 30", // iws-agent wait for a live child, then keep its parent running 2027-01-01-12-46
+            quote(&powershell), // iws-agent use the absolute child executable 2027-01-01-12-46
+            quote(root.path()) // iws-agent keep child files in the test workspace 2027-01-01-12-46
+        ); // iws-agent finish cancellation fixture command 2027-01-01-12-46
+        let files = tools.files.clone(); // iws-agent verify lock retention during detached cleanup 2027-01-01-12-46
+        let invocation = tokio::spawn(async move { // iws-agent retain a cancellable shell invocation handle 2027-01-01-12-46
+            tools // iws-agent invoke the shell provider 2027-01-01-12-46
+                .invoke( // iws-agent use the public tool interface 2027-01-01-12-46
+                    "run_in_terminal", // iws-agent select the declared shell action 2027-01-01-12-46
+                    json!({"command": command, "timeout_ms": 30_000}), // iws-agent keep the runtime timeout beyond explicit cancellation 2027-01-01-12-46
+                ) // iws-agent finish shell invocation input 2027-01-01-12-46
+                .await // iws-agent await the cancellable shell call 2027-01-01-12-46
+        }); // iws-agent run the shell invocation independently 2027-01-01-12-46
+        let pid_path = root.path().join("shell-descendant.pid"); // iws-agent observe the exact child PID written by Start-Process 2027-01-01-12-46
+        let started_path = root.path().join("shell-descendant.started"); // iws-agent wait for the descendant to execute its marker 2027-01-01-12-46
+        let deadline = Instant::now() + Duration::from_secs(5); // iws-agent bound test readiness polling 2027-01-01-12-46
+        while !pid_path.exists() || !started_path.exists() { // iws-agent require both process identity and active child execution 2027-01-01-12-46
+            if Instant::now() >= deadline { // iws-agent abort if the fixture cannot establish its precondition 2027-01-01-12-46
+                invocation.abort(); // iws-agent trigger the same cleanup path before failing the test 2027-01-01-12-46
+                let _ = invocation.await; // iws-agent wait for cancellation cleanup scheduling 2027-01-01-12-46
+                panic!("descendant did not start"); // iws-agent report fixture startup failure 2027-01-01-12-46
+            } // iws-agent finish readiness deadline handling 2027-01-01-12-46
+            tokio::time::sleep(Duration::from_millis(10)).await; // iws-agent yield while waiting for the child marker 2027-01-01-12-46
+        } // iws-agent finish readiness polling 2027-01-01-12-46
+        let descendant_pid = std::fs::read_to_string(&pid_path) // iws-agent read the PID captured from Start-Process 2027-01-01-12-46
+            .unwrap() // iws-agent surface missing process identity 2027-01-01-12-46
+            .trim() // iws-agent normalize the line ending written by Set-Content 2027-01-01-12-46
+            .parse::<u32>() // iws-agent parse a Windows process ID 2027-01-01-12-46
+            .unwrap(); // iws-agent reject malformed fixture identity 2027-01-01-12-46
+        let _descendant_guard = ShellTestProcessGuard(descendant_pid); // iws-agent clean up a surviving fixture on any test exit 2027-01-01-12-46
+        assert!(shell_test_process_is_running(descendant_pid).unwrap(), "descendant was not alive before cancellation"); // iws-agent prove cancellation begins with a live child 2027-01-01-12-46
+        invocation.abort(); // iws-agent trigger invocation cancellation 2027-01-01-12-46
+        assert!(invocation.await.unwrap_err().is_cancelled()); // iws-agent confirm the caller observed cancellation 2027-01-01-12-46
+        assert!(files.try_lock().is_err(), "workspace lock released before shell cleanup settled"); // iws-agent preserve serialization until cleanup completes 2027-01-01-12-46
+        let cleanup_deadline = Instant::now() + Duration::from_secs(5); // iws-agent bound detached cleanup observation 2027-01-01-12-46
+        while files.try_lock().is_err() && Instant::now() < cleanup_deadline { // iws-agent wait for the cleanup-owned lock to release 2027-01-01-12-46
+            tokio::time::sleep(Duration::from_millis(10)).await; // iws-agent yield while process-tree cleanup settles 2027-01-01-12-46
+        } // iws-agent finish cleanup lock polling 2027-01-01-12-46
+        assert!(files.try_lock().is_ok(), "workspace lock remained held after cleanup deadline"); // iws-agent require bounded cleanup completion 2027-01-01-12-46
+        assert!(!root.path().join("shell-descendant.done").exists()); // iws-agent confirm the child did not reach its deferred side effect 2027-01-01-12-46
+        assert!(!shell_test_process_is_running(descendant_pid).unwrap(), "descendant PID {descendant_pid} survived cancellation cleanup"); // iws-agent verify exact process-tree termination 2027-01-01-12-46
+    } // iws-agent finish cancellation process-tree regression 2027-01-01-12-46
 
     #[cfg(windows)]
     #[tokio::test]
