@@ -134,7 +134,7 @@ impl ToolSpec {
                 true,
             ),
             Action::List => (
-                "List up to 256 visible entries; directories exceeding 4,096 scanned entries return a limit error.",
+                "List at most 256 visible entries; omit and count names that cannot be represented as UTF-8. A directory exceeding 4,096 scanned entries or 256 visible entries returns a limit error.", // iws-agent disclose exact-name listing omissions and limits 2027-01-01-19-00
                 json!({"path": path}),
                 vec![],
                 false,
@@ -178,7 +178,7 @@ impl ToolSpec {
             ),
         };
         let version = match self.action {
-            Action::List => "3",
+            Action::List => "4", // iws-agent version the exact UTF-8 listing result contract 2027-01-01-19-00
             Action::Find => "7",    //DeepSeek-V4-flash // iws-agent version the explicit unrepresentable-path behavior 2026-12-31-19-25
             Action::Search => "11", //DeepSeek-V4-flash // iws-agent version the explicit unrepresentable-path behavior 2026-12-31-19-25
             Action::Shell => "5",   //DeepSeek-V4-flash
@@ -233,13 +233,14 @@ fn result_schema(action: Action) -> Value {
         }),
         Action::List => json!({
             "type": "object",
-            "required": ["entries"],
+            "required": ["entries", "skipped_entry_count"], // iws-agent require disclosure of names omitted to preserve path identity 2027-01-01-19-00
             "properties": {
                 "entries": {
                     "type": "array",
                     "maxItems": DIRECTORY_ENTRY_LIMIT,
                     "items": {"type": "string", "minLength": 1}
-                }
+                }, // iws-agent close entry schema before declaring the omission count 2027-01-01-19-00
+                "skipped_entry_count": {"type": "integer", "minimum": 0, "maximum": LIST_SCAN_ENTRY_LIMIT} // iws-agent bound the number of unrepresentable names reported 2027-01-01-19-00
             },
             "additionalProperties": false
         }),
@@ -583,6 +584,7 @@ impl WorkspaceTools {
             Action::List => {
                 let directory = self.path(selector, false)?;
                 let mut entries = Vec::new();
+                let mut skipped_entry_count = 0; // iws-agent account for directory names that cannot be returned exactly 2027-01-01-19-00
                 let mut scanned_entries = 0;
                 for entry in std::fs::read_dir(directory).map_err(|_| ToolFault::ReadFailed)? {
                     let entry = entry.map_err(|_| ToolFault::ReadFailed)?;
@@ -594,13 +596,17 @@ impl WorkspaceTools {
                     if blocked(Path::new(&file_name)) {
                         continue;
                     }
+                    let Some(file_name) = file_name.to_str() else { // iws-agent avoid lossy filename aliases in model-facing results 2027-01-01-19-00
+                        skipped_entry_count += 1; // iws-agent disclose each omitted unrepresentable directory entry 2027-01-01-19-00
+                        continue; // iws-agent preserve the exact identity of every returned path 2027-01-01-19-00
+                    }; // iws-agent finish exact filename representation check 2027-01-01-19-00
                     if entries.len() >= DIRECTORY_ENTRY_LIMIT {
                         return Err(ToolFault::LimitExceeded);
                     }
-                    entries.push(file_name.to_string_lossy().into_owned());
+                    entries.push(file_name.to_owned()); // iws-agent return only addressable UTF-8 directory names 2027-01-01-19-00
                 }
                 entries.sort();
-                Ok(json!({"entries": entries}))
+                Ok(json!({"entries": entries, "skipped_entry_count": skipped_entry_count})) // iws-agent report names omitted to prevent lossy aliases 2027-01-01-19-00
             }
             Action::Find | Action::Search => {
                 let glob = if matches!(action, Action::Find) {
@@ -1541,7 +1547,7 @@ mod tests {
                         json!({"written_bytes": "7"})
                     }
                     Action::Directory => json!({"created": false}),
-                    Action::List => json!({"entries": [1]}),
+                    Action::List => json!({"entries": [1], "skipped_entry_count": 0}), // iws-agent isolate malformed entry validation from omission reporting 2027-01-01-19-00
                     Action::Find => json!({"matches": [{"path": false}]}),
                     Action::Search => {
                         json!({"matches": [{"path": false, "line": 1, "text": "needle", "match_start": 0, "match_length": 6, "text_start": 0, "text_truncated": false}], "skipped_file_count": 0})
@@ -1581,7 +1587,7 @@ mod tests {
                     descriptor.tool_id
                 );
                 let expected_version = match spec.action {
-                    Action::List => "3",
+                    Action::List => "4", // iws-agent keep the tested List contract version current 2027-01-01-19-00
                     Action::Find => "7", // iws-agent keep the tested Find contract version current 2026-12-31-19-25
                     Action::Search => "11", // iws-agent keep the tested Search contract version current 2026-12-31-19-25
                     Action::Shell => "5",
@@ -1752,8 +1758,16 @@ mod tests {
             (Action::Write, json!({"written_bytes": FILE_LIMIT + 1})),
             (
                 Action::List,
-                json!({"entries": vec!["file.txt"; DIRECTORY_ENTRY_LIMIT + 1]}),
+                json!({"entries": vec!["file.txt"; DIRECTORY_ENTRY_LIMIT + 1], "skipped_entry_count": 0}), // iws-agent verify List still rejects oversized entry arrays 2027-01-01-19-00
             ),
+            ( // iws-agent test the omission-count result ceiling 2027-01-01-19-00
+                Action::List, // iws-agent select the List schema for count validation 2027-01-01-19-00
+                json!({"entries": [], "skipped_entry_count": LIST_SCAN_ENTRY_LIMIT + 1}), // iws-agent enforce the bounded skipped-entry result count 2027-01-01-19-00
+            ), // iws-agent finish the skipped-entry result ceiling case 2027-01-01-19-00
+            ( // iws-agent test that List requires omission reporting 2027-01-01-19-00
+                Action::List, // iws-agent select the List schema for missing-field validation 2027-01-01-19-00
+                json!({"entries": []}), // iws-agent require listing results to disclose skipped names 2027-01-01-19-00
+            ), // iws-agent finish the required omission-count case 2027-01-01-19-00
             (
                 Action::Find,
                 json!({"matches": too_many(SEARCH_MATCH_LIMIT), "truncated": false, "stopped_because": "complete"}),
@@ -2090,8 +2104,8 @@ mod tests {
     }
 
     #[cfg(unix)] // iws-agent reproduce a lossy filename collision on byte-oriented filesystems 2026-12-31-19-25
-    #[tokio::test] // iws-agent verify search does not reopen a different file through replacement text 2026-12-31-19-25
-    async fn workspace_search_skips_non_utf8_path_aliases() { // iws-agent preserve correct file identity in bounded search results 2026-12-31-19-25
+    #[tokio::test] // iws-agent verify model-facing path results preserve exact file identity 2027-01-01-19-00
+    async fn workspace_list_search_and_find_skip_non_utf8_path_aliases() { // iws-agent preserve exact path identity across directory and search results 2027-01-01-19-00
         use std::os::unix::ffi::OsStrExt; // iws-agent construct a filename that cannot be represented as UTF-8 2026-12-31-19-25
         let root = tempfile::tempdir().unwrap(); // iws-agent isolate the path-collision regression fixture 2026-12-31-19-25
         let invalid_name = std::ffi::OsStr::from_bytes(b"alias-\xff.txt"); // iws-agent choose bytes whose lossy form collides with a valid name 2026-12-31-19-25
@@ -2099,6 +2113,9 @@ mod tests {
         let visible_name = "alias-\u{fffd}.txt"; // iws-agent name the valid UTF-8 replacement-character path 2026-12-31-19-25
         std::fs::write(root.path().join(visible_name), "needle from visible path").unwrap(); // iws-agent provide a distinct file with the lossy alias 2026-12-31-19-25
         let tools = WorkspaceTools::open(ToolSet::Codex, root.path(), ToolPermissions::default()).unwrap(); // iws-agent use the real bounded Agent workspace provider 2026-12-31-19-25
+        let listed = tools.invoke("list_directory", json!({"path": "."})).await.unwrap(); // iws-agent exercise model-facing directory results with colliding OS names 2027-01-01-19-00
+        assert_eq!(listed["entries"], json!([visible_name])); // iws-agent omit the unaddressable name instead of returning an ambiguous alias 2027-01-01-19-00
+        assert_eq!(listed["skipped_entry_count"], json!(1)); // iws-agent disclose the omitted non-UTF-8 directory entry 2027-01-01-19-00
         let result = tools.invoke("grep_search", json!({"query": "needle"})).await.unwrap(); // iws-agent exercise the same search path used by Agent tool calls 2026-12-31-19-25
         let matches = result["matches"].as_array().unwrap(); // iws-agent inspect the bounded text-search results 2026-12-31-19-25
         assert_eq!(matches.len(), 1); // iws-agent reject duplicate matches caused by a lossy path alias 2026-12-31-19-25
@@ -2111,8 +2128,8 @@ mod tests {
     } // iws-agent finish lossy path-alias regression 2026-12-31-19-25
 
     #[cfg(windows)] // iws-agent exercise invalid UTF-16 path rejection on Windows 2026-12-31-19-25
-    #[tokio::test] // iws-agent verify end-to-end handling of invalid Windows path identity 2026-12-31-19-41
-    async fn workspace_search_skips_invalid_utf16_path_aliases() { // iws-agent preserve identity when a Windows name has an unpaired surrogate 2026-12-31-19-41
+    #[tokio::test] // iws-agent verify model-facing path results preserve exact Windows path identity 2027-01-01-19-00
+    async fn workspace_list_search_and_find_skip_invalid_utf16_path_aliases() { // iws-agent preserve exact path identity with an unpaired surrogate 2027-01-01-19-00
         use std::os::windows::ffi::OsStringExt; // iws-agent construct a real filesystem path with invalid UTF-16 2026-12-31-19-41
         let invalid_name = std::ffi::OsString::from_wide(&[ // iws-agent create the non-UTF-8 name without lossy conversion 2026-12-31-19-41
             b'a' as u16, b'l' as u16, b'i' as u16, b'a' as u16, b's' as u16, b'-' as u16, // iws-agent build the valid ASCII prefix 2026-12-31-19-41
@@ -2125,6 +2142,9 @@ mod tests {
         let visible_name = "alias-\u{fffd}.txt"; // iws-agent name the valid replacement-character alias 2026-12-31-19-41
         std::fs::write(root.path().join(visible_name), "needle from visible path").unwrap(); // iws-agent create a separate addressable file 2026-12-31-19-41
         let tools = WorkspaceTools::open(ToolSet::Codex, root.path(), ToolPermissions::default()).unwrap(); // iws-agent use the production Agent workspace provider 2026-12-31-19-41
+        let listed = tools.invoke("list_directory", json!({"path": "."})).await.unwrap(); // iws-agent exercise model-facing directory results with colliding Windows names 2027-01-01-19-00
+        assert_eq!(listed["entries"], json!([visible_name])); // iws-agent omit the unaddressable name instead of returning an ambiguous alias 2027-01-01-19-00
+        assert_eq!(listed["skipped_entry_count"], json!(1)); // iws-agent disclose the omitted invalid UTF-16 directory entry 2027-01-01-19-00
         let result = tools.invoke("grep_search", json!({"query": "needle"})).await.unwrap(); // iws-agent exercise text search through the provider API 2026-12-31-19-41
         let matches = result["matches"].as_array().unwrap(); // iws-agent inspect model-facing search results 2026-12-31-19-41
         assert_eq!(matches.len(), 1); // iws-agent prevent a false duplicate match from the lossy alias 2026-12-31-19-41
